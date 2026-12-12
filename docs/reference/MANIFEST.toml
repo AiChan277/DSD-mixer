@@ -1,0 +1,223 @@
+# Reference manifest (REFERENCES.md). Documents are never committed.
+# access = "free" | "paid" (buy or read in a library; cite by clause only) | "landing" (index page, find the document there)
+# Download free ones into docs/reference/_external/<file> (gitignored).
+
+[BS1770-5]
+title = "ITU-R BS.1770-5 (2023-11) Algorithms to measure audio programme loudness and true-peak audio level"
+url = "https://www.itu.int/rec/R-REC-BS.1770-5-202311-I"
+file = "ITU-R_BS.1770-5.pdf"
+access = "free"
+
+[R128]
+title = "EBU R 128 Loudness normalisation and permitted maximum level of audio signals"
+url = "https://tech.ebu.ch/publications/r128"
+file = "EBU_R128.pdf"
+access = "landing"
+
+[EBU3341]
+title = "EBU Tech 3341 Loudness Metering: EBU Mode metering"
+url = "https://tech.ebu.ch/docs/tech/tech3341.pdf"
+file = "EBU_Tech3341.pdf"
+access = "free"
+
+[EBU3342]
+title = "EBU Tech 3342 Loudness Range"
+url = "https://tech.ebu.ch/docs/tech/tech3342.pdf"
+file = "EBU_Tech3342.pdf"
+access = "free"
+
+[EBU3343]
+title = "EBU Tech 3343 Guidelines for production of programmes in accordance with EBU R 128"
+url = "https://tech.ebu.ch/docs/tech/tech3343.pdf"
+file = "EBU_Tech3343.pdf"
+access = "free"
+
+[EBU3205]
+title = "EBU Tech 3205 The EBU standard peak-programme meter"
+url = "https://tech.ebu.ch/docs/tech/tech3205.pdf"
+file = "EBU_Tech3205.pdf"
+access = "free"
+
+[TD1008]
+title = "AES TD1008 Recommendations for loudness of internet audio streaming and on-demand distribution"
+url = "https://www.aes.org/technical/documents/"
+file = "AES_TD1008.pdf"
+access = "landing"
+
+[A85]
+title = "ATSC A/85 Techniques for establishing and maintaining audio loudness for digital television"
+url = "https://www.atsc.org/standards/"
+file = "ATSC_A85.pdf"
+access = "landing"
+
+[IEC60268-10]
+title = "IEC 60268-10 Peak programme level meters"
+url = "https://webstore.iec.ch/"
+access = "paid"
+
+[IEC60268-17]
+title = "IEC 60268-17 Standard volume indicators"
+url = "https://webstore.iec.ch/"
+access = "paid"
+
+[IEC60268-18]
+title = "IEC 60268-18 Peak programme level meters, digital audio peak level meter"
+url = "https://webstore.iec.ch/"
+access = "paid"
+
+[AES17]
+title = "AES17 AES standard method for digital audio engineering, measurement of digital audio equipment"
+url = "https://www.aes.org/standards/"
+access = "paid"
+
+[RFC6455]
+title = "RFC 6455 The WebSocket Protocol"
+url = "https://www.rfc-editor.org/rfc/rfc6455"
+file = "rfc6455.txt"
+access = "free"
+
+[OSC10]
+title = "The Open Sound Control 1.0 Specification"
+url = "https://opensoundcontrol.stanford.edu/spec-1_0.html"
+file = "osc-1.0.html"
+access = "free"
+
+[OBSWS5]
+title = "obs-websocket 5 protocol"
+url = "https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md"
+file = "obs-websocket-5-protocol.md"
+access = "free"
+
+[VTSAPI]
+title = "VTube Studio Public API"
+url = "https://github.com/DenchiSoft/VTubeStudio"
+access = "free"
+
+[COMPANION]
+title = "Bitfocus Companion module base and developer documentation"
+url = "https://github.com/bitfocus/companion-module-base"
+access = "free"
+
+[IS04]
+title = "AMWA NMOS IS-04 Discovery and Registration"
+url = "https://specs.amwa.tv/is-04/"
+access = "free"
+
+[IS05]
+title = "AMWA NMOS IS-05 Device Connection Management"
+url = "https://specs.amwa.tv/is-05/"
+access = "free"
+
+[IS12]
+title = "AMWA NMOS IS-12 Control Protocol"
+url = "https://specs.amwa.tv/is-12/"
+access = "free"
+
+[MS05]
+title = "AMWA MS-05-02 NMOS Control Architecture"
+url = "https://specs.amwa.tv/ms-05-02/"
+access = "free"
+
+[EMBERPLUS]
+title = "Ember+ (Lawo)"
+url = "https://github.com/Lawo/ember-plus"
+access = "free"
+
+[AES70]
+title = "AES70-2024 Open Control Architecture"
+url = "https://ocaalliance.com/"
+access = "landing"
+
+[AES67]
+title = "AES67 High-performance streaming audio-over-IP interoperability"
+url = "https://www.aes.org/standards/"
+access = "paid"
+
+[ST2110-30]
+title = "SMPTE ST 2110-30 PCM digital audio"
+url = "https://www.smpte.org/standards"
+access = "paid"
+
+[VBAN]
+title = "VBAN protocol (VB-Audio)"
+url = "https://vb-audio.com/Voicemeeter/vban.htm"
+access = "landing"
+
+[IAC3]
+title = "IAudioClient3::InitializeSharedAudioStream"
+url = "https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream"
+access = "free"
+
+[WASAPI-EXCL]
+title = "Exclusive-mode streams"
+url = "https://learn.microsoft.com/en-us/windows/win32/coreaudio/exclusive-mode-streams"
+access = "free"
+
+[MMCSS]
+title = "Multimedia Class Scheduler Service"
+url = "https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service"
+access = "free"
+
+[SYSVAD]
+title = "Windows-driver-samples audio/sysvad"
+url = "https://github.com/microsoft/Windows-driver-samples/tree/main/audio/sysvad"
+access = "free"
+
+[WAVERT]
+title = "Introducing the WaveRT port driver"
+url = "https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/introducing-the-wavert-port-driver"
+access = "free"
+
+[ATTEST]
+title = "Attestation signing a kernel driver for public release"
+url = "https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation"
+access = "free"
+
+[HLK]
+title = "Windows Hardware Lab Kit"
+url = "https://learn.microsoft.com/en-us/windows-hardware/test/hlk/"
+access = "free"
+
+[ASIOSDK]
+title = "Steinberg ASIO SDK and licensing"
+url = "https://www.steinberg.net/developers/"
+access = "landing"
+
+[DFN3]
+title = "DeepFilterNet"
+url = "https://github.com/Rikorose/DeepFilterNet"
+access = "free"
+
+[RNNOISE]
+title = "RNNoise"
+url = "https://github.com/xiph/rnnoise"
+access = "free"
+
+[YIN]
+title = "A. de Cheveigne, H. Kawahara, YIN, a fundamental frequency estimator for speech and music, JASA 111(4), 2002"
+access = "paid"
+
+[SSSTRETCH]
+title = "Signalsmith Stretch"
+url = "https://github.com/Signalsmith-Audio/signalsmith-stretch"
+access = "free"
+
+[AUTOEQ]
+title = "AutoEq"
+url = "https://github.com/jaakkopasanen/AutoEq"
+access = "free"
+
+[WCAG22]
+title = "Web Content Accessibility Guidelines 2.2"
+url = "https://www.w3.org/TR/WCAG22/"
+access = "free"
+
+[DWM-DARK]
+title = "DWMWINDOWATTRIBUTE (DWMWA_USE_IMMERSIVE_DARK_MODE)"
+url = "https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute"
+access = "free"
+
+[PMDPI]
+title = "High DPI desktop application development on Windows"
+url = "https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows"
+access = "free"

@@ -1,0 +1,165 @@
+# DSD Mixer dependency allowlist (AGENTS R-09, ADR-0007).
+# A dependency not listed here may not be added. New entries need licence, version, purpose and the
+# task that introduces them. status = "in-use" | "approved" (may be added by its task) | "owner-gated"
+
+[[dependency]]
+name = "JUCE"
+version = "8.0.6"
+licence = "AGPL-3.0 OR JUCE-8-commercial (release must use the owner's JUCE 8 licence tier, owner decision D-1)"
+purpose = "application framework, audio devices, UI"
+source = "gitlink JUCE/"
+status = "in-use"
+
+[[dependency]]
+name = "IXWebSocket"
+version = "11.4.6"
+licence = "BSD-3-Clause"
+purpose = "DSDCP WebSocket server; OBS and VTube Studio clients"
+source = "CMake FetchContent https://github.com/machinezone/IXWebSocket"
+status = "in-use"
+
+[[dependency]]
+name = "Mbed TLS"
+version = "3.6 LTS (pin exact tag in the task)"
+licence = "Apache-2.0"
+purpose = "wss:// for DSDCP v2 through IXWebSocket"
+task = "M3-06"
+status = "approved"
+
+[[dependency]]
+name = "ONNX Runtime"
+version = "1.20 or later (pin exact release in the task)"
+licence = "MIT"
+purpose = "inference for DeepFilterNet (ADR-0006)"
+task = "M7-02"
+status = "approved"
+
+[[dependency]]
+name = "DeepFilterNet 3 model"
+version = "pin release and SHA-256 in the task"
+licence = "code MIT OR Apache-2.0; weights MIT OR Apache-2.0 (verify in the task)"
+purpose = "noise suppression and voice activity"
+task = "M7-02"
+status = "approved"
+
+[[dependency]]
+name = "RNNoise"
+version = "pin commit in the task"
+licence = "BSD-3-Clause"
+purpose = "lightweight noise suppression fallback"
+task = "M7-02"
+status = "approved"
+
+[[dependency]]
+name = "Signalsmith Stretch"
+version = "pin release in the task"
+licence = "MIT"
+purpose = "time and pitch shifting (player key/tempo, voice changer, delay catch-up)"
+task = "M7-05"
+status = "approved"
+
+[[dependency]]
+name = "Inter"
+version = "4.x"
+licence = "OFL-1.1"
+purpose = "shell typeface, embedded as binary data"
+task = "M5-01"
+status = "approved"
+
+[[dependency]]
+name = "JetBrains Mono"
+version = "2.x"
+licence = "OFL-1.1"
+purpose = "numeric readouts, embedded as binary data"
+task = "M5-01"
+status = "approved"
+
+[[dependency]]
+name = "qrcodegen (Nayuki)"
+version = "pin release in the task"
+licence = "MIT"
+purpose = "QR pairing code in the Remote panel"
+task = "M3-07"
+status = "approved"
+
+[[dependency]]
+name = "Steinberg ASIO SDK"
+version = "2.3.x"
+licence = "Steinberg proprietary ASIO licence agreement (the GPL-3.0 option is forbidden, ADR-0004)"
+purpose = "ASIO backend for the primary device"
+task = "M4-02"
+status = "owner-gated"
+
+[[dependency]]
+name = "Microsoft Windows-driver-samples (SysVAD)"
+version = "pin commit in the task"
+licence = "MIT"
+purpose = "base of the DSD virtual audio driver (ADR-0009)"
+task = "M9-01"
+status = "approved"
+
+[[dependency]]
+name = "Windows Driver Kit"
+version = "matching the installed Windows SDK"
+licence = "Microsoft tool licence (build tool, not redistributed)"
+purpose = "building and testing the virtual audio driver"
+task = "M9-01"
+status = "owner-gated"
+
+# ---- Rust UI (ADR-0010). Exact versions pinned in ui/Cargo.lock; licences enforced by cargo-deny.
+
+[[dependency]]
+name = "vizia"
+version = "0.4.x (pin exact version in M5-01)"
+licence = "MIT"
+purpose = "UI framework of dsd-mixer-ui (Skia rendering, winit, AccessKit); pre-1.0, kept behind dsd-widgets"
+task = "M5-01"
+status = "approved"
+
+[[dependency]]
+name = "egui / eframe"
+version = "pin in the task if used"
+licence = "MIT OR Apache-2.0"
+purpose = "fallback UI framework if the vizia spike (M5-02) fails"
+task = "M5-02"
+status = "approved"
+
+[[dependency]]
+name = "skia-safe (through vizia)"
+version = "as required by vizia"
+licence = "MIT (bindings); Skia BSD-3-Clause"
+purpose = "2D rendering"
+task = "M5-01"
+status = "approved"
+
+[[dependency]]
+name = "serde, serde_json"
+version = "1.x"
+licence = "MIT OR Apache-2.0"
+purpose = "DSDCP v2 messages and state fixtures"
+task = "M5-01"
+status = "approved"
+
+[[dependency]]
+name = "windows (windows-rs)"
+version = "pin in the task"
+licence = "MIT OR Apache-2.0"
+purpose = "named pipe client, shared-memory mapping, DWM dark title bar, DPI"
+task = "M5-03"
+status = "approved"
+
+[[dependency]]
+name = "image"
+version = "pin in the task"
+licence = "MIT OR Apache-2.0"
+purpose = "snapshot PNG writing and SSIM comparison in tests"
+task = "M5-02"
+status = "approved"
+
+[[dependency]]
+name = "cargo-deny"
+version = "pin in tools/ci.ps1"
+licence = "MIT OR Apache-2.0"
+purpose = "licence and advisory gate (build tool, not shipped)"
+task = "M5-01"
+status = "approved"

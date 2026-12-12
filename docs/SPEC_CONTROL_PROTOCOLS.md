@@ -1,0 +1,197 @@
+# Control protocols specification
+
+| Field | Value |
+|---|---|
+| Document ID | DSDM-SPEC-CTRL |
+| Version | 1.0 |
+| Date | 2026-12-12 |
+| Owner | Rachel (AiChan277) |
+| Status | Normative |
+| Licence | MIT |
+
+## 1. Scope
+
+How DSD Mixer is controlled from outside: DSDCP v2 (the native protocol, WebSocket), OSC, OBS,
+VTube Studio, Bitfocus Companion / Stream Deck, MIDI, and the facility protocols of the optional
+milestone M8. The engine side of command delivery (network thread straight to `CommandRing`) is
+ARCHITECTURE section 4.
+
+## 2. Principles
+
+| Id | Rule |
+|---|---|
+| CP-1 | Every protocol maps onto the same parameter store ids (section 3) and the same preset commands; no protocol has private behaviour. |
+| CP-2 | Commands are parsed and validated on the protocol's network thread and enqueued directly to the engine; never through the message thread (fixes COMPATIBILITY B9). |
+| CP-3 | Every command carries or is given a sequence number and a source tag; acknowledgements quote both. |
+| CP-4 | Every server is off by default except DSDCP on the interface chosen in setup; each server shows its state in the status bar and the tray tooltip. |
+| CP-5 | All parsers are fuzzed (task M3-08) and reject oversize messages (DSDCP 64 KiB, OSC 8 KiB). |
+
+## 3. Parameter id grammar
+
+```
+id        = scope "." index "." path
+scope     = "ch" | "grp" | "aux" | "vca" | "master" | "mtx" | "out" | "mon" | "sys"
+index     = 1-based integer (omitted for master, mon, sys)
+path      = name *("." name)
+examples  : ch.3.fader   ch.3.hpf.freq   ch.3.eq.band2.gain   aux.2.send.ch.7.level
+            aux.2.send.ch.7.pre   out.3.limiter.ceiling   master.loudness.target   mon.level
+            ch.1.plugin.2.param.<pluginParamIndex>
+```
+
+Values on the wire use engineering units (dB, Hz, ms, percent, bool, enum string); the store
+converts. Faders accept `-inf` as the string `"-inf"` in JSON and as the float `-inf` in OSC.
+
+## 4. DSDCP v2 (WebSocket)
+
+### 4.1 Coexistence with v1
+
+The server accepts v1 and v2 on the same port. The client's `hello` selects the version
+(`"version": 1` or `2`). v1 methods (`Source/Control/DSDCPTypes.h`) keep working and are translated
+to v2 internally. v1 is removed only by an owner decision.
+
+### 4.2 Transport and security
+
+| Id | Rule |
+|---|---|
+| SEC-1 | Default port 9100. Listens on the interface chosen in the Remote panel (default: the first private IPv4 LAN interface), never on `0.0.0.0` unless the user chooses "all interfaces". |
+| SEC-2 | `wss://` with a self-signed certificate generated on first start and stored in `%APPDATA%\DSDMixer\tls\` (never in the repository). Plain `ws://` remains selectable for the bundled web client on localhost. |
+| SEC-3 | Pairing: the Remote panel shows a QR code holding `wss://host:port`, the certificate SHA-256 fingerprint and a one-time pairing code. A paired client receives a device token (256-bit random) and uses it afterwards. |
+| SEC-4 | PIN fallback: 6 to 12 digits, random default, never empty, never all-same or sequential. Compared in constant time. |
+| SEC-5 | Lockout: after 5 failed attempts from one address, wait 1, 2, 4, ... seconds up to 15 minutes per further attempt; failed attempts are logged and shown in the Remote panel. |
+| SEC-6 | Roles: `control` (everything), `operator` (presets, mutes, faders; no routing, no devices, no server settings), `view` (telemetry only). Assigned per paired device. |
+| SEC-7 | Rate limit: 500 commands per second per client; telemetry subscriptions capped at 30 Hz. |
+
+### 4.3 Envelope
+
+```json
+{ "type": "command", "seq": 1842, "method": "param.set",
+  "params": { "id": "ch.3.fader", "value": -6.0, "rampMs": 5 } }
+```
+
+Responses: `{ "type": "response", "seq": 1842, "ok": true, "appliedAtSample": 912384, "latencyMs": 4.1 }`
+or `{ "type": "error", "seq": 1842, "code": 4001, "message": "..." }`. Error codes keep the v1 table
+and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`.
+
+### 4.4 Methods
+
+| Method | Params | Notes |
+|---|---|---|
+| `param.set` | `id`, `value`, optional `rampMs` | any store parameter allowed by the role |
+| `param.setMany` | list of `{id, value}`, optional `rampMs` | applied in one block |
+| `param.get` | `id` or glob (`ch.3.*`) | |
+| `param.safe` | `id` or `ch.N`, `safe` | recall-safe (SPEC_PRESET 5) |
+| `preset.list` | | ids, names, scope, active, modified |
+| `preset.recall` | `id` or `name`, optional `transitionMs` | acknowledgement carries `recallMs`, `budgetExceeded` |
+| `preset.store` | `id` or `name`, optional `scope` | role `control` |
+| `preset.delete` | `id` | role `control` |
+| `source.list`, `source.assign` | `ch`, source descriptor | sources: device pair, app (exe name), player, generator, virtual endpoint |
+| `plugin.list`, `plugin.bypass`, `plugin.param` | `ch`, slot, index | |
+| `route.set` | `from`, `to`, `enabled`, `level`, `pre`, `pan` | replaces v1 `route.*` |
+| `loudness.reset`, `loudness.target` | bus, target | |
+| `limiter.set` | bus, `enabled`, `ceiling` | |
+| `duck.rule.set` | rule fields of SPEC_BROADCAST 12 | |
+| `rec.start`, `rec.stop`, `rec.marker` | optional label | SPEC_BROADCAST 9 |
+| `delay.dump`, `delay.set` | bus, seconds | SPEC_BROADCAST 7 |
+| `talkback.set` | `on`, destination | |
+| `surface.lock` | `locked` | SPEC_BROADCAST 10 |
+| `sync.request` | | full state |
+| `system.info` | | version, sample rate, block, latency per path (ARCHITECTURE 9.2) |
+
+### 4.5 Events and subscriptions
+
+`subscribe` with topics: `param` (changes, coalesced at 60 Hz), `meter` (per bus and channel, up to
+30 Hz), `loudness`, `preset`, `alarm`, `rec`, `system`. Each event carries the source tag of the
+change so a client can ignore its own echoes.
+
+### 4.6 System telemetry
+
+`system` events every second: sample rate, block size, DSP load, xrun count, latency per path, recall
+histogram p50/p99 since start, connected clients, server states.
+
+### 4.7 Local UI link (ADR-0010)
+
+The Rust UI process speaks DSDCP v2 over the named pipe of ARCHITECTURE 12.2, with the same envelope
+and methods as WebSocket clients, plus:
+
+| Method | Purpose |
+|---|---|
+| `hello` | protocol version, UI build id; answered with engine version and a full state dump |
+| `ui.layout.get` / `ui.layout.set` | strip order, bank, panel layout persisted by the engine in the session |
+| `plugin.editor.open` / `plugin.editor.close` | open a plugin editor owned by the given window handle (ARCHITECTURE 12.5) |
+| `engine.quit` | save and shut down both processes |
+| `telemetry.map` | name and format version of the shared-memory telemetry section |
+
+Pipe framing: 4-byte little-endian length, then the UTF-8 JSON message; maximum message 1 MiB. Role
+`admin` is implied (the pipe ACL authenticates the user). Error code 4031 "UI already connected",
+4032 "protocol version mismatch". Meter data never travels over the pipe; the `meter` topic of 4.5 is
+for network clients only.
+
+## 5. OSC
+
+| Item | Rule |
+|---|---|
+| Transport | UDP (default port 9000) and TCP with SLIP framing (port 9001); OSC 1.0 types `i f s T F N` plus `d` |
+| Binding | localhost by default; LAN only with an allowlist of client IPs (OSC has no authentication) |
+| Addresses | `/dsd/<id with "." replaced by "/">` sets a parameter: `/dsd/ch/3/fader f -6.0`; `/dsd/preset/recall i 2`; `/dsd/preset/recall/name s "Singing"`; `/dsd/rec/start`; `/dsd/rec/marker s "chorus"`; `/dsd/talkback i 1` |
+| Feedback | optional: send changed values to the last client or a configured host/port; meter feedback at 10 Hz on `/dsd/meter/<bus>` |
+| Compatibility | TouchOSC and Companion's generic OSC module work without custom code |
+
+## 6. OBS (obs-websocket 5)
+
+DSD Mixer is a client of obs-websocket 5 (default `ws://localhost:4455`, SHA-256 challenge
+authentication, password stored with Windows DPAPI).
+
+| Direction | Behaviour |
+|---|---|
+| OBS -> DSD | `CurrentProgramSceneChanged`: look up the mapping table and recall the mapped preset. `StreamStateChanged`, `RecordStateChanged`: drive the LIVE and REC indicators and optional actions (start DSD recording with OBS recording; enable broadcast delay when live). |
+| DSD -> OBS | Optional: recording markers via `CreateRecordChapter` where the OBS version supports it; switch OBS scene when a DSD preset is recalled (off by default to avoid loops; loops are prevented by the source tag). |
+| Failure | connection loss is shown in the status bar; reconnect with back-off; never blocks audio. |
+
+## 7. VTube Studio (Public API)
+
+DSD Mixer is a VTS plugin (default `ws://localhost:8001`), authenticates with
+`AuthenticationTokenRequest` / `AuthenticationRequest`, and stores the token with DPAPI.
+
+| Direction | Behaviour |
+|---|---|
+| DSD -> VTS | Creates custom input parameters (`ParameterCreationRequest`): `DSDVoiceLevel`, `DSDVoiceActive`, `DSDPitch` (from the pitch tracker of SPEC_CREATOR 3), and sends them with `InjectParameterDataRequest` at up to 60 Hz from the main mic. |
+| VTS -> DSD | Subscribes to `HotkeyTriggeredEvent`; mapped hotkeys recall presets or toggle effects (voice changer on with an expression). |
+
+## 8. Companion, Stream Deck, MIDI
+
+### 8.1 Bitfocus Companion
+
+A Companion module `companion-module-dsd-mixer` (separate repository, MIT) speaking DSDCP v2:
+actions (preset recall, mute, fader set and nudge, talkback, record, marker, dump, surface lock),
+feedbacks (active preset, mute state, LIVE/REC, alarm), variables (loudness, active preset, recall ms).
+
+### 8.2 Stream Deck
+
+Through Companion (recommended) or a native Elgato plugin that wraps the same DSDCP v2 actions
+(milestone M7, optional per owner).
+
+### 8.3 MIDI
+
+MIDI learn on any parameter (CC, note, pitch bend for faders), program change -> preset, Mackie
+Control / HUI emulation for 8-fader controllers with banking. Feedback (motor faders, LEDs) when the
+controller supports it.
+
+## 9. Facility protocols (milestone M8, owner picks)
+
+| Protocol | Role | Notes |
+|---|---|---|
+| AMWA NMOS IS-04/IS-05 | registration and connection of AES67 streams | needed only with SPEC_BROADCAST 11 AES67 |
+| AMWA NMOS IS-12 + MS-05-02 | device control over WebSocket JSON | maps onto the parameter store |
+| Ember+ | provider for Lawo VSM and similar | tree mirrors the id grammar |
+| AES70 (OCA) | device model | alternative to IS-12; pick one |
+
+## 10. Tests
+
+| Test | Pass criterion |
+|---|---|
+| v1 compatibility | the existing `ControlProtocolTests` pass unchanged against the v2 server |
+| Security | empty PIN rejected; lockout timing as SEC-5; constant-time compare (no early exit); TLS handshake with pinned fingerprint |
+| Command latency | headless loopback client: `param.set` and `preset.recall` p99 < 10 ms at 256 samples |
+| OSC | every address in section 5 round-trips; malformed packets rejected |
+| OBS / VTS | protocol mocks (local WebSocket servers) replay recorded message sequences; mapping triggers the right preset |
+| Fuzz | 1 million random messages per parser, no crash, no hang |

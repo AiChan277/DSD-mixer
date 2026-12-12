@@ -97,3 +97,9 @@ replay_pid*.log
 !/BtnVst.png
 !/BtnDm.png
 
+
+# v2 docs: downloaded reference documents are never committed
+docs/reference/_external/
+# v2 evidence images referenced by the docs are committed
+!docs/proposals/ui-audit/**/*.png
+!docs/phases/snapshots/**/*.png

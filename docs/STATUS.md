@@ -1,0 +1,73 @@
+# DSD Mixer v2 status
+
+| Field | Value |
+|---|---|
+| Document ID | DSDM-STATUS |
+| Updated | 2026-12-12 |
+| Owner | Rachel (AiChan277) |
+| Status | Single source of progress (AGENTS R-15) |
+
+## 1. Milestones
+
+| Milestone | State | Report |
+|---|---|---|
+| M0 Housekeeping and quick fixes | not started | |
+| M1 Defect fixes | not started | |
+| M2 Engine graph and parameter store | not started | |
+| M3 Preset Switcher and network control | not started | |
+| M4 Audio backends and latency | not started | |
+| M5 Rust UI process (ADR-0010) | not started | |
+| M6 Broadcast features | not started | |
+| M7 Creator features | not started | |
+| M8 Facility features | not started; scope waits for D-5 | |
+| M9 DSD Virtual Audio Device | not started; approved by the owner 2026-12-12 | |
+
+Decided 2026-12-12: option B of the UI discussion, a headless engine with a separate Rust UI process and a remote-only fallback (ADR-0010).
+
+Baseline: `main` at 7444aca (v1.2.0). Both test suites passed fully at v1.2.0 (2026-11-17); a fresh
+Release build from `main` started and rendered snapshots on 2026-12-12. A stale binary from 30 Nov in
+`build/` crashed in `--snapshot`; always rebuild before testing.
+
+## 2. Owner decisions
+
+The agent continues with the default until the owner answers, except where the item says "blocks".
+
+| Id | Question | Default | Blocks |
+|---|---|---|---|
+| D-1 | Licence: keep MIT? JUCE 8.0.6 is AGPLv3 or commercial; which JUCE 8 licence tier covers MIT releases? | keep MIT; no release builds published by the agent until confirmed | publishing releases |
+| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? | ASIO deferred | M4-02 |
+| D-3 | Third-party plugins in presets: best effort by default, dual-instance crossfade opt-in per plugin? | yes as stated | nothing |
+| D-4 | Default sizes 32 channels, 4 groups, 8 aux, 4 VCA, 8 matrix/outputs? | yes | nothing |
+| D-5 | Which of M8 (VBAN, automix, NDI, AES67/NMOS, IS-12/AES70/Ember+)? | VBAN and automix first, the rest deferred | M8 |
+| D-6 | VM or test machine and WDK for driver work; EV certificate and Partner Center account for release | none | M9 |
+| D-7 | Approve the cleanup list of M0-01 | none | M0-01 only |
+| D-8 | Small markers on the channel strip (recall-safe, modified) via a new ADR? | no; shown in panels | nothing |
+| D-9 | Documentation language | English for normative docs; Indonesian summaries for the owner | nothing |
+| D-10 | UI framework after the M5-02 spike: vizia or the egui fallback | vizia (owner: "vizia boleh dicoba", 2026-12-12) unless the spike misses its criteria | M5-03 onward |
+
+## 3. Open stubs
+
+None yet. Every not-yet-implemented path added during v2 is listed here with its owning task.
+
+| Path | Returns | Owning task |
+|---|---|---|
+
+## 4. Open questions
+
+| Id | Question | Raised by | Spec |
+|---|---|---|---|
+
+## 5. Measurements
+
+Filled from milestone reports (ARCH 9.3 targets).
+
+| Metric | Target | Measured | Milestone |
+|---|---|---|---|
+| Preset recall p99 at 256 samples | < 10 ms | | M3 |
+| Preset recall p99 at 128 samples | < 7 ms | | M3 |
+| DSP load, 32 ch, 128 samples | < 35 % | | M2, M7 |
+| Xruns in 60 min at 128 samples | 0 | | M6 |
+| Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | | M4 |
+| UI input to CommandRing p99 (local link) | < 1 ms | | M5 |
+| UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | | M5 |
+| Dropped blocks while the UI is killed and restarted | 0 | | M5 |
