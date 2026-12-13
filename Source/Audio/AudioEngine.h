@@ -73,6 +73,7 @@ namespace dsd
 
         double getCurrentSampleRate() const noexcept { return currentSampleRate; }
         int getCurrentBlockSize() const noexcept { return currentBlockSize; }
+        int getPreparedInputBufferSamples() const noexcept { return tempInputBuffer.getNumSamples(); }
 
         std::vector<CaptureDiagnostics> getActiveCaptureDiagnostics() const;
         double getEstimatedOutputLatencyMs() const noexcept;
@@ -153,6 +154,14 @@ namespace dsd
         std::atomic<int> pdcLatencySamples{0};
 
         void updateDelayCompensation(const ExecutionPlan* plan) noexcept;
+        void processAudioChunk(const float* const* inputChannelData,
+                               int numInputChannels,
+                               float* const* outputChannelData,
+                               int numOutputChannels,
+                               int sampleOffset,
+                               int chunkSamples,
+                               bool isFirstChunk,
+                               int64_t startTicks);
         BlockTimingHistogram blockTimingHistogram;
         std::atomic<juce::uint32> lastRebindPollMs{0};
 

@@ -118,7 +118,7 @@ namespace dsd
     {
         currentSampleRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
         currentBlockSize = (maxBlockSize > 0) ? maxBlockSize : DEFAULT_BUFFER_SIZE;
-        const int maxIn = std::max(2, numInputs);
+        const int maxIn = std::max(16, numInputs);
 
         // Preallocate scratch buffers
         tempInputBuffer.setSize(maxIn, currentBlockSize, false, true, true);
@@ -163,41 +163,38 @@ namespace dsd
         tempInputBuffer.setSize(0, 0);
     }
 
-    void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChannelData,
-                                                      int numInputChannels,
-                                                      float* const* outputChannelData,
-                                                      int numOutputChannels,
-                                                      int numSamples,
-                                                      const juce::AudioIODeviceCallbackContext& /*context*/)
+    void AudioEngine::processAudioChunk(const float* const* inputChannelData,
+                                          int numInputChannels,
+                                          float* const* outputChannelData,
+                                          int numOutputChannels,
+                                          int sampleOffset,
+                                          int chunkSamples,
+                                          bool isFirstChunk,
+                                          int64_t startTicks)
     {
-        if (numSamples <= 0)
+        if (chunkSamples <= 0)
             return;
 
-        // Flush denormals to zero for this callback. Decaying filter states
-        // and plugin tails otherwise hit the slow denormal path on silence.
-        juce::ScopedNoDenormals noDenormals;
-        ScopedAudioThreadFlag rtGuard;
-
-        if (tempInputBuffer.getNumSamples() < numSamples)
-            tempInputBuffer.setSize(std::max(2, std::max(numInputChannels, tempInputBuffer.getNumChannels())), numSamples, false, true, true);
-
-        const int64_t startTicks = juce::Time::getHighResolutionTicks();
-        const uint64_t blockStartSample = processedSamplePos.load(std::memory_order_relaxed);
-        snapshotEngine.applyAtBlockStart(*this, numSamples, blockStartSample, startTicks);
+        const uint64_t chunkStartSample = processedSamplePos.load(std::memory_order_relaxed);
+        if (isFirstChunk)
+            snapshotEngine.applyAtBlockStart(*this, chunkSamples, chunkStartSample, startTicks);
+        else
+            snapshotEngine.advanceActiveRampsForChunk(paramStore, chunkSamples);
 
         // ====================================================================
         // PHASE 1: Copy Device Audio Inputs (Physical Microphones & Line Inputs)
         // ====================================================================
         const int numChannelsToCopy = std::min(numInputChannels, tempInputBuffer.getNumChannels());
+        const int safeChunk = std::min(chunkSamples, tempInputBuffer.getNumSamples());
         for (int ch = 0; ch < numChannelsToCopy; ++ch)
         {
             if (inputChannelData != nullptr && inputChannelData[ch] != nullptr)
-                tempInputBuffer.copyFrom(ch, 0, inputChannelData[ch], numSamples);
+                tempInputBuffer.copyFrom(ch, 0, inputChannelData[ch] + sampleOffset, safeChunk);
             else
-                tempInputBuffer.clear(ch, 0, numSamples);
+                tempInputBuffer.clear(ch, 0, safeChunk);
         }
         for (int ch = numChannelsToCopy; ch < tempInputBuffer.getNumChannels(); ++ch)
-            tempInputBuffer.clear(ch, 0, numSamples);
+            tempInputBuffer.clear(ch, 0, safeChunk);
 
         // ====================================================================
         // PHASE 2..4: Signal Graph Parallel Execution (Source -> Channel -> Duck -> Output)
@@ -226,7 +223,7 @@ namespace dsd
                         && firstType != NodeType::VCA
                         && firstType != NodeType::Channel)
                     {
-                        autoDucker.process(channelManager, numSamples);
+                        autoDucker.process(channelManager, safeChunk);
                         anySolo = channelManager.hasAnySoloChannel();
                         anyPfl = channelManager.hasAnyPflChannel();
                         anyDirectMonitor = channelManager.hasAnyDirectMonitorChannel();
@@ -241,38 +238,75 @@ namespace dsd
                         &outputManager,
                         &busBank,
                         &tempInputBuffer,
-                        numSamples,
+                        safeChunk,
                         anySolo,
                         anyPfl,
                         anyDirectMonitor
                     };
                     dspScheduler.dispatchStageParallel(
                         static_cast<int>(stage.plannedNodeIndices.size()),
-                        numSamples,
+                        safeChunk,
                         &executeGraphStageTask,
                         &ctx);
                 }
 
                 if (!autoDuckApplied)
                 {
-                    autoDucker.process(channelManager, numSamples);
-                    routingEngine.routeChannelsToOutputs(channelManager, outputManager, numSamples);
-                    outputManager.processOutputs(numSamples);
+                    autoDucker.process(channelManager, safeChunk);
+                    routingEngine.routeChannelsToOutputs(channelManager, outputManager, safeChunk);
+                    outputManager.processOutputs(safeChunk);
                 }
             }
             else
             {
-                dspScheduler.processChannelsParallel(channelManager, tempInputBuffer, numSamples);
-                autoDucker.process(channelManager, numSamples);
-                routingEngine.routeChannelsToOutputs(channelManager, outputManager, numSamples);
-                outputManager.processOutputs(numSamples);
+                dspScheduler.processChannelsParallel(channelManager, tempInputBuffer, safeChunk);
+                autoDucker.process(channelManager, safeChunk);
+                routingEngine.routeChannelsToOutputs(channelManager, outputManager, safeChunk);
+                outputManager.processOutputs(safeChunk);
             }
         }
 
         // ====================================================================
         // PHASE 5: Output Hardware Copy
         // ====================================================================
-        outputManager.writeToDeviceOutputs(outputChannelData, numOutputChannels, numSamples);
+        outputManager.writeToDeviceOutputs(outputChannelData, numOutputChannels, safeChunk, sampleOffset);
+        processedSamplePos.fetch_add(static_cast<uint64_t>(safeChunk), std::memory_order_release);
+    }
+
+    void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChannelData,
+                                                      int numInputChannels,
+                                                      float* const* outputChannelData,
+                                                      int numOutputChannels,
+                                                      int numSamples,
+                                                      const juce::AudioIODeviceCallbackContext& /*context*/)
+    {
+        if (numSamples <= 0)
+            return;
+
+        // Flush denormals to zero for this callback. Decaying filter states
+        // and plugin tails otherwise hit the slow denormal path on silence.
+        juce::ScopedNoDenormals noDenormals;
+        ScopedAudioThreadFlag rtGuard;
+
+        const int preparedCap = std::max(1, std::min(currentBlockSize, tempInputBuffer.getNumSamples()));
+        const int64_t startTicks = juce::Time::getHighResolutionTicks();
+
+        int sampleOffset = 0;
+        bool isFirstChunk = true;
+        while (sampleOffset < numSamples)
+        {
+            const int chunkSamples = std::min(preparedCap, numSamples - sampleOffset);
+            processAudioChunk(inputChannelData,
+                              numInputChannels,
+                              outputChannelData,
+                              numOutputChannels,
+                              sampleOffset,
+                              chunkSamples,
+                              isFirstChunk,
+                              startTicks);
+            sampleOffset += chunkSamples;
+            isFirstChunk = false;
+        }
 
         // ====================================================================
         // Performance Timing & Deadline Monitoring
@@ -335,7 +369,6 @@ namespace dsd
         // PHASE 6: Adaptive Worker Pool Boundary Evaluation
         // ====================================================================
         dspScheduler.updateAdaptiveWorkerCount(elapsedSec, deadlineSec, channelManager.getNumChannels());
-        processedSamplePos.fetch_add(static_cast<uint64_t>(numSamples), std::memory_order_release);
     }
 
     ExecutionPlan* AudioEngine::swapExecutionPlanFromAudioThread(ExecutionPlan* newPlan) noexcept

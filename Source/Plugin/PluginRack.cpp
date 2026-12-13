@@ -102,8 +102,8 @@ namespace dsd
         crossfadeStep = static_cast<float>(1.0 / std::max(1.0, currentSampleRate * kBypassCrossfadeSeconds));
         dipStep = static_cast<float>(1.0 / std::max(1.0, currentSampleRate * kBypassDipSeconds));
 
-        // Pre-allocate scratch buffer (up to 8 channels for stereo + sidechains / surround)
-        scratchBuffer.setSize(8, std::max(128, currentBlockSize), false, true, true);
+        // Pre-allocate scratch buffer (up to 16 channels for stereo + sidechains / surround)
+        scratchBuffer.setSize(16, std::max(128, currentBlockSize), false, true, true);
 
         for (auto& slot : slots)
         {
@@ -163,19 +163,22 @@ namespace dsd
         {
             if (neededChannels > bufferChannels)
             {
-                if (scratchBuffer.getNumChannels() < neededChannels || scratchBuffer.getNumSamples() < numSamples)
-                    scratchBuffer.setSize(std::max(8, neededChannels), std::max(currentBlockSize, numSamples), false, true, true);
+                const int safeChannels = std::min(neededChannels, scratchBuffer.getNumChannels());
+                const int safeSamples = std::min(numSamples, scratchBuffer.getNumSamples());
+                if (safeChannels <= 0 || safeSamples <= 0)
+                    return false;
 
-                for (int ch = 0; ch < bufferChannels; ++ch)
-                    scratchBuffer.copyFrom(ch, 0, buffer.getReadPointer(ch), numSamples);
-                for (int ch = bufferChannels; ch < neededChannels; ++ch)
-                    scratchBuffer.clear(ch, 0, numSamples);
+                const int copyInCh = std::min(bufferChannels, safeChannels);
+                for (int ch = 0; ch < copyInCh; ++ch)
+                    scratchBuffer.copyFrom(ch, 0, buffer.getReadPointer(ch), safeSamples);
+                for (int ch = copyInCh; ch < safeChannels; ++ch)
+                    scratchBuffer.clear(ch, 0, safeSamples);
 
-                juce::AudioBuffer<float> procBuf(scratchBuffer.getArrayOfWritePointers(), neededChannels, numSamples);
+                juce::AudioBuffer<float> procBuf(scratchBuffer.getArrayOfWritePointers(), safeChannels, safeSamples);
                 plugin->processBlock(procBuf, slotMidi);
 
-                for (int ch = 0; ch < bufferChannels; ++ch)
-                    buffer.copyFrom(ch, 0, procBuf.getReadPointer(ch), numSamples);
+                for (int ch = 0; ch < copyInCh; ++ch)
+                    buffer.copyFrom(ch, 0, procBuf.getReadPointer(ch), safeSamples);
             }
             else
             {

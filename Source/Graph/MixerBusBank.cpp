@@ -68,11 +68,10 @@ namespace dsd
 
     void MixBusNode::clearBuffer(int numSamples) noexcept
     {
-        if (numSamples <= 0)
+        const int safeSamples = std::min(numSamples, busBuffer.getNumSamples());
+        if (safeSamples <= 0)
             return;
-        if (busBuffer.getNumSamples() < numSamples)
-            busBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
-        busBuffer.clear(0, numSamples);
+        busBuffer.clear(0, safeSamples);
     }
 
     void MixBusNode::accumulateBuffer(const juce::AudioBuffer<float>& src, int numSamples) noexcept
@@ -348,12 +347,11 @@ namespace dsd
                                         const ChannelManager& channels,
                                         int numSamples)
     {
-        if (numSamples <= 0)
+        const int safeSamples = std::min(numSamples, busBuffer.getNumSamples());
+        if (safeSamples <= 0 || busBuffer.getNumChannels() < 2)
             return;
 
-        if (busBuffer.getNumSamples() < numSamples)
-            busBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
-
+        numSamples = safeSamples;
         busBuffer.clear(0, numSamples);
 
         if (selectedBus != nullptr && selectedBus->getBuffer().getNumSamples() >= numSamples)

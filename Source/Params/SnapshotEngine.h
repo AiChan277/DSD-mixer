@@ -171,6 +171,7 @@ namespace dsd
                                int numSamples,
                                uint64_t blockStartSample,
                                int64_t blockStartQpcTicks) noexcept;
+        void advanceActiveRampsForChunk(ParamStore& store, int numSamples) noexcept { advanceActiveFloatRampsRt(store, numSamples); }
 
         // Non-RT ack retrieval & retired snapshot/plan reclamation.
         bool popAck(EngineAckEvent& out) noexcept { return eventRing->tryPop(out); }

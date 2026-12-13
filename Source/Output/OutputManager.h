@@ -21,7 +21,10 @@ namespace dsd
         void reclaimRetiredSinks();
 
         // Copies audio from output buses to device hardware output channels
-        void writeToDeviceOutputs(float* const* outputChannelData, int numOutputChannels, int numSamples);
+        void writeToDeviceOutputs(float* const* outputChannelData,
+                                  int numOutputChannels,
+                                  int numSamples,
+                                  int sampleOffset = 0);
 
         int getNumOutputs() const noexcept { return static_cast<int>(outputs.size()); }
         OutputBus* getOutput(int index) noexcept;

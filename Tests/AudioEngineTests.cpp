@@ -5741,6 +5741,68 @@ void testAudioChannelSourceSwapSequenceAba()
               << ", heapPtrReuseObserved=" << ptrReuseHits << ")." << std::endl;
 }
 
+void testAudioEngineOversizeBlockChunksNoAudioThreadSetSize()
+{
+    std::cout << "[TEST] M3 review fix b: Oversize blocks chunk to prepared size with zero audio-thread setSize()..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    engine.prepare(48000.0, 128, 2);
+
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    ch0->setInputDeviceName("Primary In 1 (Mic / L)");
+    ch0->setInputChannelIndex(0);
+    ch0->setInputSource(std::make_unique<dsd::HardwareInputSource>(0, 1));
+    ch0->setPan(-1.0f);
+    engine.getBusBank().setChannelGroupAssign(0, 0, true);
+    engine.getBusBank().setChannelMasterAssign(0, false);
+    engine.getBusBank().setGroupMasterAssign(0, true);
+
+    // Confirm prepared buffer sizes equal 128 prior to callback
+    CHECK(engine.getPreparedInputBufferSamples() == 128);
+    CHECK(ch0->getOutputBuffer().getNumSamples() == 128);
+    CHECK(engine.getBusBank().getGroup(0)->getBuffer().getNumSamples() == 128);
+    CHECK(engine.getBusBank().getMonitor(0)->getBuffer().getNumSamples() == 128);
+
+    // Feed 600 samples (4 x 128 + 88) of 440 Hz hardware input without any buffer resize
+    constexpr int kOversizeSamples = 600;
+    std::vector<float> inL(kOversizeSamples), inR(kOversizeSamples);
+    std::vector<float> outL(kOversizeSamples, 0.0f), outR(kOversizeSamples, 0.0f);
+    const double twoPiOverSr = 2.0 * 3.14159265358979323846 * 440.0 / 48000.0;
+    for (int i = 0; i < kOversizeSamples; ++i)
+    {
+        inL[i] = 0.25f * std::sin(static_cast<float>(twoPiOverSr * i));
+        inR[i] = inL[i];
+    }
+    const float* inPtrs[2] = { inL.data(), inR.data() };
+    float* outPtrs[2] = { outL.data(), outR.data() };
+
+    engine.audioDeviceIOCallbackWithContext(inPtrs, 2, outPtrs, 2, kOversizeSamples, {});
+    CHECK(engine.getProcessedSampleCount() == static_cast<uint64_t>(kOversizeSamples));
+
+    // Buffers must remain strictly 128 samples (zero audio-thread resize / heap allocation)
+    CHECK(engine.getPreparedInputBufferSamples() == 128);
+    CHECK(ch0->getOutputBuffer().getNumSamples() == 128);
+    CHECK(engine.getBusBank().getGroup(0)->getBuffer().getNumSamples() == 128);
+    CHECK(engine.getBusBank().getMonitor(0)->getBuffer().getNumSamples() == 128);
+
+    // Output across all 600 samples must be continuous across chunk boundaries (128, 256, 384, 512)
+    float maxDiff = 0.0f;
+    float tailMag = 0.0f;
+    for (int i = 1; i < kOversizeSamples; ++i)
+    {
+        maxDiff = std::max(maxDiff, std::abs(outL[i] - outL[i - 1]));
+        if (i >= 512)
+            tailMag = std::max(tailMag, std::abs(outL[i]));
+    }
+    const float expectedMaxStep = 1.5f * (2.0f * 3.14159265f * 440.0f / 48000.0f) * 0.25f;
+    CHECK(tailMag > 0.05f);
+    CHECK(maxDiff < expectedMaxStep);
+
+    std::cout << "[PASS] M3 review fix b passed (600 samples chunked into 128-smp slices, maxDiff="
+              << maxDiff << ", tailMag=" << tailMag << ", buffers unchanged at 128)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5809,6 +5871,7 @@ int main()
     testV2Benchmark32Ch128SamplesLoad();
     testSnapshotEngineM301();
     testAudioChannelSourceSwapSequenceAba();
+    testAudioEngineOversizeBlockChunksNoAudioThreadSetSize();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

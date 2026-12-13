@@ -282,12 +282,9 @@ namespace dsd
 
     void AudioChannel::acquireSourceStage(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
     {
-        if (numSamples <= 0)
+        numSamples = std::min(numSamples, channelBuffer.getNumSamples());
+        if (numSamples <= 0 || channelBuffer.getNumChannels() < 2)
             return;
-
-        const int preparedBlockCap = currentBlockSize.load(std::memory_order_relaxed);
-        if (channelBuffer.getNumSamples() < numSamples)
-            channelBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
 
         // 1. Stage A: Raw Input Acquisition (Lock-free RCU load guarded by EpochReclaimer, ARCH RT-2 / B5)
         uint64_t activeSeq = 0;
@@ -342,12 +339,9 @@ namespace dsd
 
     void AudioChannel::processChannelStage(int numSamples)
     {
-        if (numSamples <= 0)
+        numSamples = std::min(numSamples, channelBuffer.getNumSamples());
+        if (numSamples <= 0 || channelBuffer.getNumChannels() < 2)
             return;
-
-        const int preparedBlockCap = currentBlockSize.load(std::memory_order_relaxed);
-        if (channelBuffer.getNumSamples() < numSamples)
-            channelBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
 
         // 2. PAD Attenuation (-20 dB = 0.1x linear), crossfaded over 3 ms (ARCH RT-3)
         padRamp.setTarget(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);
@@ -443,11 +437,10 @@ namespace dsd
             hpfFilter.setCutoffHz(static_cast<double>(hpfFreqHz.load(std::memory_order_relaxed)));
             hpfFilter.setSlopeDbPerOct(hpfSlopeDbPerOct.load(std::memory_order_relaxed));
 
-            const bool needDryCrossfade = hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() < 1.0f;
+            const bool needDryCrossfade = (hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() < 1.0f)
+                                        && (hpfDryBuffer.getNumSamples() >= numSamples && hpfDryBuffer.getNumChannels() >= 2);
             if (needDryCrossfade)
             {
-                if (hpfDryBuffer.getNumSamples() < numSamples)
-                    hpfDryBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
                 hpfDryBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), numSamples);
                 hpfDryBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), numSamples);
             }
@@ -489,10 +482,12 @@ namespace dsd
                                       meterPostVSTValues);
 
         // 8. PFL signal tap: captured POST-VST / PRE-FADER (before user lip-sync delay)
-        if (pflBuffer.getNumSamples() < numSamples)
-            pflBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
-        pflBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), numSamples);
-        pflBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), numSamples);
+        const int pflCopy = std::min(numSamples, pflBuffer.getNumSamples());
+        if (pflCopy > 0 && pflBuffer.getNumChannels() >= 2)
+        {
+            pflBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), pflCopy);
+            pflBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), pflCopy);
+        }
 
         // 8b. Per-channel lip-sync delay (0..500 ms, sample-accurate + 3 ms click-free transition)
         channelDelay.process(channelBuffer.getWritePointer(0),
@@ -552,10 +547,12 @@ namespace dsd
                                     meterValues);
 
         // 12. Direct Monitor (DM) signal tap: captured POST-FADER
-        if (dmBuffer.getNumSamples() < numSamples)
-            dmBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
-        dmBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), numSamples);
-        dmBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), numSamples);
+        const int dmCopy = std::min(numSamples, dmBuffer.getNumSamples());
+        if (dmCopy > 0 && dmBuffer.getNumChannels() >= 2)
+        {
+            dmBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), dmCopy);
+            dmBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), dmCopy);
+        }
     }
 
     void AudioChannel::applyOutputGainRamp(float g0, float g1, int numSamples) noexcept
