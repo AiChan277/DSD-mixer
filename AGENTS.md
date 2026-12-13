@@ -21,20 +21,20 @@ strict so that every "done" can be checked by a command.
 
 | Id | Rule |
 |---|---|
-| R-01 | **No fake completion.** Tick a box in `TASKS.md` only when the task's Accept check and the full gate (R-03) pass on this machine and the commit contains the evidence (tests, snapshot PNGs, measured numbers). Never tick partial work. |
+| R-01 | **No fake completion.** Tick a box in `TASKS.md` only when the task's targeted Accept check passes on this machine and the commit contains the code and test evidence (the full gate and milestone snapshot set run once per milestone under R-03 / R-08). Never tick partial work. |
 | R-02 | **No placeholders in finished code**: no empty function bodies, no hard-coded return values that pretend to work, no disabled or skipped tests, no `#if 0`. A path that is not implemented yet returns an explicit error naming the owning task and is listed in `docs/STATUS.md`. A to-do marker carries a task id: `// TODO(M3-04): ...`. |
-| R-03 | **Every gate passes before every commit**: `.\tools\ci.ps1` (created by task M0-02). Until M0-02 exists, the gate is: Release build of `DSDMixer`, `AudioEngineTests` and `ControlProtocolTests`, both test executables exit 0, and `DSD Mixer.exe --quit-after=6` exits 0. Use `-Quick` only while iterating. |
+| R-03 | **Targeted build/tests per task; full gate once per milestone** (Owner decision 2026-12-13, effective M3 onward: *"Per milestone: implement ALL tasks of the milestone first. During implementation only build and run the unit tests you need; do not run the full gate, snapshot gallery or 3-scale snapshot sets per task."*): build and run the relevant targeted unit tests during each task; run the full `.\tools\ci.ps1` gate once at the end of the milestone and fix any failures in `M<n>: fix ...` commits. |
 | R-04 | **Real-time safety** (ARCHITECTURE section 3): no allocation, lock, file or network I/O, logging, `MessageManager` call or unbounded loop on the audio thread or DSP worker threads. Use the queues and atomics of ARCHITECTURE section 4. |
 | R-05 | **Specs first.** Behaviour not described in a spec is written into the owning spec (same commit) before or together with the code. |
-| R-06 | **One task id per commit**, message `M1-03: crossfade channel switches`, body listing the commands run and their results. No unrelated changes. No `--no-verify`. |
+| R-06 | **One task id per commit** (required for `git bisect`), message `M3-02: implement PresetManager and built-in modes`, with a short commit body (no per-task full gate output). Milestone-end gate fixes use `M<n>: fix ...`. No unrelated changes. No `--no-verify`. |
 | R-07 | **The channel strip layout is frozen.** Do not move, resize, add or remove any control in `Source/UI/ChannelStrip.*` or in its Rust re-implementation (`ui/dsd-widgets`, ADR-0010), or change its look. Rendering fixes that keep the layout (font, label text, scale labels) need a task that says so and before/after snapshots. A new indicator on the strip needs an ADR approved by the owner. |
-| R-08 | **UI changes need snapshots.** Every commit that changes pixels adds before/after PNGs from `--snapshot` under `docs/phases/snapshots/<task-id>/`, at the DPI and widths of SPEC_UI_REWORK section 8. |
+| R-08 | **UI changes need snapshots (once per milestone)**: at the end of any milestone whose tasks change UI pixels, generate before/after PNGs once for the whole milestone under `docs/phases/snapshots/M<n>/` from `--snapshot` at the DPI and widths of SPEC_UI_REWORK section 8 (do not generate 3-scale snapshot sets per task). |
 | R-09 | **Dependencies** only from `docs/dependencies_allowlist.toml` at the pinned version. A new dependency needs an allowlist entry with licence and purpose; a new licence family needs an ADR. GPL and AGPL code is never copied, linked or translated (the product stays MIT, ADR-0007). Rust crates too: pinned in `ui/Cargo.lock`, licences checked by `cargo deny`. |
 | R-10 | **No emoji or pictographs** anywhere: code, comments, docs, commit messages, UI strings. |
 | R-11 | **No secrets or personal data** in the repository: no PINs, certificates, keys, signing material, e-mail addresses, machine names. Signing material for the driver (SPEC_VIRTUAL_DEVICE) stays outside the repository. |
 | R-12 | **Do not weaken a gate** (lower a tolerance, skip a test, widen a latency budget) to get green. If a gate is wrong, fix it in its own commit with a reason. |
 | R-13 | **Backward compatibility**: sessions (`.dsd`), `scenes.json` and routing presets written by v1.2 must load in every later build (COMPATIBILITY section 5). A format change ships with a migration and a test that loads a v1.2 fixture. |
-| R-14 | **Milestone report**: at the end of each milestone write `docs/phases/M<n>-report.md` (gate output summary, measured numbers against ARCHITECTURE section 9, snapshots, open items) and update `docs/STATUS.md` in the same commit. |
+| R-14 | **Milestone report**: at the end of each milestone write a short `docs/phases/M<n>-report.md` (gate output summary, measured numbers against ARCHITECTURE section 9, open items) and update `docs/STATUS.md` in the same commit. |
 | R-15 | **One source per topic**: every fact lives in the document `docs/README.md` names as its owner. Others link to it and never restate it. Status lives only in `docs/STATUS.md` and the `TASKS.md` checkboxes. |
 | R-16 | **Do not touch the owner's machine state** beyond the task: back up `%APPDATA%\DSDMixer` before running the app interactively and restore it after; never change Windows audio defaults, install drivers, or enable test signing without asking the owner (SPEC_VIRTUAL_DEVICE section 7). |
 | R-17 | **Commit and push** only on the working branch named in the brief; never force-push `main`; open a pull request per milestone. |
@@ -43,17 +43,17 @@ strict so that every "done" can be checked by a command.
 ## 3. Definition of done for a task
 
 1. The code implements every bullet of the task and the spec sections it cites.
-2. New tests cover the behaviour (unit tests in `Tests/`, protocol tests for remote features,
-   snapshot evidence for UI).
-3. The task's Accept check passes and is quoted in the commit body.
-4. `.\tools\ci.ps1` passes in full.
-5. `docs/STATUS.md` updated and the `TASKS.md` box ticked in the same commit.
+2. Targeted unit/protocol/UI tests in `Tests/` cover the behaviour and pass in the local build
+   (full `.\tools\ci.ps1` and snapshot gallery run once at milestone end per R-03 / R-08).
+3. The `TASKS.md` box is ticked in the same one-task-id commit with a short commit body.
 
 ## 4. Definition of done for a milestone
 
-All tasks ticked, the milestone's Verification Gate in `TASKS.md` run command by command with every
-criterion met, and the report of R-14 written. Then stop for the owner's review before the next
-milestone.
+All tasks ticked, `.\tools\ci.ps1` run once in full at the end of the milestone with any failures
+resolved in `M<n>: fix ...` commits, the milestone's Verification Gate in `TASKS.md` run with every
+criterion met, milestone snapshots generated once if UI pixels changed, short report (R-14) written,
+`docs/STATUS.md` updated, and a pull request opened. Then start the next milestone (`v2/M<n+1>`) right
+away unless blocked by an owner decision (Section 5).
 
 ## 5. When blocked
 
