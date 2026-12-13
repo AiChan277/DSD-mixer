@@ -44,10 +44,24 @@
 #include "Control/OscCodec.h"
 #include "Control/OscServer.h"
 #include "Control/ControlServer.h"
+#include "Audio/MultiDeviceManager.h"
+#include "Control/TelemetryShmLayout.h"
+#include "Control/TelemetryShmWriter.h"
+#include "Control/LocalLinkServer.h"
+#include "Control/LocalSecurityWin32.h"
+#include "Session/SessionManager.h"
+#include "Plugin/PluginRack.h"
 #include <qrcodegen.hpp>
 #include <ixwebsocket/IXWebSocket.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+ #define NOMINMAX
+#endif
+#include <windows.h>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
@@ -4510,6 +4524,475 @@ void testControlServerShutdownChurnRaceFix()
     std::cout << "[PASS] ControlServer WebSocket shutdown churn race fix (20 cycles)." << std::endl;
 }
 
+#ifdef _WIN32
+namespace
+{
+    HANDLE openTestNamedPipeClient(const std::string& pipeName, DWORD timeoutMs = 2000)
+    {
+        const int needed = MultiByteToWideChar(CP_UTF8, 0, pipeName.c_str(), static_cast<int>(pipeName.size()), nullptr, 0);
+        std::wstring wide(static_cast<size_t>(needed), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, pipeName.c_str(), static_cast<int>(pipeName.size()), wide.data(), needed);
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            HANDLE h = CreateFileW(wide.c_str(),
+                                   GENERIC_READ | GENERIC_WRITE,
+                                   0,
+                                   nullptr,
+                                   OPEN_EXISTING,
+                                   0,
+                                   nullptr);
+            if (h != INVALID_HANDLE_VALUE)
+                return h;
+            if (GetLastError() == ERROR_PIPE_BUSY)
+                WaitNamedPipeW(wide.c_str(), 50);
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return INVALID_HANDLE_VALUE;
+    }
+
+    bool writePipeExact(HANDLE h, const void* data, DWORD bytes)
+    {
+        const auto* ptr = static_cast<const uint8_t*>(data);
+        DWORD sent = 0;
+        while (sent < bytes)
+        {
+            DWORD w = 0;
+            if (!WriteFile(h, ptr + sent, bytes - sent, &w, nullptr) || w == 0)
+                return false;
+            sent += w;
+        }
+        return true;
+    }
+
+    bool readPipeExact(HANDLE h, void* data, DWORD bytes)
+    {
+        auto* ptr = static_cast<uint8_t*>(data);
+        DWORD got = 0;
+        while (got < bytes)
+        {
+            DWORD r = 0;
+            if (!ReadFile(h, ptr + got, bytes - got, &r, nullptr) || r == 0)
+                return false;
+            got += r;
+        }
+        return true;
+    }
+
+    bool writeTestPipeFrame(HANDLE h, const std::string& json)
+    {
+        const uint32_t len = static_cast<uint32_t>(json.size());
+        std::string buf;
+        buf.resize(4 + len);
+        buf[0] = static_cast<char>(len & 0xFFu);
+        buf[1] = static_cast<char>((len >> 8) & 0xFFu);
+        buf[2] = static_cast<char>((len >> 16) & 0xFFu);
+        buf[3] = static_cast<char>((len >> 24) & 0xFFu);
+        std::memcpy(buf.data() + 4, json.data(), len);
+        return writePipeExact(h, buf.data(), static_cast<DWORD>(buf.size()));
+    }
+
+    bool readTestPipeFrame(HANDLE h, std::string& outJson)
+    {
+        outJson.clear();
+        uint8_t hdr[4]{};
+        if (!readPipeExact(h, hdr, 4))
+            return false;
+        const uint32_t len = static_cast<uint32_t>(hdr[0])
+                           | (static_cast<uint32_t>(hdr[1]) << 8)
+                           | (static_cast<uint32_t>(hdr[2]) << 16)
+                           | (static_cast<uint32_t>(hdr[3]) << 24);
+        if (len == 0 || len > DSDCP_LOCAL_LINK_MAX_MESSAGE_BYTES)
+            return false;
+        outJson.resize(len);
+        return readPipeExact(h, outJson.data(), static_cast<DWORD>(len));
+    }
+
+    bool readNextCommandReply(HANDLE h, juce::var& outVar, std::string& outRaw)
+    {
+        for (int tries = 0; tries < 64; ++tries)
+        {
+            if (!readTestPipeFrame(h, outRaw))
+                return false;
+            outVar = juce::JSON::parse(juce::String(outRaw));
+            const auto ty = outVar["type"].toString();
+            if (ty == "response" || ty == "error")
+                return true;
+        }
+        return false;
+    }
+
+    double computePercentileMs(std::vector<double> samples, double pct)
+    {
+        if (samples.empty())
+            return 0.0;
+        std::sort(samples.begin(), samples.end());
+        const size_t rawIdx = static_cast<size_t>(std::ceil(pct * static_cast<double>(samples.size())) - 1.0);
+        const size_t idx = (std::min)(samples.size() - 1, rawIdx);
+        return samples[idx];
+    }
+
+    template <typename Pred>
+    bool waitUntilLocal(Pred&& pred, int timeoutMs)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            if (pred())
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return pred();
+    }
+} // namespace
+#endif
+
+static void testLocalLinkAndTelemetryShmM503()
+{
+    std::cout << "[TEST] M5-03 Local link (user-only ACL, 4031, 4032, framing, seqlock, <1ms p99)..." << std::endl;
+#ifdef _WIN32
+    auto engine = makeTestEngine();
+    CommandDispatcher dispatcher(*engine);
+    StateObserver observer(*engine, 60);
+
+    const std::string suffix = "-m503-" + std::to_string(GetCurrentProcessId());
+    const std::string pipeName = buildCanonicalLocalPipeNameUtf8(suffix);
+    const std::string shmName = buildCanonicalTelemetryShmNameUtf8(suffix);
+
+    CHECK(pipeName.find("\\\\.\\pipe\\dsdmixer-S-") == 0);
+    CHECK(shmName.find("Local\\DSDMixer-telemetry-") == 0);
+
+    TelemetryShmWriter shmWriter(*engine, shmName, 60);
+    CHECK(shmWriter.start());
+    CHECK(verifyHandleHasStrictlyCurrentUserDacl(shmWriter.getMappingHandleForTesting()));
+
+    LocalLinkServer server(*engine, dispatcher, observer, shmWriter, pipeName);
+    std::atomic<int> mismatchCallbacks{0};
+    std::atomic<bool> quitRequested{false};
+    server.setProtocolMismatchCallback([&](int ver, const std::string&) {
+        if (ver != DSDCP_VERSION_V2)
+            mismatchCallbacks.fetch_add(1);
+    });
+    server.setQuitCallback([&]() { quitRequested.store(true); });
+
+    CHECK(server.start());
+    CHECK(server.isLastCreatedDaclStrictlyCurrentUser());
+    observer.start();
+
+    // 1. Version mismatch (4032)
+    {
+        HANDLE hBad = openTestNamedPipeClient(pipeName);
+        CHECK(hBad != INVALID_HANDLE_VALUE);
+        CHECK(writeTestPipeFrame(hBad, "{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"old\",\"type\":\"local_ui\"}}"));
+        std::string reply;
+        CHECK(readTestPipeFrame(hBad, reply));
+        const auto v = juce::JSON::parse(juce::String(reply));
+        CHECK(v["type"].toString() == "error");
+        CHECK(static_cast<int>(v["error"]["code"]) == 4032);
+        CHECK(v["error"]["message"].toString().containsIgnoreCase("protocol version mismatch"));
+        std::string extra;
+        CHECK(!readTestPipeFrame(hBad, extra)); // server closed rejected client
+        CloseHandle(hBad);
+        CHECK(waitUntilLocal([&]() { return mismatchCallbacks.load() >= 1; }, 1000));
+    }
+
+    // 2. Primary hello -> welcome + sync + concurrent 4031 check
+    HANDLE hUi = openTestNamedPipeClient(pipeName);
+    CHECK(hUi != INVALID_HANDLE_VALUE);
+    CHECK(writeTestPipeFrame(hUi, "{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"dsd-mixer-ui\",\"type\":\"local_ui\",\"buildId\":\"test\"}}"));
+    std::string welcomeRaw, syncRaw;
+    CHECK(readTestPipeFrame(hUi, welcomeRaw));
+    CHECK(readTestPipeFrame(hUi, syncRaw));
+    {
+        const auto wv = juce::JSON::parse(juce::String(welcomeRaw));
+        const auto sv = juce::JSON::parse(juce::String(syncRaw));
+        CHECK(wv["type"].toString() == "welcome");
+        CHECK(static_cast<int>(wv["version"]) == 2);
+        CHECK(wv["session"]["role"].toString() == "admin");
+        CHECK(sv["type"].toString() == "sync");
+    }
+
+    // Second concurrent UI client must receive 4031 while primary stays unaffected
+    {
+        HANDLE hSecond = openTestNamedPipeClient(pipeName);
+        CHECK(hSecond != INVALID_HANDLE_VALUE);
+        CHECK(writeTestPipeFrame(hSecond, "{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"dup\",\"type\":\"local_ui\"}}"));
+        std::string dupReply;
+        CHECK(readTestPipeFrame(hSecond, dupReply));
+        const auto dv = juce::JSON::parse(juce::String(dupReply));
+        CHECK(dv["type"].toString() == "error");
+        CHECK(static_cast<int>(dv["error"]["code"]) == 4031);
+        CHECK(dv["error"]["message"].toString().containsIgnoreCase("UI already connected"));
+        std::string eof;
+        CHECK(!readTestPipeFrame(hSecond, eof));
+        CloseHandle(hSecond);
+    }
+
+    // Primary still answers ping cleanly
+    {
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"ping\",\"timestamp\":12345}"));
+        std::string pongRaw;
+        CHECK(readTestPipeFrame(hUi, pongRaw));
+        const auto pv = juce::JSON::parse(juce::String(pongRaw));
+        CHECK(pv["type"].toString() == "pong");
+        CHECK(static_cast<juce::int64>(pv["timestamp"]) == 12345);
+    }
+
+    // 3. No meter topic over pipe, even if subscribed
+    {
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"subscribe\",\"topics\":[\"param\",\"meter\",\"loudness\"]}"));
+        observer.pollMeters();
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"ping\",\"timestamp\":54321}"));
+        std::string pongRaw;
+        CHECK(readTestPipeFrame(hUi, pongRaw));
+        const auto pv = juce::JSON::parse(juce::String(pongRaw));
+        // Must receive pong directly without any meter frame injected ahead of it
+        CHECK(pv["type"].toString() == "pong");
+        CHECK(static_cast<juce::int64>(pv["timestamp"]) == 54321);
+    }
+
+    // 4. telemetry.map + ui.layout.set/get + >64KiB local frame support + SessionManager persistence + plugin.editor.open built-in guard
+    {
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"command\",\"seq\":10,\"method\":\"telemetry.map\",\"params\":{}}"));
+        std::string mapRaw;
+        juce::var mv;
+        CHECK(readNextCommandReply(hUi, mv, mapRaw));
+        CHECK(static_cast<bool>(mv["ok"]));
+        CHECK(mv["result"]["name"].toString() == juce::String(shmName));
+        CHECK(static_cast<int>(mv["result"]["version"]) == static_cast<int>(DSD_TELEMETRY_SHM_VERSION));
+        CHECK(static_cast<int>(mv["result"]["sizeBytes"]) == static_cast<int>(sizeof(TelemetryShmBlock)));
+
+        // > 64 KiB layout payload (tests local 1 MiB ceiling > WebSocket 64 KiB cap)
+        const std::string bigNote(70000, 'L');
+        const std::string setLayoutCmd = "{\"type\":\"command\",\"seq\":11,\"method\":\"ui.layout.set\",\"params\":{\"layout\":{\"bank\":2,\"order\":[3,1,2],\"pad\":\"" + bigNote + "\"}}}";
+        CHECK(setLayoutCmd.size() > DSDCP_MAX_MESSAGE_BYTES);
+        CHECK(setLayoutCmd.size() < DSDCP_LOCAL_LINK_MAX_MESSAGE_BYTES);
+        CHECK(writeTestPipeFrame(hUi, setLayoutCmd));
+        std::string setRespRaw;
+        juce::var sr;
+        CHECK(readNextCommandReply(hUi, sr, setRespRaw));
+        CHECK(static_cast<bool>(sr["ok"]));
+        CHECK(static_cast<int>(sr["result"]["layout"]["bank"]) == 2);
+
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"command\",\"seq\":12,\"method\":\"ui.layout.get\",\"params\":{}}"));
+        std::string getRespRaw;
+        juce::var gr;
+        CHECK(readNextCommandReply(hUi, gr, getRespRaw));
+        CHECK(static_cast<bool>(gr["ok"]));
+        CHECK(static_cast<int>(gr["result"]["layout"]["bank"]) == 2);
+
+        const auto tempSession = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                     .getChildFile("m503_ui_layout_test.dsd");
+        AudioDeviceManager dummyDev;
+        CHECK(SessionManager::saveSessionToFile(tempSession, *engine, dummyDev));
+        auto reloaded = makeTestEngine();
+        CHECK(SessionManager::loadSessionFromFile(tempSession, *reloaded, dummyDev));
+        const auto reloadedLayout = juce::JSON::parse(juce::String(reloaded->getUiLayoutJson()));
+        CHECK(static_cast<int>(reloadedLayout["bank"]) == 2);
+        tempSession.deleteFile();
+
+        // Built-in processor rejects plugin.editor.open per ARCH 12.5
+        if (auto* ch1 = engine->getChannelManager().getChannel(0))
+        {
+            auto eq = BuiltInPlugins::create(BuiltInPlugins::kEqId);
+            CHECK(eq != nullptr);
+            ch1->getPluginRack().addPlugin(std::move(eq), "DSD EQ");
+        }
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"command\",\"seq\":13,\"method\":\"plugin.editor.open\",\"params\":{\"ch\":1,\"slot\":1}}"));
+        std::string peRaw;
+        juce::var pev;
+        CHECK(readNextCommandReply(hUi, pev, peRaw));
+        CHECK(pev["type"].toString() == "error");
+        CHECK(static_cast<int>(pev["code"]) == static_cast<int>(ErrorCode::CommandFailed));
+    }
+
+    // 5. Framing limits (0 length and > 1 MiB header rejected cleanly with 4003)
+    {
+        CHECK(writeTestPipeFrame(hUi, "{\"type\":\"goodbye\"}"));
+        CloseHandle(hUi);
+        hUi = INVALID_HANDLE_VALUE;
+        CHECK(waitUntilLocal([&]() { return !server.hasActiveUiConnection(); }, 1000));
+
+        // 0-byte frame triggers 4003 and disconnects
+        HANDLE hZero = openTestNamedPipeClient(pipeName);
+        CHECK(hZero != INVALID_HANDLE_VALUE);
+        const uint8_t zeroHdr[4] = { 0, 0, 0, 0 };
+        CHECK(writePipeExact(hZero, zeroHdr, 4));
+        std::string zReply;
+        CHECK(readTestPipeFrame(hZero, zReply));
+        const auto zv = juce::JSON::parse(juce::String(zReply));
+        CHECK(static_cast<int>(zv["error"]["code"]) == static_cast<int>(ErrorCode::InvalidParameterType));
+        std::string zEof;
+        CHECK(!readTestPipeFrame(hZero, zEof));
+        CloseHandle(hZero);
+
+        // > 1 MiB frame header triggers 4003 and disconnects
+        HANDLE hHuge = openTestNamedPipeClient(pipeName);
+        CHECK(hHuge != INVALID_HANDLE_VALUE);
+        const uint32_t hugeLen = static_cast<uint32_t>(DSDCP_LOCAL_LINK_MAX_MESSAGE_BYTES + 1);
+        const uint8_t hugeHdr[4] = {
+            static_cast<uint8_t>(hugeLen & 0xFFu),
+            static_cast<uint8_t>((hugeLen >> 8) & 0xFFu),
+            static_cast<uint8_t>((hugeLen >> 16) & 0xFFu),
+            static_cast<uint8_t>((hugeLen >> 24) & 0xFFu)
+        };
+        CHECK(writePipeExact(hHuge, hugeHdr, 4));
+        std::string hReply;
+        CHECK(readTestPipeFrame(hHuge, hReply));
+        const auto hv = juce::JSON::parse(juce::String(hReply));
+        CHECK(static_cast<int>(hv["error"]["code"]) == static_cast<int>(ErrorCode::InvalidParameterType));
+        std::string hEof;
+        CHECK(!readTestPipeFrame(hHuge, hEof));
+        CloseHandle(hHuge);
+    }
+
+    // 6. C++ Seqlock torn-read test across Win32 shared memory view
+    {
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, shmName.c_str(), static_cast<int>(shmName.size()), nullptr, 0);
+        std::wstring wideShm(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, shmName.c_str(), static_cast<int>(shmName.size()), wideShm.data(), wlen);
+
+        HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, wideShm.c_str());
+        CHECK(hMap != nullptr);
+        const auto* blockPtr = static_cast<const TelemetryShmBlock*>(
+            MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(TelemetryShmBlock)));
+        CHECK(blockPtr != nullptr);
+
+        std::atomic<bool> writerStop{false};
+        std::thread writer([&]() {
+            for (int k = 1; k <= 4000 && !writerStop.load(std::memory_order_relaxed); ++k)
+            {
+                const float v = static_cast<float>(k) * 0.0001f;
+                if (auto* ch = engine->getChannelManager().getChannel(0))
+                {
+                    ch->getMeterValues().peakL.store(v, std::memory_order_relaxed);
+                    ch->getMeterValues().peakR.store(v, std::memory_order_relaxed);
+                    ch->getMeterInput().rmsL.store(v, std::memory_order_relaxed);
+                    ch->getMeterInput().rmsR.store(v, std::memory_order_relaxed);
+                }
+                shmWriter.writeFrameNow();
+            }
+        });
+
+        int verified = 0;
+        for (int tries = 0; tries < 200000 && verified < 5000; ++tries)
+        {
+            const uint64_t s1 = std::atomic_ref<const uint64_t>(blockPtr->header.sequence).load(std::memory_order_acquire);
+            if ((s1 & 1ull) != 0ull)
+                continue;
+            TelemetryShmBlock copy{};
+            std::memcpy(&copy, blockPtr, sizeof(copy));
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint64_t s2 = std::atomic_ref<const uint64_t>(blockPtr->header.sequence).load(std::memory_order_acquire);
+            if (s1 != s2)
+                continue;
+
+            CHECK(copy.header.magic == DSD_TELEMETRY_MAGIC);
+            CHECK(copy.header.version == DSD_TELEMETRY_SHM_VERSION);
+            CHECK(copy.header.structSize == sizeof(TelemetryShmBlock));
+            // Within a single committed frame, all four fields stored above for ch[0] match cleanly!
+            CHECK(std::fabs(copy.channels[0].peakL - copy.channels[0].peakR) < 1e-6f);
+            CHECK(std::fabs(copy.channels[0].peakL - copy.channelInputs[0].rmsL) < 1e-6f);
+            CHECK(std::fabs(copy.channelInputs[0].rmsL - copy.channelInputs[0].rmsR) < 1e-6f);
+            ++verified;
+        }
+        writerStop.store(true);
+        writer.join();
+        CHECK(verified >= 1000);
+        UnmapViewOfFile(blockPtr);
+        CloseHandle(hMap);
+    }
+
+    // 7. Reconnect for input-to-CommandRing p99 < 1 ms benchmark + engine.quit
+    {
+        TimingMockAudioDevice dev(48000.0, 128);
+        engine->audioDeviceAboutToStart(&dev);
+
+        std::atomic<bool> drainStop{false};
+        std::thread audioDrainer([&]() {
+            juce::AudioBuffer<float> inB(2, 128), outB(8, 128);
+            inB.clear();
+            juce::AudioIODeviceCallbackContext ctx{};
+            float* outP[8]{};
+            for (int i = 0; i < 8; ++i) outP[i] = outB.getWritePointer(i);
+            while (!drainStop.load(std::memory_order_relaxed))
+            {
+                engine->audioDeviceIOCallbackWithContext(inB.getArrayOfReadPointers(), 2, outP, 8, 128, ctx);
+                std::this_thread::sleep_for(std::chrono::microseconds(1500));
+            }
+        });
+
+        HANDLE hBench = openTestNamedPipeClient(pipeName);
+        CHECK(hBench != INVALID_HANDLE_VALUE);
+        CHECK(writeTestPipeFrame(hBench, "{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"bench\",\"type\":\"local_ui\"}}"));
+        std::string wRaw, sRaw;
+        CHECK(readTestPipeFrame(hBench, wRaw));
+        CHECK(readTestPipeFrame(hBench, sRaw));
+
+        std::vector<double> rttMs;
+        rttMs.reserve(400);
+        int okResponses = 0;
+        for (int i = 0; i < 400; ++i)
+        {
+            const float val = -12.0f + static_cast<float>(i % 20) * 0.5f;
+            const std::string cmd = "{\"type\":\"command\",\"seq\":" + std::to_string(100 + i)
+                                  + ",\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.fader\",\"value\":"
+                                  + std::to_string(val) + "}}";
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool wrote = writeTestPipeFrame(hBench, cmd);
+            bool gotOk = false;
+            std::string reply;
+            while (wrote && readTestPipeFrame(hBench, reply))
+            {
+                const auto rv = juce::JSON::parse(juce::String(reply));
+                if (rv["type"].toString() == "response")
+                {
+                    gotOk = static_cast<bool>(rv["ok"]);
+                    break;
+                }
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            if (wrote && gotOk)
+                ++okResponses;
+            rttMs.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+        }
+        CHECK(okResponses == 400);
+
+        const double p50 = computePercentileMs(rttMs, 0.50);
+        const double p99 = computePercentileMs(rttMs, 0.99);
+        std::cout << "  [M5-03 pipe IPC -> CommandRing] n=400 p50=" << p50 << " ms p99=" << p99 << " ms" << std::endl;
+        CHECK(p99 < 1.0);
+
+        CHECK(writeTestPipeFrame(hBench, "{\"type\":\"command\",\"seq\":999,\"method\":\"engine.quit\",\"params\":{}}"));
+        std::string quitReply;
+        for (;;)
+        {
+            CHECK(readTestPipeFrame(hBench, quitReply));
+            const auto qv = juce::JSON::parse(juce::String(quitReply));
+            if (qv["type"].toString() == "response")
+            {
+                CHECK(static_cast<bool>(qv["ok"]));
+                CHECK(static_cast<bool>(qv["result"]["quitting"]));
+                break;
+            }
+        }
+        CHECK(waitUntilLocal([&]() { return quitRequested.load(); }, 1000));
+
+        CloseHandle(hBench);
+        drainStop.store(true);
+        audioDrainer.join();
+        engine->audioDeviceStopped();
+    }
+
+    observer.stop();
+    server.stop();
+    shmWriter.stop();
+#endif
+    std::cout << "[PASS] M5-03 Local link + Telemetry SHM passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -4542,85 +5025,108 @@ static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
     watchdog.join();
 }
 
-int main()
+static void runTests(const std::string& filter)
+{
+    auto maybeRun = [&](const char* name, int timeoutSeconds, auto&& fn)
+    {
+        if (filter.empty() || std::string(name).find(filter) != std::string::npos)
+            runTestWithTimeout(name, timeoutSeconds, fn);
+    };
+
+    // --- DSDCPTypes ---
+    maybeRun("testMessageTypeRoundTrip", 20, testMessageTypeRoundTrip);
+    maybeRun("testCommandMethodRoundTrip", 20, testCommandMethodRoundTrip);
+    maybeRun("testDSDCPResponseHelpers", 20, testDSDCPResponseHelpers);
+    maybeRun("testParameterValidationHelpers", 20, testParameterValidationHelpers);
+
+    // --- DSDCPSerializer ---
+    maybeRun("testSerialiserParseFrame", 20, testSerialiserParseFrame);
+    maybeRun("testSerialiserExtractCommand", 20, testSerialiserExtractCommand);
+    maybeRun("testSerialiserResponseRoundTrip", 20, testSerialiserResponseRoundTrip);
+
+    // --- CommandDispatcher (Stage A) ---
+    maybeRun("testDispatcherChannelMute", 20, testDispatcherChannelMute);
+    maybeRun("testDispatcherInvalidChannelIndex", 20, testDispatcherInvalidChannelIndex);
+    maybeRun("testDispatcherInvalidOutputIndex", 20, testDispatcherInvalidOutputIndex);
+    maybeRun("testDispatcherMissingParameter", 20, testDispatcherMissingParameter);
+    maybeRun("testDispatcherInvalidParameterType", 20, testDispatcherInvalidParameterType);
+    maybeRun("testDispatcherUnknownCommand", 20, testDispatcherUnknownCommand);
+    maybeRun("testDispatcherGainRange", 20, testDispatcherGainRange);
+    maybeRun("testDispatcherFaderRange", 20, testDispatcherFaderRange);
+    maybeRun("testDispatcherPanRange", 20, testDispatcherPanRange);
+    maybeRun("testDispatcherPflClearsDm", 20, testDispatcherPflClearsDm);
+    maybeRun("testDispatcherDmClearsPfl", 20, testDispatcherDmClearsPfl);
+    maybeRun("testDispatcherOutputCommands", 20, testDispatcherOutputCommands);
+    maybeRun("testDispatcherRouteCommands", 20, testDispatcherRouteCommands);
+    maybeRun("testDispatcherSyncRequest", 20, testDispatcherSyncRequest);
+    maybeRun("testDispatcherAllChannelBoolCommands", 20, testDispatcherAllChannelBoolCommands);
+    maybeRun("testFullJsonRoundTrip", 20, testFullJsonRoundTrip);
+
+    // --- StateObserver & MixerStateSnapshot (Stage B) ---
+    maybeRun("testSnapshotCaptureAndEquality", 20, testSnapshotCaptureAndEquality);
+    maybeRun("testSnapshotDiffing", 20, testSnapshotDiffing);
+    maybeRun("testSyncMessageGeneration", 20, testSyncMessageGeneration);
+    maybeRun("testStateObserverDirtyCheckingAndEvents", 20, testStateObserverDirtyCheckingAndEvents);
+    maybeRun("testStateObserverSyncAndMeters", 20, testStateObserverSyncAndMeters);
+    maybeRun("testEndToEndBidirectionalSync", 20, testEndToEndBidirectionalSync);
+
+    // --- ClientManager & ControlServer (Stage C) ---
+    maybeRun("testClientManagerRegistrationAndAuth", 20, testClientManagerRegistrationAndAuth);
+    maybeRun("testControlServerLifecycleAndPort", 20, testControlServerLifecycleAndPort);
+    maybeRun("testControlServerClientConnectAndHandshake", 20, testControlServerClientConnectAndHandshake);
+    maybeRun("testControlServerCommandExecutionOverWebSocket", 20, testControlServerCommandExecutionOverWebSocket);
+    maybeRun("testControlServerRestrictionOnSessionOperations", 20, testControlServerRestrictionOnSessionOperations);
+    maybeRun("testControlServerShutdownChurnRaceFix", 20, testControlServerShutdownChurnRaceFix);
+    maybeRun("testControlServerMeteringSubscription", 20, testControlServerMeteringSubscription);
+
+    // --- Desktop Integration (Stage D) ---
+    maybeRun("testControlServerDesktopIntegration", 20, testControlServerDesktopIntegration);
+
+    // --- USB / ADB Transport (Stage U) ---
+    maybeRun("testControlServerUsbAdbTransportEndpoint", 20, testControlServerUsbAdbTransportEndpoint);
+
+    // --- Authentication Hardening (M1-07) ---
+    maybeRun("testAuthHardeningPinRulesAndConstantTime", 20, testAuthHardeningPinRulesAndConstantTime);
+    maybeRun("testAuthHardeningLockoutAndLog", 20, testAuthHardeningLockoutAndLog);
+    maybeRun("testControlServerBindInterfaceIsolation", 20, testControlServerBindInterfaceIsolation);
+    maybeRun("testEveryV1CommandMapsAndWritesToParamStore", 20, testEveryV1CommandMapsAndWritesToParamStore);
+    maybeRun("testRoutePanProtocolDrivesAudioOutput", 20, testRoutePanProtocolDrivesAudioOutput);
+    maybeRun("testCommandPathOffMessageThreadDuringModalBlockM303", 20, testCommandPathOffMessageThreadDuringModalBlockM303);
+    maybeRun("testDscpV2CoexistenceAndEnvelopeM304", 20, testDscpV2CoexistenceAndEnvelopeM304);
+    maybeRun("testDscpV2EveryMethodM304", 20, testDscpV2EveryMethodM304);
+    maybeRun("testDscpV2EventsAndTelemetryM304", 20, testDscpV2EventsAndTelemetryM304);
+    maybeRun("testOscCodecAndServerRoundTripM305", 20, testOscCodecAndServerRoundTripM305);
+    maybeRun("testWssMbedTlsPinnedFingerprintAndStorageM306", 20, testWssMbedTlsPinnedFingerprintAndStorageM306);
+    maybeRun("testQrContentAndOneTimePairingDeviceTokenM307", 20, testQrContentAndOneTimePairingDeviceTokenM307);
+    maybeRun("testClientRolesControlOperatorViewM307", 20, testClientRolesControlOperatorViewM307);
+    maybeRun("testParserFuzzing1MillionM308", 60, testParserFuzzing1MillionM308);
+    maybeRun("testRecallAndCommandTimingM309", 60, testRecallAndCommandTimingM309);
+    maybeRun("testRemoteOnlyEngineProcessM311", 60, testRemoteOnlyEngineProcessM311);
+    maybeRun("testLatencyBreakdownTelemetryM403", 20, testLatencyBreakdownTelemetryM403);
+    maybeRun("testLocalLinkAndTelemetryShmM503", 30, testLocalLinkAndTelemetryShmM503);
+}
+
+int main(int argc, char* argv[])
 {
     ix::initNetSystem();
     juce::ScopedJuceInitialiser_GUI juceInit;
 
+    std::string filter;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg(argv[i]);
+        if (arg.rfind("--filter=", 0) == 0)
+            filter = arg.substr(9);
+        else if (filter.empty() && !arg.empty() && arg[0] != '-')
+            filter = arg;
+    }
+
     std::cout << "=========================================================" << std::endl;
-    std::cout << " DSD Control Protocol — Full Test Suite (Stages A..U)   " << std::endl;
+    std::cout << " DSD Control Protocol — Test Suite (Stages A..U)        " << std::endl;
     std::cout << "=========================================================" << std::endl;
 
-    // --- DSDCPTypes ---
-    runTestWithTimeout("testMessageTypeRoundTrip", 20, testMessageTypeRoundTrip);
-    runTestWithTimeout("testCommandMethodRoundTrip", 20, testCommandMethodRoundTrip);
-    runTestWithTimeout("testDSDCPResponseHelpers", 20, testDSDCPResponseHelpers);
-    runTestWithTimeout("testParameterValidationHelpers", 20, testParameterValidationHelpers);
-
-    // --- DSDCPSerializer ---
-    runTestWithTimeout("testSerialiserParseFrame", 20, testSerialiserParseFrame);
-    runTestWithTimeout("testSerialiserExtractCommand", 20, testSerialiserExtractCommand);
-    runTestWithTimeout("testSerialiserResponseRoundTrip", 20, testSerialiserResponseRoundTrip);
-
-    // --- CommandDispatcher (Stage A) ---
-    runTestWithTimeout("testDispatcherChannelMute", 20, testDispatcherChannelMute);
-    runTestWithTimeout("testDispatcherInvalidChannelIndex", 20, testDispatcherInvalidChannelIndex);
-    runTestWithTimeout("testDispatcherInvalidOutputIndex", 20, testDispatcherInvalidOutputIndex);
-    runTestWithTimeout("testDispatcherMissingParameter", 20, testDispatcherMissingParameter);
-    runTestWithTimeout("testDispatcherInvalidParameterType", 20, testDispatcherInvalidParameterType);
-    runTestWithTimeout("testDispatcherUnknownCommand", 20, testDispatcherUnknownCommand);
-    runTestWithTimeout("testDispatcherGainRange", 20, testDispatcherGainRange);
-    runTestWithTimeout("testDispatcherFaderRange", 20, testDispatcherFaderRange);
-    runTestWithTimeout("testDispatcherPanRange", 20, testDispatcherPanRange);
-    runTestWithTimeout("testDispatcherPflClearsDm", 20, testDispatcherPflClearsDm);
-    runTestWithTimeout("testDispatcherDmClearsPfl", 20, testDispatcherDmClearsPfl);
-    runTestWithTimeout("testDispatcherOutputCommands", 20, testDispatcherOutputCommands);
-    runTestWithTimeout("testDispatcherRouteCommands", 20, testDispatcherRouteCommands);
-    runTestWithTimeout("testDispatcherSyncRequest", 20, testDispatcherSyncRequest);
-    runTestWithTimeout("testDispatcherAllChannelBoolCommands", 20, testDispatcherAllChannelBoolCommands);
-    runTestWithTimeout("testFullJsonRoundTrip", 20, testFullJsonRoundTrip);
-
-    // --- StateObserver & MixerStateSnapshot (Stage B) ---
-    runTestWithTimeout("testSnapshotCaptureAndEquality", 20, testSnapshotCaptureAndEquality);
-    runTestWithTimeout("testSnapshotDiffing", 20, testSnapshotDiffing);
-    runTestWithTimeout("testSyncMessageGeneration", 20, testSyncMessageGeneration);
-    runTestWithTimeout("testStateObserverDirtyCheckingAndEvents", 20, testStateObserverDirtyCheckingAndEvents);
-    runTestWithTimeout("testStateObserverSyncAndMeters", 20, testStateObserverSyncAndMeters);
-    runTestWithTimeout("testEndToEndBidirectionalSync", 20, testEndToEndBidirectionalSync);
-
-    // --- ClientManager & ControlServer (Stage C) ---
-    runTestWithTimeout("testClientManagerRegistrationAndAuth", 20, testClientManagerRegistrationAndAuth);
-    runTestWithTimeout("testControlServerLifecycleAndPort", 20, testControlServerLifecycleAndPort);
-    runTestWithTimeout("testControlServerClientConnectAndHandshake", 20, testControlServerClientConnectAndHandshake);
-    runTestWithTimeout("testControlServerCommandExecutionOverWebSocket", 20, testControlServerCommandExecutionOverWebSocket);
-    runTestWithTimeout("testControlServerRestrictionOnSessionOperations", 20, testControlServerRestrictionOnSessionOperations);
-    runTestWithTimeout("testControlServerShutdownChurnRaceFix", 20, testControlServerShutdownChurnRaceFix);
-    runTestWithTimeout("testControlServerMeteringSubscription", 20, testControlServerMeteringSubscription);
-
-    // --- Desktop Integration (Stage D) ---
-    runTestWithTimeout("testControlServerDesktopIntegration", 20, testControlServerDesktopIntegration);
-
-    // --- USB / ADB Transport (Stage U) ---
-    runTestWithTimeout("testControlServerUsbAdbTransportEndpoint", 20, testControlServerUsbAdbTransportEndpoint);
-
-    // --- Authentication Hardening (M1-07) ---
-    runTestWithTimeout("testAuthHardeningPinRulesAndConstantTime", 20, testAuthHardeningPinRulesAndConstantTime);
-    runTestWithTimeout("testAuthHardeningLockoutAndLog", 20, testAuthHardeningLockoutAndLog);
-    runTestWithTimeout("testControlServerBindInterfaceIsolation", 20, testControlServerBindInterfaceIsolation);
-    runTestWithTimeout("testEveryV1CommandMapsAndWritesToParamStore", 20, testEveryV1CommandMapsAndWritesToParamStore);
-    runTestWithTimeout("testRoutePanProtocolDrivesAudioOutput", 20, testRoutePanProtocolDrivesAudioOutput);
-    runTestWithTimeout("testCommandPathOffMessageThreadDuringModalBlockM303", 20, testCommandPathOffMessageThreadDuringModalBlockM303);
-    runTestWithTimeout("testDscpV2CoexistenceAndEnvelopeM304", 20, testDscpV2CoexistenceAndEnvelopeM304);
-    runTestWithTimeout("testDscpV2EveryMethodM304", 20, testDscpV2EveryMethodM304);
-    runTestWithTimeout("testDscpV2EventsAndTelemetryM304", 20, testDscpV2EventsAndTelemetryM304);
-    runTestWithTimeout("testOscCodecAndServerRoundTripM305", 20, testOscCodecAndServerRoundTripM305);
-    runTestWithTimeout("testWssMbedTlsPinnedFingerprintAndStorageM306", 20, testWssMbedTlsPinnedFingerprintAndStorageM306);
-    runTestWithTimeout("testQrContentAndOneTimePairingDeviceTokenM307", 20, testQrContentAndOneTimePairingDeviceTokenM307);
-    runTestWithTimeout("testClientRolesControlOperatorViewM307", 20, testClientRolesControlOperatorViewM307);
-    runTestWithTimeout("testParserFuzzing1MillionM308", 60, testParserFuzzing1MillionM308);
-    runTestWithTimeout("testRecallAndCommandTimingM309", 60, testRecallAndCommandTimingM309);
-    runTestWithTimeout("testRemoteOnlyEngineProcessM311", 60, testRemoteOnlyEngineProcessM311);
-    runTestWithTimeout("testLatencyBreakdownTelemetryM403", 20, testLatencyBreakdownTelemetryM403);
+    runTests(filter);
+    MultiDeviceManager::getInstance().shutdown();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

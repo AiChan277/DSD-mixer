@@ -22,6 +22,7 @@ namespace dsd::control
 {
     thread_local uint32_t CommandDispatcher::activeClientId_{0};
     thread_local uint64_t CommandDispatcher::activeSequence_{0};
+    thread_local bool     CommandDispatcher::activeWaitForAudioAck_{true};
 
     namespace
     {
@@ -259,12 +260,16 @@ namespace dsd::control
     // Main dispatch
     // =========================================================================
 
-    DSDCPResponse CommandDispatcher::execute(const DSDCPCommand& command, uint32_t clientId, uint64_t sequence)
+    DSDCPResponse CommandDispatcher::execute(const DSDCPCommand& command,
+                                             uint32_t clientId,
+                                             uint64_t sequence,
+                                             bool waitForAudioAck)
     {
         activeClientId_ = clientId;
         activeSequence_ = (sequence != 0)
                               ? sequence
                               : (command.seq.has_value() ? static_cast<uint64_t>(*command.seq) : 0ull);
+        activeWaitForAudioAck_ = waitForAudioAck;
         DSDCPResponse resp = DSDCPResponse::forCommandFail(command, ErrorCode::UnknownMethod, "Unknown command method");
         switch (command.method)
         {
@@ -428,8 +433,9 @@ namespace dsd::control
         if (cmd.protocolVersion >= DSDCP_VERSION_V2 && resp.success)
         {
             EngineAckEvent ack;
+            const int ackTimeoutMs = (activeWaitForAudioAck_ && engine_.isAudioCallbackActive()) ? 25 : 0;
             if (ackToken != 0 && engine_.getSnapshotEngine().waitForAckNonRt(
-                    ackToken, engine_.isAudioCallbackActive() ? 25 : 0, ack))
+                    ackToken, ackTimeoutMs, ack))
             {
                 resp.hasAppliedSample = true;
                 resp.appliedAtSample = ack.appliedAtSample;

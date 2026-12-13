@@ -19,6 +19,8 @@
 #include "Control/WebSocketServer.h"
 #include "Control/TlsIdentity.h"
 #include "Control/OscServer.h"
+#include "Control/TelemetryShmWriter.h"
+#include "Control/LocalLinkServer.h"
 #include <memory>
 
 namespace dsd
@@ -46,6 +48,14 @@ namespace dsd::control
         std::string getTlsFingerprint() const { return tlsIdentity_.sha256Fingerprint; }
         void stop();
         bool isRunning() const;
+
+        // Local UI IPC + shared-memory telemetry (ARCH 12.2, CTRL 4.7, M5-03)
+        bool startLocalLink(const std::string& pipeNameOverride = {},
+                            const std::string& shmNameOverride = {});
+        void stopLocalLink();
+        bool isLocalLinkRunning() const noexcept;
+        TelemetryShmWriter* getTelemetryShmWriter() noexcept { return telemetryShmWriter_.get(); }
+        LocalLinkServer* getLocalLinkServer() noexcept { return localLinkServer_.get(); }
         int getPort() const;
         std::string getBoundHost() const;
 
@@ -115,6 +125,8 @@ namespace dsd::control
         TlsCertificateIdentity tlsIdentity_;
         std::string lastTlsError_;
         OscServer oscServer_;
+        std::unique_ptr<TelemetryShmWriter> telemetryShmWriter_;
+        std::unique_ptr<LocalLinkServer> localLinkServer_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ControlServer)
     };

@@ -206,6 +206,13 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Control/OscServer.cpp
     Source/Control/ControlServer.h
     Source/Control/ControlServer.cpp
+    Source/Control/TelemetryShmLayout.h
+    Source/Control/LocalSecurityWin32.h
+    Source/Control/LocalSecurityWin32.cpp
+    Source/Control/TelemetryShmWriter.h
+    Source/Control/TelemetryShmWriter.cpp
+    Source/Control/LocalLinkServer.h
+    Source/Control/LocalLinkServer.cpp
 )
 
 target_sources(DSDMixer PRIVATE
@@ -339,6 +346,9 @@ add_executable(ControlProtocolTests
     Source/Control/OscCodec.cpp
     Source/Control/OscServer.cpp
     Source/Control/ControlServer.cpp
+    Source/Control/LocalSecurityWin32.cpp
+    Source/Control/TelemetryShmWriter.cpp
+    Source/Control/LocalLinkServer.cpp
     # Engine subsystems needed by CommandDispatcher
     Source/Audio/AudioEngine.cpp
     Source/Audio/ProcessCpuTracker.cpp

@@ -126,18 +126,23 @@ Per ARCHITECTURE section 9.2, the `latency` object reports both in samples and m
 The Rust UI process speaks DSDCP v2 over the named pipe of ARCHITECTURE 12.2, with the same envelope
 and methods as WebSocket clients, plus:
 
-| Method | Purpose |
-|---|---|
-| `hello` | protocol version, UI build id; answered with engine version and a full state dump |
-| `ui.layout.get` / `ui.layout.set` | strip order, bank, panel layout persisted by the engine in the session |
-| `plugin.editor.open` / `plugin.editor.close` | open a plugin editor owned by the given window handle (ARCHITECTURE 12.5) |
-| `engine.quit` | save and shut down both processes |
-| `telemetry.map` | name and format version of the shared-memory telemetry section |
+| Method | Request Params | Response Result (`ok: true, result: ...`) | Purpose |
+|---|---|---|---|
+| `hello` | `protocol: "DSDCP"`, `version: 2`, `client: { name, type, buildId? }` | `welcome` followed immediately by `sync` | Handshake and initial full state dump |
+| `ui.layout.get` | (none) | `{ "layout": <object> }` | Read strip order, bank, panel layout stored in the session |
+| `ui.layout.set` | `{ "layout": <object> }` | `{ "layout": <object> }` | Persist UI layout in the engine session |
+| `plugin.editor.open` | `{ "ch": <1..N>, "slot": <1..M>, "ownerHwnd"?: <uint64>, "bounds"?: { "x", "y", "width", "height" } }` | `{ "opened": true, ... }` | Open a third-party plugin editor owned by the UI window (ARCHITECTURE 12.5); returns `4004` for built-in processors |
+| `plugin.editor.close` | `{ "ch": <1..N>, "slot": <1..M> }` | `{ "closed": true }` | Close the plugin slot editor window |
+| `engine.quit` | (none) | `{ "quitting": true }` | Save and shut down both processes |
+| `telemetry.map` | (none) | `{ "name": "Local\\DSDMixer-telemetry-<sessionId>", "version": 1, "sizeBytes": <int>, "channelSlots": 32, "busSlots": 22, "outputSlots": 8, "loudnessSlots": 10 }` | Named section and format version (`DSD_TELEMETRY_SHM_VERSION`) for shared-memory metering |
 
-Pipe framing: 4-byte little-endian length, then the UTF-8 JSON message; maximum message 1 MiB. Role
-`admin` is implied (the pipe ACL authenticates the user). Error code 4031 "UI already connected",
-4032 "protocol version mismatch". Meter data never travels over the pipe; the `meter` topic of 4.5 is
-for network clients only.
+Pipe framing: 4-byte little-endian unsigned length (`1 <= len <= 1048576`, maximum message 1 MiB),
+then the UTF-8 JSON message; zero-length or oversized frames fail with error `4003` and close the
+offending connection. Role `admin` is implied (the Win32 pipe DACL admits only the current user SID).
+Error code `4031` `"UI already connected"` refuses a second concurrent client without disturbing the
+active UI session; `4032` `"protocol version mismatch"` refuses any `hello` whose protocol is not
+`"DSDCP"` or whose major version is not `2`. Meter data never travels over the pipe; the `meter`
+topic of 4.5 is for network clients only.
 
 ## 5. OSC
 

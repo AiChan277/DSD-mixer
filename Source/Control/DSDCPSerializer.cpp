@@ -63,13 +63,13 @@ namespace dsd::control
     // Parsing helpers
     // =========================================================================
 
-    ParseResult parseFrame(const juce::String& jsonText)
+    ParseResult parseFrame(const juce::String& jsonText, size_t maxMessageBytes)
     {
         ParseResult result;
 
-        if (jsonText.getNumBytesAsUTF8() > DSDCP_MAX_MESSAGE_BYTES)
+        if (jsonText.getNumBytesAsUTF8() > maxMessageBytes)
         {
-            result.parseError = "Message exceeds 64 KiB DSDCP limit";
+            result.parseError = "Message exceeds DSDCP size limit";
             return result;
         }
 

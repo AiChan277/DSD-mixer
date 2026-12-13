@@ -34,7 +34,8 @@ namespace dsd::control
         juce::String parseError;    // non-empty if parsing failed
     };
 
-    ParseResult parseFrame(const juce::String& jsonText);
+    ParseResult parseFrame(const juce::String& jsonText,
+                           size_t maxMessageBytes = DSDCP_MAX_MESSAGE_BYTES);
 
     // Extract a DSDCPCommand from an already-parsed frame whose type == Command.
     // Returns nullopt on success and a failed DSDCPResponse on parse error.

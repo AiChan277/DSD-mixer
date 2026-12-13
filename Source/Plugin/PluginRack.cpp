@@ -1,6 +1,12 @@
 #include "Plugin/PluginRack.h"
 #include "UI/DSDTokens.h"
 #include "UI/WindowBounds.h"
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <thread>
 #include <chrono>
@@ -650,18 +656,40 @@ namespace dsd
     class PluginEditorWindow : public juce::DocumentWindow
     {
     public:
-        PluginEditorWindow(const juce::String& title, juce::AudioProcessorEditor* editor)
+        PluginEditorWindow(const juce::String& title,
+                           juce::AudioProcessorEditor* editor,
+                           uint64_t ownerWindowHandle,
+                           const juce::Rectangle<int>& preferredBounds)
             : DocumentWindow(title, tokens::colour(tokens::legacy::editor_window_bg), DocumentWindow::closeButton, true)
         {
             setUsingNativeTitleBar(true);
             setContentOwned(editor, true);
             setResizable(editor->isResizable(), false);
 
-            const int w = std::max(240, editor->getWidth());
-            const int h = std::max(180, editor->getHeight());
+            const int w = preferredBounds.getWidth() > 0 ? std::max(240, preferredBounds.getWidth())
+                                                         : std::max(240, editor->getWidth());
+            const int h = preferredBounds.getHeight() > 0 ? std::max(180, preferredBounds.getHeight())
+                                                          : std::max(180, editor->getHeight());
             setSize(w, h);
             toFront(true);
             setVisible(true);
+
+#if JUCE_WINDOWS
+            if (ownerWindowHandle != 0)
+            {
+                if (auto* hwnd = static_cast<HWND>(getWindowHandle()))
+                {
+                    auto* ownerHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(ownerWindowHandle));
+                    if (IsWindow(ownerHwnd))
+                        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerHwnd));
+                }
+            }
+#else
+            juce::ignoreUnused(ownerWindowHandle);
+#endif
+
+            if (!preferredBounds.isEmpty())
+                setTopLeftPosition(preferredBounds.getX(), preferredBounds.getY());
             WindowBounds::clampWindowToAnchorMonitor(*this, juce::TopLevelWindow::getActiveTopLevelWindow(), w, h);
         }
 
@@ -678,10 +706,20 @@ namespace dsd
         if (index < 0 || index >= static_cast<int>(slots.size()) || slots[index] == nullptr)
             return;
 
-        openPluginEditorById(slots[index]->instanceId);
+        openPluginEditorByIdLocked(slots[index]->instanceId, 0, {});
     }
 
-    void PluginRack::openPluginEditorById(PluginInstanceID id)
+    void PluginRack::openPluginEditorById(PluginInstanceID id,
+                                          uint64_t ownerWindowHandle,
+                                          const juce::Rectangle<int>& preferredBounds)
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        openPluginEditorByIdLocked(id, ownerWindowHandle, preferredBounds);
+    }
+
+    void PluginRack::openPluginEditorByIdLocked(PluginInstanceID id,
+                                                uint64_t ownerWindowHandle,
+                                                const juce::Rectangle<int>& preferredBounds)
     {
         PluginSlot* targetSlot = nullptr;
         for (auto& slot : slots)
@@ -698,6 +736,25 @@ namespace dsd
 
         if (targetSlot->activeEditorWindow != nullptr)
         {
+#if JUCE_WINDOWS
+            if (ownerWindowHandle != 0)
+            {
+                if (auto* hwnd = static_cast<HWND>(targetSlot->activeEditorWindow->getWindowHandle()))
+                {
+                    auto* ownerHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(ownerWindowHandle));
+                    if (IsWindow(ownerHwnd))
+                        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerHwnd));
+                }
+            }
+#endif
+            if (!preferredBounds.isEmpty())
+            {
+                targetSlot->activeEditorWindow->setTopLeftPosition(preferredBounds.getX(), preferredBounds.getY());
+                WindowBounds::clampWindowToAnchorMonitor(*targetSlot->activeEditorWindow,
+                                                         juce::TopLevelWindow::getActiveTopLevelWindow(),
+                                                         targetSlot->activeEditorWindow->getWidth(),
+                                                         targetSlot->activeEditorWindow->getHeight());
+            }
             targetSlot->activeEditorWindow->toFront(true);
             targetSlot->activeEditorWindow->grabKeyboardFocus();
             return;
@@ -706,7 +763,7 @@ namespace dsd
         auto* editor = targetSlot->instance->createEditorIfNeeded();
         if (editor != nullptr)
         {
-            auto* window = new PluginEditorWindow(targetSlot->name, editor);
+            auto* window = new PluginEditorWindow(targetSlot->name, editor, ownerWindowHandle, preferredBounds);
             targetSlot->activeEditorWindow = window;
         }
     }

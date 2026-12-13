@@ -354,6 +354,15 @@ namespace dsd
         rootObj->setProperty("recallSafe", pm.exportRecallSafeToVar());
         rootObj->setProperty("channelRoles", pm.exportChannelRolesToVar());
         rootObj->setProperty("activePresetId", juce::String(pm.getActivePresetId()));
+        {
+            const auto uiLayoutStr = engine.getUiLayoutJson();
+            if (!uiLayoutStr.empty() && uiLayoutStr != "{}")
+            {
+                const auto parsedLayout = juce::JSON::parse(juce::String(uiLayoutStr));
+                if (parsedLayout.isObject())
+                    rootObj->setProperty("uiLayout", parsedLayout);
+            }
+        }
 
         // Write to file as formatted JSON
         juce::var rootVar(rootObj.release());
@@ -827,6 +836,10 @@ namespace dsd
             pm.importRecallSafeFromVar(rootObj->getProperty("recallSafe"));
         if (rootObj->hasProperty("presets"))
             pm.importSessionPresetsFromVar(rootObj->getProperty("presets"));
+        if (rootObj->hasProperty("uiLayout") && rootObj->getProperty("uiLayout").isObject())
+            engine.setUiLayoutJson(juce::JSON::toString(rootObj->getProperty("uiLayout"), false).toStdString());
+        else
+            engine.setUiLayoutJson("{}");
 
         engine.rebuildAndPublishMixerGraph();
         syncParamStoreFromEngine(engine.getParamStore(), engine);

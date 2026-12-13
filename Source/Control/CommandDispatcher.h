@@ -27,7 +27,10 @@ namespace dsd::control
 
         // Execute a validated command directly on the caller's thread (network/protocol or test).
         // Safe to invoke concurrently from multiple network client threads.
-        DSDCPResponse execute(const DSDCPCommand& command, uint32_t clientId = 0, uint64_t sequence = 0);
+        DSDCPResponse execute(const DSDCPCommand& command,
+                              uint32_t clientId = 0,
+                              uint64_t sequence = 0,
+                              bool waitForAudioAck = true);
 
     private:
         AudioEngine& engine_;
@@ -103,6 +106,7 @@ namespace dsd::control
         // network threads race-free.
         static thread_local uint32_t activeClientId_;
         static thread_local uint64_t activeSequence_;
+        static thread_local bool     activeWaitForAudioAck_;
 
         AudioChannel* resolveChannel(int idx, const juce::String& cmdId, DSDCPResponse& outErr);
         OutputBus*    resolveOutput  (int idx, const juce::String& cmdId, DSDCPResponse& outErr);

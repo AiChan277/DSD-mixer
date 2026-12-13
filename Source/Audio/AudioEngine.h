@@ -208,6 +208,18 @@ namespace dsd
         int pollAppCaptureRebind();
         int pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs = 500);
 
+        // UI layout state persisted in session for local UI link (CTRL 4.7, M5-03)
+        void setUiLayoutJson(const std::string& json)
+        {
+            std::lock_guard<std::mutex> lock(uiLayoutMutex);
+            uiLayoutJson = json.empty() ? std::string("{}") : json;
+        }
+        std::string getUiLayoutJson() const
+        {
+            std::lock_guard<std::mutex> lock(uiLayoutMutex);
+            return uiLayoutJson;
+        }
+
     private:
         mutable EpochReclaimer planReclaimer;
         std::atomic<ExecutionPlan*> activePlan{nullptr};
@@ -250,6 +262,8 @@ namespace dsd
         std::atomic<juce::uint32> lastRebindPollMs{0};
         std::atomic<bool> hasPolledRebindOnce{false};
         mutable std::mutex reclaimMutex;
+        mutable std::mutex uiLayoutMutex;
+        std::string uiLayoutJson{"{}"};
         std::mutex housekeepingMutex;
         std::condition_variable housekeepingCv;
         bool housekeepingStop{false};

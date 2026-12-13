@@ -26,7 +26,8 @@ namespace dsd::control
     inline constexpr int  DSDCP_HEARTBEAT_INTERVAL_MS = 5000;
     inline constexpr int  DSDCP_HEARTBEAT_TIMEOUT_MS  = 15000;
     inline constexpr int  DSDCP_METER_MIN_INTERVAL_MS = 50;
-    inline constexpr size_t DSDCP_MAX_MESSAGE_BYTES   = 65536; // CTRL CP-5 (64 KiB)
+    inline constexpr size_t DSDCP_MAX_MESSAGE_BYTES            = 65536;   // CTRL CP-5 (64 KiB)
+    inline constexpr size_t DSDCP_LOCAL_LINK_MAX_MESSAGE_BYTES = 1048576; // CTRL 4.7 (1 MiB)
 
     // -------------------------------------------------------------------------
     // Message types  (wire: "type" field)
@@ -97,9 +98,11 @@ namespace dsd::control
         CommandFailed         = 4004,
         NotAuthenticated      = 4010,
         PermissionDenied      = 4011,
-        VersionMismatch       = 4020,
-        RateLimitExceeded     = 4030,
-        NotFound              = 4040,
+        VersionMismatch         = 4020,
+        RateLimitExceeded       = 4030,
+        UiAlreadyConnected      = 4031,
+        ProtocolVersionMismatch = 4032,
+        NotFound                = 4040,
         Conflict              = 4090,
         SurfaceLocked         = 4230,
         LockedOut             = 4290,

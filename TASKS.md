@@ -174,7 +174,7 @@ the UI (AGENTS R-18).
   scale 1.0/1.5/2.0, PNG snapshot from a hidden window. Criteria: 60 fps at 2560 px and 200 %, UI CPU
   < 5 % of one core, snapshot works. Accept: numbers and snapshots in `docs/phases/M5-02-spike.md`;
   owner confirms vizia or the egui fallback (STATUS D-10).
-- [ ] **M5-03 Local link** (ARCH 12.2, CTRL 4.7). Engine side: named-pipe server with the user-only ACL,
+- [x] **M5-03 Local link** (ARCH 12.2, CTRL 4.7). Engine side: named-pipe server with the user-only ACL,
   `hello` and state dump, `telemetry.map`, shared-memory telemetry writer on the telemetry thread.
   UI side: `dsd-link` crate. Accept: protocol tests for 4031, 4032, framing limits; seqlock torn-read
   test; input-to-CommandRing p99 < 1 ms measured.

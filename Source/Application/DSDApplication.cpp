@@ -67,6 +67,8 @@ namespace dsd
         const juce::String oscPortArg     = extractArgValue(args, "--osc-port=");
         const juce::String bindArg        = extractArgValue(args, "--bind=");
         const juce::String pinArg         = extractArgValue(args, "--pin=");
+        const juce::String localPipeArg   = extractArgValue(args, "--local-pipe=");
+        const juce::String telemetryShmArg = extractArgValue(args, "--telemetry-shm=");
 
         if (intervalArg.isNotEmpty())
             autosaveIntervalMs = juce::jmax(100, intervalArg.getIntValue());
@@ -175,6 +177,33 @@ namespace dsd
                 if (!controlServer->getOscServer().start(oscUdpPort, oscTcpPort, "127.0.0.1"))
                 {
                     DBG("[DSDApplication] Warning: OSC Server failed to bind to port " << oscUdpPort);
+                }
+            }
+        }
+
+        // 7b. Start Local UI link + shared-memory telemetry publisher (ARCH 12.2, CTRL 4.7)
+        if (!isSnapshotMode)
+        {
+            std::string pipeOverride = localPipeArg.trim().toStdString();
+            std::string shmOverride  = telemetryShmArg.trim().toStdString();
+            if (isolatedModeActive)
+            {
+                const auto isoSuffix = "-iso-" + std::to_string(juce::Time::currentTimeMillis());
+                if (pipeOverride.empty())
+                    pipeOverride = control::buildCanonicalLocalPipeNameUtf8(isoSuffix);
+                if (shmOverride.empty())
+                    shmOverride = control::buildCanonicalTelemetryShmNameUtf8(isoSuffix);
+            }
+            if (controlServer->startLocalLink(pipeOverride, shmOverride))
+            {
+                if (auto* localLink = controlServer->getLocalLinkServer())
+                {
+                    localLink->setQuitCallback([]() {
+                        juce::MessageManager::callAsync([]() {
+                            if (auto* app = juce::JUCEApplicationBase::getInstance())
+                                app->systemRequestedQuit();
+                        });
+                    });
                 }
             }
         }

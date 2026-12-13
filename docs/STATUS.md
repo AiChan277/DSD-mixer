@@ -76,6 +76,6 @@ Filled from milestone reports (ARCH 9.3 targets).
 | DSP load, 32 ch, 128 samples | < 35 % | 6.19 % (mean 0.165 ms, p99 0.349 ms) | M2, M3, M7 |
 | Xruns in 60 min at 128 samples | 0 | | M6 |
 | Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | `10.67 ms` WASAPI Exclusive (`8.00 ms` @ 128 smp CLI) on `Line 1` VAC software driver; ASIO `D-2` blocked | M4 |
-| UI input to CommandRing p99 (local link) | < 1 ms | | M5 |
+| UI input to CommandRing p99 (local link) | < 1 ms | `0.095 ms` (C++ n=400, p50 `0.030 ms`) / `0.117 ms` (Rust -> C++ n=300) | M5 |
 | UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | | M5 |
 | Dropped blocks while the UI is killed and restarted | 0 | | M5 |

@@ -134,6 +134,9 @@ namespace dsd::control
         if (!webSocketServer_.start(port_, bindHost))
             return false;
 
+        if (telemetryShmWriter_ != nullptr)
+            telemetryShmWriter_->setRemoteServerRunning(true);
+
         stateObserver_.start();
         return true;
     }
@@ -148,10 +151,58 @@ namespace dsd::control
 
     void ControlServer::stop()
     {
+        stopLocalLink();
         oscServer_.stop();
         stateObserver_.stop();
         webSocketServer_.stop();
         clientManager_.clear();
+    }
+
+    bool ControlServer::startLocalLink(const std::string& pipeNameOverride,
+                                       const std::string& shmNameOverride)
+    {
+        if (localLinkServer_ != nullptr && localLinkServer_->isRunning())
+            return true;
+
+        telemetryShmWriter_ = std::make_unique<TelemetryShmWriter>(engine_, shmNameOverride, 60);
+        telemetryShmWriter_->setRemoteServerRunning(webSocketServer_.isRunning());
+        if (!telemetryShmWriter_->start())
+        {
+            telemetryShmWriter_.reset();
+            return false;
+        }
+
+        localLinkServer_ = std::make_unique<LocalLinkServer>(
+            engine_, commandDispatcher_, stateObserver_, *telemetryShmWriter_, pipeNameOverride);
+        if (!localLinkServer_->start())
+        {
+            localLinkServer_.reset();
+            telemetryShmWriter_->stop();
+            telemetryShmWriter_.reset();
+            return false;
+        }
+
+        stateObserver_.start();
+        return true;
+    }
+
+    void ControlServer::stopLocalLink()
+    {
+        if (localLinkServer_ != nullptr)
+        {
+            localLinkServer_->stop();
+            localLinkServer_.reset();
+        }
+        if (telemetryShmWriter_ != nullptr)
+        {
+            telemetryShmWriter_->stop();
+            telemetryShmWriter_.reset();
+        }
+    }
+
+    bool ControlServer::isLocalLinkRunning() const noexcept
+    {
+        return localLinkServer_ != nullptr && localLinkServer_->isRunning();
     }
 
     bool ControlServer::isRunning() const
