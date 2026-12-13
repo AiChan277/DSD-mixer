@@ -2,6 +2,58 @@
 
 namespace dsd
 {
+    namespace
+    {
+        class HorizontalWheelScrollBar final : public juce::ScrollBar
+        {
+        public:
+            HorizontalWheelScrollBar() : juce::ScrollBar(false) {}
+
+            void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+            {
+                if (e.mods.isCtrlDown() || e.mods.isAltDown() || e.mods.isCommandDown())
+                    return;
+
+                const float rawDelta = !juce::approximatelyEqual(wheel.deltaX, 0.0f)
+                    ? wheel.deltaX
+                    : wheel.deltaY;
+                if (juce::approximatelyEqual(rawDelta, 0.0f))
+                    return;
+
+                float increment = 10.0f * rawDelta;
+                if (increment < 0.0f)
+                    increment = juce::jmin(increment, -1.0f);
+                else if (increment > 0.0f)
+                    increment = juce::jmax(increment, 1.0f);
+
+                setCurrentRange(getCurrentRange() - getSingleStepSize() * static_cast<double>(increment),
+                                juce::sendNotificationSync);
+            }
+        };
+    } // namespace
+
+    MainView::ChannelViewport::ChannelViewport()
+    {
+        recreateScrollbars();
+    }
+
+    juce::ScrollBar* MainView::ChannelViewport::createScrollBarComponent(bool isVertical)
+    {
+        if (!isVertical)
+            return new HorizontalWheelScrollBar();
+        return juce::Viewport::createScrollBarComponent(true);
+    }
+
+    void MainView::ChannelViewport::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+    {
+        if (e.mods.isShiftDown() && !e.mods.isCtrlDown() && !e.mods.isAltDown() && !e.mods.isCommandDown())
+        {
+            useMouseWheelMoveIfNeeded(e, wheel);
+            return;
+        }
+        // Without Shift, wheel over strips must neither scroll horizontally nor leak upward unexpectedly.
+    }
+
     MainView::MainView(AudioDeviceManager& devManager, AudioEngine& audioEngine, control::ControlServer* controlServer)
         : deviceManagerRef(devManager),
           audioEngineRef(audioEngine),

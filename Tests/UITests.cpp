@@ -1,12 +1,109 @@
 #include "TestCheck.h"
+#include "Audio/AudioDeviceManager.h"
+#include "Audio/AudioEngine.h"
 #include "Channel/AudioChannel.h"
 #include "DSP/GainProcessor.h"
 #include "Session/AppSettings.h"
 #include "UI/ChannelStrip.h"
+#include "UI/DSDKnob.h"
+#include "UI/FaderComponent.h"
+#include "UI/MainView.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
 #include <iostream>
+
+static juce::MouseEvent makeWheelMouseEvent(juce::Component& target, juce::ModifierKeys mods)
+{
+    static juce::int64 nextTimeMs = 10000;
+    const juce::Time t(++nextTimeMs);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const juce::Point<float> pt(10.0f, 10.0f);
+    return juce::MouseEvent(source, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            &target, &target, t, pt, t, 0, false);
+}
+
+static void testMouseWheelHandling()
+{
+    std::cout << "[TEST] M0-05 Fader/knob wheel requires Ctrl; channel viewport scrolls on Shift or scrollbar..." << std::endl;
+
+    juce::MouseWheelDetails wheelUp{};
+    wheelUp.deltaY = 0.5f;
+    juce::MouseWheelDetails wheelDown{};
+    wheelDown.deltaY = -0.5f;
+
+    // 1. Standalone FaderComponent & DSDKnob ignore wheel without Ctrl, respond with Ctrl
+    {
+        dsd::FaderComponent fader("TestFader");
+        fader.setSize(40, 200);
+        fader.setValue(0.0f, juce::dontSendNotification);
+
+        fader.getSlider().mouseWheelMove(makeWheelMouseEvent(fader.getSlider(), juce::ModifierKeys()), wheelUp);
+        CHECK(std::abs(fader.getValue() - 0.0f) < 0.001f);
+
+        fader.getSlider().mouseWheelMove(makeWheelMouseEvent(fader.getSlider(), juce::ModifierKeys::ctrlModifier), wheelUp);
+        CHECK(fader.getValue() > 0.05f);
+
+        dsd::DSDKnob gain("GAIN", dsd::KnobStyle::GainKnob, -60.0, 24.0, 0.0);
+        gain.setSize(60, 60);
+        gain.mouseWheelMove(makeWheelMouseEvent(gain, juce::ModifierKeys()), wheelUp);
+        CHECK(std::abs(gain.getValue() - 0.0) < 0.001);
+
+        gain.mouseWheelMove(makeWheelMouseEvent(gain, juce::ModifierKeys::ctrlModifier), wheelUp);
+        CHECK(gain.getValue() > 0.1);
+    }
+
+    // 2. MainView channel area: plain wheel over strip does nothing; Shift+wheel or wheel over scrollbar scrolls horizontally
+    {
+        dsd::AudioDeviceManager devMgr;
+        dsd::AudioEngine engine;
+        dsd::MainView mainView(devMgr, engine, nullptr);
+        mainView.setSize(1280, 720);
+
+        auto* strip0 = mainView.getFirstChannelStrip();
+        CHECK(strip0 != nullptr);
+        if (strip0 != nullptr)
+        {
+            auto& viewport = mainView.getChannelsViewport();
+            auto& fader = strip0->getFader();
+            auto& faderSlider = fader.getSlider();
+            auto& gainKnob = strip0->getGainKnob();
+
+            CHECK(viewport.getHorizontalScrollBar().isVisible());
+            CHECK(viewport.getViewPositionX() == 0);
+
+            // Plain wheel over fader and knob: neither moves value nor scrolls viewport
+            faderSlider.mouseWheelMove(makeWheelMouseEvent(faderSlider, juce::ModifierKeys()), wheelDown);
+            CHECK(std::abs(fader.getValue() - 0.0f) < 0.001f);
+            CHECK(viewport.getViewPositionX() == 0);
+
+            gainKnob.mouseWheelMove(makeWheelMouseEvent(gainKnob, juce::ModifierKeys()), wheelDown);
+            CHECK(std::abs(gainKnob.getValue() - 0.0) < 0.001);
+            CHECK(viewport.getViewPositionX() == 0);
+
+            // Shift + wheel over fader: fader stays unchanged, viewport scrolls right
+            faderSlider.mouseWheelMove(makeWheelMouseEvent(faderSlider, juce::ModifierKeys::shiftModifier), wheelDown);
+            CHECK(std::abs(fader.getValue() - 0.0f) < 0.001f);
+            CHECK(viewport.getViewPositionX() > 0);
+
+            // Wheel directly over horizontal scrollbar (no modifiers): scrolls horizontally
+            viewport.setViewPosition(0, 0);
+            CHECK(viewport.getViewPositionX() == 0);
+            auto& hbar = viewport.getHorizontalScrollBar();
+            hbar.mouseWheelMove(makeWheelMouseEvent(hbar, juce::ModifierKeys()), wheelDown);
+            CHECK(hbar.getCurrentRangeStart() > 0.0);
+            CHECK(viewport.getViewPositionX() > 0);
+
+            // Ctrl + wheel over fader: adjusts fader without scrolling viewport
+            const int viewXBeforeCtrl = viewport.getViewPositionX();
+            faderSlider.mouseWheelMove(makeWheelMouseEvent(faderSlider, juce::ModifierKeys::ctrlModifier), wheelUp);
+            CHECK(fader.getValue() > 0.05f);
+            CHECK(viewport.getViewPositionX() == viewXBeforeCtrl);
+        }
+    }
+
+    std::cout << "[PASS] M0-05 Slider/knob wheel and viewport horizontal scroll handling passed." << std::endl;
+}
 
 static void testSineSourceFromStripMenu()
 {
@@ -47,6 +144,7 @@ int main()
     std::cout << "=================================================" << std::endl;
 
     testSineSourceFromStripMenu();
+    testMouseWheelHandling();
 
     dsd::AppSettings::getInstance().shutdown();
 

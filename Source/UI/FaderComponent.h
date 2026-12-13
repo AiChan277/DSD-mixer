@@ -14,12 +14,19 @@ namespace dsd
         float getValue() const noexcept;
 
         void setOnValueChanged(std::function<void(float)> callback) { onValueChanged = callback; }
+        juce::Slider& getSlider() noexcept { return slider; }
 
         void resized() override;
         void paint(juce::Graphics& g) override;
 
     private:
-        juce::Slider slider;
+        class CtrlWheelSlider final : public juce::Slider
+        {
+        public:
+            void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+        };
+
+        CtrlWheelSlider slider;
         std::function<void(float)> onValueChanged;
 
         static float skewDb(float db) noexcept;
