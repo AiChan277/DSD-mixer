@@ -11,6 +11,7 @@
 #include "UI/MainView.h"
 #include "UI/MainWindow.h"
 #include "UI/MeterComponent.h"
+#include "Params/ParamStore.h"
 #include "UI/PerformanceMonitorDialog.h"
 #include "UI/WindowBounds.h"
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -513,6 +514,39 @@ static void testGainKnobRangeSensitivityAndStageADClipVisibility()
     std::cout << "[PASS] M1-11 Gain range [-20, +20], drag sensitivity, and stage A-D clip LED verified." << std::endl;
 }
 
+static void testUIWritesRouteThroughParamStore()
+{
+    std::cout << "[TEST] M2-02 UI controls write through ParamStore with ParamWriteSource::UI..." << std::endl;
+
+    dsd::AudioDeviceManager devMgr;
+    CHECK(devMgr.initializeForSnapshot());
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+    auto& store = engine.getParamStore();
+
+    dsd::MainView mainView(devMgr, engine, nullptr);
+    mainView.setSize(1280, 720);
+
+    auto* strip0 = mainView.getFirstChannelStrip();
+    CHECK(strip0 != nullptr);
+    if (strip0 == nullptr)
+        return;
+
+    strip0->getGainKnob().setValue(7.5, true);
+    CHECK(std::abs(store.getFloatById("ch.1.gain") - 7.5f) < 1.0e-4f);
+    CHECK(store.getLastSource(*store.findIndex("ch.1.gain")) == dsd::ParamWriteSource::UI);
+
+    strip0->getPanKnob().setValue(-0.4, true);
+    CHECK(std::abs(store.getFloatById("ch.1.pan") - (-0.4f)) < 1.0e-4f);
+    CHECK(store.getLastSource(*store.findIndex("ch.1.pan")) == dsd::ParamWriteSource::UI);
+
+    strip0->getFader().setValue(-12.0f, juce::sendNotificationSync);
+    CHECK(std::abs(store.getFloatById("ch.1.fader") - (-12.0f)) < 1.0e-4f);
+    CHECK(store.getLastSource(*store.findIndex("ch.1.fader")) == dsd::ParamWriteSource::UI);
+
+    std::cout << "[PASS] M2-02 MainView ChannelStrip writes verified through ParamStore (UI tag)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -529,6 +563,7 @@ int main()
     testDeterministicSnapshotDeviceState();
     testFaderComponentTaperMatchesPrintedScale();
     testGainKnobRangeSensitivityAndStageADClipVisibility();
+    testUIWritesRouteThroughParamStore();
 
     dsd::AppSettings::getInstance().shutdown();
 

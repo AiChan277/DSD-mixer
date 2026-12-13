@@ -18,9 +18,14 @@
 #include "Routing/RoutingEngine.h"
 #include "Output/OutputManager.h"
 #include "Session/SessionManager.h"
+#include "Session/SessionMigrator.h"
+#include "Session/AutosaveManager.h"
 #include "Plugin/PluginRack.h"
 #include <thread>
 #include "Audio/AudioEngine.h"
+#include "Graph/GraphCompiler.h"
+#include "Params/EngineParamRegistry.h"
+#include "Plugin/BuiltInPlugins.h"
 #include "Audio/BlockTimingHistogram.h"
 #include "Audio/AdaptiveResamplingFifo.h"
 #include "Plugin/BuiltInPlugins.h"
@@ -3934,6 +3939,1441 @@ void testGainRangeClampMigrationAndStageADClip()
     std::cout << "[PASS] M1-11 Gain range clamp, migration log, and stage A-D clip visibility verified." << std::endl;
 }
 
+void testGraphCompilerValidationAndPdc()
+{
+    std::cout << "[TEST] M2-01 GraphCompiler validation, topological staging, and path PDC..." << std::endl;
+
+    // 1. Empty graph rejected
+    {
+        dsd::SignalGraph g;
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+        CHECK(!r.errorMessage.empty());
+    }
+
+    // 2. Duplicate node ID rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 1, dsd::NodeType::Channel, 0, 2, 0, "C1" });
+        g.addNode({ 2, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addEdge(1, 2);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 3. Self-loop and cycle rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 2, dsd::NodeType::Channel, 0, 2, 0, "C1" });
+        g.addNode({ 3, dsd::NodeType::Channel, 1, 2, 0, "C2" });
+        g.addNode({ 4, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addEdge(1, 2);
+        g.addEdge(2, 3);
+        g.addEdge(3, 2); // cycle
+        g.addEdge(3, 4);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 4. Channel count mismatch rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 2, dsd::NodeType::Channel, 0, 4, 0, "C1" });
+        g.addNode({ 3, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addEdge(1, 2);
+        g.addEdge(2, 3);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 5. Unreachable orphan node rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 2, dsd::NodeType::Channel, 0, 2, 0, "C1" });
+        g.addNode({ 3, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addNode({ 99, dsd::NodeType::Channel, 1, 2, 0, "Orphan" });
+        g.addEdge(1, 2);
+        g.addEdge(2, 3);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 6. Valid DAG: 2 Sources -> 2 Channels (120 smp & 30 smp) -> 1 Output
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S0" });
+        g.addNode({ 2, dsd::NodeType::Source, 1, 2, 0, "S1" });
+        g.addNode({ 10, dsd::NodeType::Channel, 0, 2, 120, "C0" });
+        g.addNode({ 11, dsd::NodeType::Channel, 1, 2, 30, "C1" });
+        g.addNode({ 20, dsd::NodeType::Output, 0, 2, 0, "O0" });
+        g.addEdge(1, 10);
+        g.addEdge(2, 11);
+        g.addEdge(10, 20);
+        g.addEdge(11, 20);
+
+        auto rOn = dsd::GraphCompiler::compile(g, true, 7);
+        CHECK(rOn.success && rOn.plan != nullptr);
+        const auto& p = *rOn.plan;
+        CHECK(p.planVersion == 7);
+        CHECK(p.stages.size() == 3);
+        CHECK(p.stages[0].plannedNodeIndices.size() == 2); // Sources
+        CHECK(p.stages[1].plannedNodeIndices.size() == 2); // Channels
+        CHECK(p.stages[2].plannedNodeIndices.size() == 1); // Output
+        CHECK(p.topologicalOrder.size() == 5);
+        CHECK(p.maxPathLatencySamples == 120);
+        CHECK(p.channelPdcDelaySamples.size() == 2);
+        CHECK(p.channelPdcDelaySamples[0] == 0);
+        CHECK(p.channelPdcDelaySamples[1] == 90);
+
+        // Verify topological order obeys every edge u -> v
+        for (const auto& edge : g.edges)
+        {
+            const int ui = p.findNodeIndex(edge.fromNode);
+            const int vi = p.findNodeIndex(edge.toNode);
+            CHECK(ui >= 0 && vi >= 0);
+            CHECK(p.nodes[static_cast<size_t>(ui)].topologicalRank
+                  < p.nodes[static_cast<size_t>(vi)].topologicalRank);
+        }
+
+        // With PDC disabled, all channel PDC delays must be 0
+        auto rOff = dsd::GraphCompiler::compile(g, false, 8);
+        CHECK(rOff.success && rOff.plan != nullptr);
+        CHECK(rOff.plan->maxPathLatencySamples == 0);
+        CHECK(rOff.plan->channelPdcDelaySamples[0] == 0);
+        CHECK(rOff.plan->channelPdcDelaySamples[1] == 0);
+    }
+
+    std::cout << "[PASS] M2-01 GraphCompiler validation, parallel stages, and path PDC verified." << std::endl;
+}
+
+void testGraphRcuSwapAndParallelExecution()
+{
+    std::cout << "[TEST] M2-01 Graph RCU plan swaps (1000+ recompiles) while rendering..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+
+    juce::AudioBuffer<float> inBuf(2, 128);
+    inBuf.clear();
+    float outL[128]{};
+    float outR[128]{};
+    float* outPtrs[2] = { outL, outR };
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    // Settle initial ramps before stress test
+    for (int b = 0; b < 30; ++b)
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+
+    std::atomic<bool> stopWriter{false};
+    std::atomic<int> publishCount{0};
+    std::thread writer([&]()
+    {
+        for (int i = 0; i < 1100; ++i)
+        {
+            if (engine.rebuildAndPublishMixerGraph())
+                publishCount.fetch_add(1, std::memory_order_relaxed);
+            engine.reclaimRetiredResources();
+            if ((i & 31) == 0)
+                std::this_thread::yield();
+        }
+        stopWriter.store(true, std::memory_order_release);
+    });
+
+    int silentBlocks = 0;
+    int renderedBlocks = 0;
+    while (!stopWriter.load(std::memory_order_acquire))
+    {
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+        float peak = 0.0f;
+        for (int s = 0; s < 128; ++s)
+            peak = std::max(peak, std::abs(outL[s]));
+        if (peak < 0.01f)
+            ++silentBlocks;
+        ++renderedBlocks;
+    }
+
+    writer.join();
+    engine.reclaimRetiredResources();
+
+    CHECK(publishCount.load() == 1100);
+    CHECK(engine.getActivePlanVersion() > 1100);
+    CHECK(silentBlocks == 0);
+    CHECK(engine.getRetiredPlanCount() == 0);
+
+    std::cout << "[PASS] M2-01 " << publishCount.load() << " RCU graph plan swaps, "
+              << renderedBlocks << " parallel blocks, 0 dropouts, 0 leaks." << std::endl;
+}
+
+void testM201V12FixtureRenderThroughGraphMatchesWithin1e6()
+{
+    std::cout << "[TEST] M2-01 Render v1.2 fixture through compiled ExecutionPlan vs reference (< 1e-6)..." << std::endl;
+
+    auto findFixtureFile = [](const juce::String& rel) -> juce::File
+    {
+        juce::File cwd = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+        if (cwd.existsAsFile()) return cwd;
+        juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int up = 0; up < 5; ++up)
+        {
+            juce::File cand = dir.getChildFile(rel);
+            if (cand.existsAsFile()) return cand;
+            dir = dir.getParentDirectory();
+        }
+        return cwd;
+    };
+
+    const juce::File sessFile = findFixtureFile("Tests/fixtures/v1_2_session.dsd");
+    const juce::File refFile  = sessFile.getSiblingFile("v1_2_session_ref.f32");
+    CHECK(sessFile.existsAsFile());
+    CHECK(refFile.existsAsFile());
+    if (!sessFile.existsAsFile() || !refFile.existsAsFile())
+        return;
+
+    dsd::AudioDeviceManager devMgr;
+    dsd::AudioEngine engine;
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 128;
+    constexpr int kBlocks = 160;
+    engine.prepare(kSampleRate, kBlockSize, 2);
+
+    CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, engine, devMgr));
+    auto* out0 = engine.getOutputManager().getOutput(0);
+    CHECK(out0 != nullptr);
+    out0->getLimiter().prepare(kSampleRate);
+    out0->getLoudnessMeter().prepare(kSampleRate);
+    CHECK(engine.rebuildAndPublishMixerGraph());
+
+    // Verify graph shape & parallel stages (Source -> Channel -> Output)
+    engine.withActiveExecutionPlan([&](const dsd::ExecutionPlan* plan)
+    {
+        CHECK(plan != nullptr);
+        if (plan != nullptr)
+        {
+            CHECK(plan->stages.size() == 3);
+            CHECK(plan->nodes.size() == 16 + 16 + 4);
+            CHECK(plan->stages[0].plannedNodeIndices.size() == 16);
+            CHECK(plan->stages[1].plannedNodeIndices.size() == 16);
+            CHECK(plan->stages[2].plannedNodeIndices.size() == 4);
+        }
+    });
+
+    juce::MemoryBlock refData;
+    CHECK(refFile.loadFileAsData(refData));
+    constexpr int kTotalFloats = kBlocks * kBlockSize * 2;
+    CHECK(refData.getSize() == static_cast<size_t>(kTotalFloats) * sizeof(float));
+    const float* refFloats = static_cast<const float*>(refData.getData());
+
+    juce::AudioBuffer<float> inBuf(2, kBlockSize);
+    juce::AudioBuffer<float> outBuf(2, kBlockSize);
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    double phaseL = 0.0;
+    double phaseR = 0.0;
+    const double incL = 2.0 * 3.14159265358979323846 * 440.0 / kSampleRate;
+    const double incR = 2.0 * 3.14159265358979323846 * 660.0 / kSampleRate;
+
+    float maxDiffAll = 0.0f;
+    float maxDiffAfterRamps = 0.0f;
+    for (int b = 0; b < kBlocks; ++b)
+    {
+        float* inL = inBuf.getWritePointer(0);
+        float* inR = inBuf.getWritePointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            inL[i] = 0.31622777f * static_cast<float>(std::sin(phaseL));
+            inR[i] = 0.25118864f * static_cast<float>(std::sin(phaseR));
+            phaseL += incL;
+            phaseR += incR;
+        }
+        outBuf.clear();
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2,
+                                                outBuf.getArrayOfWritePointers(), 2,
+                                                kBlockSize, ctx);
+        const float* outL = outBuf.getReadPointer(0);
+        const float* outR = outBuf.getReadPointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            const int idx = (b * kBlockSize + i) * 2;
+            const float dL = std::abs(outL[i] - refFloats[idx]);
+            const float dR = std::abs(outR[i] - refFloats[idx + 1]);
+            maxDiffAll = std::max(maxDiffAll, std::max(dL, dR));
+            if (b >= 8)
+                maxDiffAfterRamps = std::max(maxDiffAfterRamps, std::max(dL, dR));
+        }
+    }
+
+    CHECK(maxDiffAfterRamps < 1.0e-6f);
+    CHECK(maxDiffAll < 1.0e-6f);
+    std::cout << "[PASS] M2-01 Graph render matched v1.2 reference within maxDiff="
+              << maxDiffAll << " (afterRamps=" << maxDiffAfterRamps << " < 1e-6)." << std::endl;
+}
+
+void testParamStoreIdsTaperListenersAndBuiltIns()
+{
+    std::cout << "[TEST] M2-02 ParamStore ID parsing round-trip, v1 completeness, taper, built-ins, and listeners..." << std::endl;
+
+    // 1. Round-trip tests for CTRL 3 parameter ID grammar across all 9 scopes
+    const std::string validIds[] = {
+        "ch.1.fader",
+        "ch.3.gain",
+        "ch.3.eq.band2.gain",
+        "ch.16.gate.threshold",
+        "ch.1.plugin.2.param.5",
+        "grp.2.fader",
+        "aux.2.send.ch.7.level",
+        "aux.2.send.ch.7.pre",
+        "vca.4.fader",
+        "master.loudness.target",
+        "mtx.3.mute",
+        "out.3.limiter.ceiling",
+        "mon.level",
+        "sys.duck.1.threshold"
+    };
+    for (const auto& id : validIds)
+    {
+        const auto parsed = dsd::ParsedParamId::parse(id);
+        CHECK(parsed.has_value());
+        if (parsed)
+            CHECK(parsed->toString() == id);
+    }
+
+    const std::string invalidIds[] = {
+        "",
+        "ch",
+        "ch.fader",
+        "ch.0.fader",
+        "ch.-2.fader",
+        "ch.1",
+        "ch.1.",
+        "ch.1..fader",
+        "ch.1.fader.",
+        "master",
+        "mon.",
+        "unknown.1.fader",
+        "ch.1.bad space"
+    };
+    for (const auto& bad : invalidIds)
+    {
+        CHECK(!dsd::ParsedParamId::parse(bad).has_value());
+    }
+
+    // 2. Engine registers every v1 control, built-in processors (ARCH 6 P-5), and routes
+    dsd::AudioEngine engine;
+    auto& store = engine.getParamStore();
+    CHECK(store.getNumParams() > 200);
+
+    // Check key metadata rules (P-2)
+    {
+        const auto faderIdx = store.findIndex("ch.1.fader");
+        CHECK(faderIdx.has_value());
+        const auto d = store.getDescriptor(*faderIdx);
+        CHECK(d.has_value());
+        if (d)
+        {
+            CHECK(d->taper == dsd::ParamTaper::Fader);
+            CHECK(d->recallClass == dsd::RecallClass::Mix);
+            CHECK(d->minValue == dsd::MIN_FADER_DB);
+            CHECK(d->maxValue == dsd::MAX_FADER_DB);
+            CHECK(std::abs(d->defaultRampMs - 5.0f) < 1.0e-5f);
+        }
+    }
+
+    // 3. Writes with source tags, clamping, PFL <-> DM mutual exclusion, and listener notification (P-4)
+    struct TestListener final : dsd::ParamStore::Listener
+    {
+        std::vector<dsd::ParamChangeEvent> received;
+        void onParamsChanged(const std::vector<dsd::ParamChangeEvent>& changes) override
+        {
+            received.insert(received.end(), changes.begin(), changes.end());
+        }
+    } listener;
+    store.addListener(&listener);
+    store.flushDirtyNotifications(); // clear initial sync dirties
+    listener.received.clear();
+
+    CHECK(store.setFloatById("ch.1.gain", 30.0f, dsd::ParamWriteSource::Network, 42));
+    CHECK(std::abs(store.getFloatById("ch.1.gain") - 20.0f) < 1.0e-5f);
+    CHECK(std::abs(engine.getChannelManager().getChannel(0)->getGainDb() - 20.0f) < 1.0e-5f);
+    const auto gIdx = store.findIndex("ch.1.gain");
+    CHECK(gIdx.has_value());
+    CHECK(store.getLastSource(*gIdx) == dsd::ParamWriteSource::Network);
+    CHECK(store.getSequence(*gIdx) == 42);
+
+    // PFL <-> DM mutual exclusion synced in store & AudioChannel
+    CHECK(store.setBoolById("ch.1.dm", true, dsd::ParamWriteSource::UI));
+    CHECK(store.getBoolById("ch.1.dm") == true);
+    CHECK(store.setBoolById("ch.1.pfl", true, dsd::ParamWriteSource::UI));
+    CHECK(store.getBoolById("ch.1.pfl") == true);
+    CHECK(store.getBoolById("ch.1.dm") == false);
+    CHECK(engine.getChannelManager().getChannel(0)->getPfl() == true);
+    CHECK(engine.getChannelManager().getChannel(0)->getDirectMonitor() == false);
+
+    // Built-in EQ write updates live BuiltInEq instance on channel 1 (P-5)
+    auto eqPlug = dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kEqId);
+    CHECK(eqPlug != nullptr);
+    auto* rawEq = dynamic_cast<dsd::BuiltInProcessorBase*>(eqPlug.get());
+    CHECK(rawEq != nullptr);
+    const auto eqSlotId = engine.getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::move(eqPlug), "DSD EQ");
+    CHECK(eqSlotId != 0);
+    CHECK(store.setFloatById("ch.1.eq.mid1.gain", 6.5f, dsd::ParamWriteSource::Snapshot, 77));
+    CHECK(std::abs(rawEq->getParameterValue("mid1Gain") - 6.5f) < 0.05f);
+
+    // On-demand third-party plugin param mirroring (P-5)
+    const uint32_t dynIdx = store.ensurePluginParam(1, 2, 5, 0.0f, 1.0f, 0.25f, "%");
+    CHECK(dynIdx != UINT32_MAX);
+    CHECK(store.hasId("ch.1.plugin.2.param.5"));
+    CHECK(std::abs(store.getFloat(dynIdx) - 0.25f) < 1.0e-5f);
+
+    const size_t flushed = store.flushDirtyNotifications();
+    CHECK(flushed >= 3);
+    CHECK(listener.received.size() == flushed);
+    store.removeListener(&listener);
+
+    std::cout << "[PASS] M2-02 ParamStore ID parsing, metadata, source tags, P-4 listeners, and P-5 built-ins verified." << std::endl;
+}
+
+void testAuxAndRouteSendPanLaw()
+{
+    std::cout << "[TEST] M2-03 Aux/route pre+post sends with pan law and zipper-free transitions..." << std::endl;
+
+    // 1. Direct verification of 0 dB-center cosine stereo balance pan law
+    float gL = 0.0f, gR = 0.0f;
+    dsd::RoutingEngine::computeSendPanGains(0.0f, gL, gR);
+    CHECK(std::abs(gL - 1.0f) < 1.0e-6f && std::abs(gR - 1.0f) < 1.0e-6f);
+
+    dsd::RoutingEngine::computeSendPanGains(-1.0f, gL, gR);
+    CHECK(std::abs(gL - 1.0f) < 1.0e-6f && std::abs(gR) < 1.0e-6f);
+
+    dsd::RoutingEngine::computeSendPanGains(1.0f, gL, gR);
+    CHECK(std::abs(gL) < 1.0e-6f && std::abs(gR - 1.0f) < 1.0e-6f);
+
+    dsd::RoutingEngine::computeSendPanGains(-0.5f, gL, gR);
+    CHECK(std::abs(gL - 1.0f) < 1.0e-6f);
+    CHECK(std::abs(gR - std::cos(0.5f * 1.57079632679f)) < 1.0e-5f); // ~ -3.01 dB
+
+    // 2. Render channel -> OUT 01 (pan=0), OUT 02 (pan=-1 POST), OUT 03 (pan=+1 PRE)
+    dsd::ChannelManager chMgr;
+    chMgr.initializeDefaultChannels(4);
+    chMgr.prepare(48000.0, 128);
+
+    dsd::OutputManager outMgr;
+    outMgr.initializeDefaultOutputs(4);
+    outMgr.prepare(48000.0, 128);
+    // Prevent monitor auto-override from altering OUT 02 in this program-routing test
+    outMgr.getOutput(1)->setMonitor(false);
+
+    auto* ch0 = chMgr.getChannel(0);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+    ch0->setFaderDb(-6.0f); // ~0.5x on POST outputs, ignored on PRE outputs
+
+    dsd::RoutingEngine router;
+    router.prepare(48000.0, 128);
+
+    router.setRouteEnabled(0, 0, true);  // OUT 01: center POST
+    router.setRoutePan(0, 0, 0.0f);
+
+    router.setRouteEnabled(0, 1, true);  // OUT 02: hard left POST
+    router.setRoutePreFader(0, 1, false);
+    router.setRoutePan(0, 1, -1.0f);
+
+    router.setRouteEnabled(0, 2, true);  // OUT 03: hard right PRE
+    router.setRoutePreFader(0, 2, true);
+    router.setRoutePan(0, 2, 1.0f);
+
+    router.setRouteEnabled(0, 3, true);  // OUT 04: pan = -0.5 POST
+    router.setRoutePreFader(0, 3, false);
+    router.setRoutePan(0, 3, -0.5f);
+
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+    for (int b = 0; b < 10; ++b)
+    {
+        chMgr.processChannels(devIn, 128);
+        router.routeChannelsToOutputs(chMgr, outMgr, 128);
+        outMgr.processOutputs(128);
+    }
+
+    const float out1L = outMgr.getOutput(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float out1R = outMgr.getOutput(0)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(out1L - out1R) < 1.0e-4f);
+    CHECK(out1L > 0.1f);
+
+    const float out2L = outMgr.getOutput(1)->getBuffer().getMagnitude(0, 0, 128);
+    const float out2R = outMgr.getOutput(1)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(out2L - out1L) < 1.0e-4f);
+    CHECK(out2R < 1.0e-5f);
+
+    const float out3L = outMgr.getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float out3R = outMgr.getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(out3L < 1.0e-5f);
+    CHECK(out3R > out1L * 2.0f); // PRE bypasses fader (-6 dB) and constant-power center pan
+
+    const float out4L = outMgr.getOutput(3)->getBuffer().getMagnitude(0, 0, 128);
+    const float out4R = outMgr.getOutput(3)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(out4L - out1L) < 1.0e-4f);
+    CHECK(std::abs((out4R / out4L) - 0.70710678f) < 0.01f);
+
+    // 3. Zipper-free pan sweep from -1.0 to +1.0 (RT-3 click metric < 1.5x steadyMax)
+    router.setRoutePan(0, 1, 1.0f);
+    chMgr.processChannels(devIn, 128);
+    router.routeChannelsToOutputs(chMgr, outMgr, 128);
+    const float* rampR = outMgr.getOutput(1)->getBuffer().getReadPointer(1);
+    float maxDiff = 0.0f;
+    for (int s = 1; s < 128; ++s)
+        maxDiff = std::max(maxDiff, std::abs(rampR[s] - rampR[s - 1]));
+    const float steadyStepLimit = 2.0f * 3.14159265f * 1000.0f / 48000.0f * out1L * 1.5f;
+    CHECK(maxDiff < steadyStepLimit);
+    CHECK(outMgr.getOutput(1)->getBuffer().getMagnitude(0, 0, 128) > 1.0e-4f);
+
+    std::cout << "[PASS] M2-03 Aux/route pre+post sends pan law and zipper-free sweep verified." << std::endl;
+}
+
+void testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor()
+{
+    std::cout << "[TEST] M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes and 2-hop PDC..." << std::endl;
+
+    // 1. Initialize full ARCH 5.1 default v2 topology on AudioEngine
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+
+    auto& chMgr   = engine.getChannelManager();
+    auto& outMgr  = engine.getOutputManager();
+    auto& busBank = engine.getBusBank();
+    auto& params  = engine.getParamStore();
+
+    CHECK(engine.isV2GraphActive());
+    CHECK(chMgr.getNumChannels() == 32);
+    CHECK(busBank.getNumGroups() == 4);
+    CHECK(busBank.getNumAux() == 8);
+    CHECK(busBank.getNumVcas() == 4);
+    CHECK(busBank.getNumMasters() == 1);
+    CHECK(busBank.getNumMatrices() == 8);
+    CHECK(busBank.getNumMonitors() == 1);
+    CHECK(outMgr.getNumOutputs() == 8);
+
+    CHECK(params.findIndex("ch.32.fader").has_value());
+    CHECK(params.findIndex("grp.4.fader").has_value());
+    CHECK(params.findIndex("aux.8.fader").has_value());
+    CHECK(params.findIndex("vca.4.fader").has_value());
+    CHECK(params.findIndex("master.fader").has_value());
+    CHECK(params.findIndex("mtx.8.fader").has_value());
+    CHECK(params.findIndex("mon.level").has_value());
+    CHECK(params.findIndex("out.8.fader").has_value());
+
+    // Verify compiled plan includes VCA, Group, Aux, Master, Matrix, Monitor, Output stages
+    bool seenVca = false, seenGrp = false, seenAux = false, seenMst = false, seenMtx = false, seenMon = false;
+    engine.withActiveExecutionPlan([&](const dsd::ExecutionPlan* plan)
+    {
+        CHECK(plan != nullptr);
+        CHECK(plan->usesExtendedBuses);
+        for (const auto& n : plan->nodes)
+        {
+            if (n.type == dsd::NodeType::VCA)     seenVca = true;
+            if (n.type == dsd::NodeType::Group)   seenGrp = true;
+            if (n.type == dsd::NodeType::Aux)     seenAux = true;
+            if (n.type == dsd::NodeType::Master)  seenMst = true;
+            if (n.type == dsd::NodeType::Matrix)  seenMtx = true;
+            if (n.type == dsd::NodeType::Monitor) seenMon = true;
+        }
+    });
+    CHECK(seenVca && seenGrp && seenAux && seenMst && seenMtx && seenMon);
+
+    auto setParam = [&](const std::string& id, float v)
+    {
+        const auto idx = params.findIndex(id);
+        CHECK(idx.has_value());
+        CHECK(params.setFloat(*idx, v, dsd::ParamWriteSource::Network));
+    };
+
+    auto sine0 = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    sine0->setEnabled(true);
+    chMgr.getChannel(0)->setInputSource(std::move(sine0));
+
+    auto sine1 = std::make_unique<dsd::SineGeneratorSource>(1500.0f, 0.25f);
+    sine1->setEnabled(true);
+    chMgr.getChannel(1)->setInputSource(std::move(sine1));
+
+    // Route CH 0 & CH 1 exclusively through Group 0 -> Master 0 -> Matrix 0 -> Out 0
+    busBank.setChannelMasterAssign(0, false);
+    busBank.setChannelMasterAssign(1, false);
+    busBank.setChannelGroupAssign(0, 0, true);
+    busBank.setChannelGroupAssign(1, 0, true);
+    busBank.setGroupMasterAssign(0, true);
+
+    juce::AudioBuffer<float> hwOut(8, 128);
+    auto runBlocks = [&](int nBlocks)
+    {
+        juce::AudioIODeviceCallbackContext ctx{};
+        for (int b = 0; b < nBlocks; ++b)
+        {
+            hwOut.clear();
+            float* ptrs[8];
+            for (int c = 0; c < 8; ++c) ptrs[c] = hwOut.getWritePointer(c);
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, 128, ctx);
+        }
+    };
+
+    // 2. Group summing, fader & mute
+    // Note: AudioChannel post-fader applies constant-power center pan (0.70710678x = -3.01 dB).
+    constexpr float kPostCenterPeak = 0.25f * 0.70710678f;
+    runBlocks(10);
+    const float grpSumPeak = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(grpSumPeak > 0.28f && grpSumPeak < 0.38f);
+    CHECK(std::abs(busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128) - grpSumPeak) < 1.0e-4f);
+    CHECK(std::abs(outMgr.getOutput(0)->getBuffer().getMagnitude(0, 0, 128) - grpSumPeak) < 1.0e-4f);
+
+    setParam("grp.1.fader", -6.0f);
+    runBlocks(10);
+    const float grpHalfPeak = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(grpHalfPeak < grpSumPeak * 0.6f && grpHalfPeak > grpSumPeak * 0.4f);
+
+    setParam("grp.1.mute", 1.0f);
+    runBlocks(8);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+    CHECK(busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    setParam("grp.1.mute", 0.0f);
+    setParam("grp.1.fader", 0.0f);
+
+    // 3. VCA fader & mute (does not move member nominal fader; respects -inf silence)
+    busBank.setChannelGroupAssign(1, 0, false); // isolate CH 0 on Group 0 for clean ratio check
+    setParam("ch.1.fader", -6.0f);
+    busBank.getVca(0)->setChannelMember(0, true);
+    setParam("vca.1.fader", -6.0f);
+    runBlocks(10);
+    const float vcaMinus12 = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(std::abs(chMgr.getChannel(0)->getFaderDb() - (-6.0f)) < 1.0e-5f);
+    CHECK(std::abs(vcaMinus12 - kPostCenterPeak * std::pow(10.0f, -12.0f / 20.0f)) < 0.006f);
+
+    setParam("vca.1.fader", 6.0f);
+    runBlocks(10);
+    const float vcaZero = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(std::abs(chMgr.getChannel(0)->getFaderDb() - (-6.0f)) < 1.0e-5f);
+    CHECK(std::abs(vcaZero - kPostCenterPeak) < 0.01f);
+
+    // -inf channel stays silent even when VCA boosts +12 dB
+    setParam("ch.1.fader", dsd::MIN_FADER_DB);
+    setParam("vca.1.fader", 12.0f);
+    runBlocks(10);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    // Restore CH 0 to 0 dB, VCA 0 to 0 dB, test VCA mute
+    setParam("ch.1.fader", 0.0f);
+    setParam("vca.1.fader", 0.0f);
+    runBlocks(8);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) > 0.15f);
+    setParam("vca.1.mute", 1.0f);
+    runBlocks(8);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+    setParam("vca.1.mute", 0.0f);
+
+    // Group VCA assignment via VCA 1
+    busBank.getVca(1)->setGroupMember(0, true);
+    setParam("vca.2.fader", -6.0f);
+    runBlocks(10);
+    const float grpVcaPeak = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(std::abs(grpVcaPeak - kPostCenterPeak * std::pow(10.0f, -6.0f / 20.0f)) < 0.008f);
+    busBank.getVca(1)->setGroupMember(0, false);
+    setParam("vca.2.fader", 0.0f);
+
+    // 4. Aux PRE & POST sends with stereo pan
+    setParam("ch.1.fader", -6.0f); // -6 dB post-fader, 0 dB pre-fader (PRE also bypasses pan)
+    auto* aux0Cell = busBank.getChannelAuxSend(0, 0);
+    aux0Cell->enabled.store(true, std::memory_order_relaxed);
+    aux0Cell->preFader.store(true, std::memory_order_relaxed);
+    aux0Cell->sendGainDb.store(0.0f, std::memory_order_relaxed);
+    aux0Cell->sendPan.store(-1.0f, std::memory_order_relaxed);
+
+    auto* aux1Cell = busBank.getChannelAuxSend(0, 1);
+    aux1Cell->enabled.store(true, std::memory_order_relaxed);
+    aux1Cell->preFader.store(false, std::memory_order_relaxed);
+    aux1Cell->sendGainDb.store(0.0f, std::memory_order_relaxed);
+    aux1Cell->sendPan.store(1.0f, std::memory_order_relaxed);
+
+    runBlocks(10);
+    const float aux0L = busBank.getAux(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float aux0R = busBank.getAux(0)->getBuffer().getMagnitude(1, 0, 128);
+    const float aux1L = busBank.getAux(1)->getBuffer().getMagnitude(0, 0, 128);
+    const float aux1R = busBank.getAux(1)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(aux0L - 0.25f) < 0.015f);
+    CHECK(aux0R < 1.0e-5f);
+    CHECK(aux1L < 1.0e-5f);
+    CHECK(std::abs(aux1R - kPostCenterPeak * std::pow(10.0f, -6.0f / 20.0f)) < 0.008f);
+
+    // 5. Master true-peak limiter enforcement
+    setParam("ch.1.fader", 12.0f); // ~1.0 peak into Group -> Master (+12 dB = 4.0 linear pre-limiter)
+    setParam("master.fader", 12.0f);
+    setParam("master.limiter.enabled", 1.0f);
+    setParam("master.limiter.ceiling", -1.0f);
+    runBlocks(12);
+    const float limitedMaster = busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(limitedMaster <= std::pow(10.0f, -1.0f / 20.0f) + 0.01f);
+    CHECK(limitedMaster > 0.5f);
+
+    setParam("master.limiter.enabled", 0.0f);
+    setParam("master.fader", 0.0f);
+    setParam("ch.1.fader", 0.0f);
+
+    // 6. Matrix independent mix: Aux 0 -> Matrix 1 -> Out 2 (Master -> Matrix 1 disabled)
+    busBank.getMasterMatrixSend(1)->enabled.store(false, std::memory_order_relaxed);
+    auto* auxToMtx1 = busBank.getAuxMatrixSend(0, 1);
+    auxToMtx1->enabled.store(true, std::memory_order_relaxed);
+    auxToMtx1->sendGainDb.store(0.0f, std::memory_order_relaxed);
+    auxToMtx1->sendPan.store(0.0f, std::memory_order_relaxed);
+    busBank.setMatrixOutputIndex(1, 2);
+
+    runBlocks(10);
+    const float mtx1L = busBank.getMatrix(1)->getBuffer().getMagnitude(0, 0, 128);
+    const float out2L = outMgr.getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float out2R = outMgr.getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(mtx1L - 0.25f) < 0.02f);
+    CHECK(std::abs(out2L - mtx1L) < 1.0e-4f);
+    CHECK(out2R < 1.0e-5f); // Aux 0 is hard left
+
+    // 7. Monitor bus source select, Dim, Mono, Phase check, Mute, and additive PFL
+    setParam("mon.source_kind", 1.0f); // Matrix
+    setParam("mon.source_index", 1.0f);
+    runBlocks(10);
+    const float monMtxL = busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float monMtxR = busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(monMtxL - 0.25f) < 0.02f);
+    CHECK(monMtxR < 1.0e-5f);
+
+    // Mono on L-only signal sums (L+R)*0.5 -> L == R == 0.125
+    setParam("mon.mono", 1.0f);
+    runBlocks(10);
+    const float monoL = busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float monoR = busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(monoL - 0.125f) < 0.015f);
+    CHECK(std::abs(monoL - monoR) < 1.0e-4f);
+
+    // Phase check inverts right relative to left
+    setParam("mon.phase_check", 1.0f);
+    runBlocks(10);
+    const float* pL = busBank.getMonitor(0)->getBuffer().getReadPointer(0);
+    const float* pR = busBank.getMonitor(0)->getBuffer().getReadPointer(1);
+    float maxSumAbs = 0.0f;
+    for (int s = 0; s < 128; ++s)
+        maxSumAbs = std::max(maxSumAbs, std::abs(pL[s] + pR[s]));
+    CHECK(maxSumAbs < 1.0e-4f);
+
+    setParam("mon.phase_check", 0.0f);
+    setParam("mon.mono", 0.0f);
+    setParam("mon.dim", 1.0f); // -20 dB default = 0.1x
+    runBlocks(10);
+    CHECK(std::abs(busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128) - 0.025f) < 0.005f);
+
+    // PFL from CH 1 adds cleanly into Monitor even when CH 1 is not in Matrix 1, without altering Master
+    setParam("mon.dim", 0.0f);
+    setParam("mon.mute", 1.0f);
+    runBlocks(8);
+    CHECK(busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    setParam("mon.mute", 0.0f);
+    setParam("ch.2.pfl", 1.0f); // 1500 Hz 0.25 on R & L of PFL -> now Monitor R has PFL 1500 Hz while Master untouched
+    const float masterBeforePfl = busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128);
+    runBlocks(10);
+    CHECK(busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128) > 0.20f);
+    CHECK(std::abs(busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128) - masterBeforePfl) < 1.0e-4f);
+
+    // 8. 2-hop multi-node PDC calculation: Ch0 (50) -> Group 0 (100) -> Master vs Ch1 (20) -> Master
+    dsd::SignalGraph pdcGraph;
+    pdcGraph.addNode({ 1u,  dsd::NodeType::Source,  0, 2, 0,   "Src0" });
+    pdcGraph.addNode({ 2u,  dsd::NodeType::Source,  1, 2, 0,   "Src1" });
+    pdcGraph.addNode({ 10u, dsd::NodeType::Channel, 0, 2, 50,  "Ch0" });
+    pdcGraph.addNode({ 11u, dsd::NodeType::Channel, 1, 2, 20,  "Ch1" });
+    pdcGraph.addNode({ 20u, dsd::NodeType::Group,   0, 2, 100, "Grp0" });
+    pdcGraph.addNode({ 30u, dsd::NodeType::Master,  0, 2, 0,   "Mst0" });
+    pdcGraph.addNode({ 40u, dsd::NodeType::Output,  0, 2, 0,   "Out0" });
+    pdcGraph.addEdge(1u,  10u);
+    pdcGraph.addEdge(2u,  11u);
+    pdcGraph.addEdge(10u, 20u);
+    pdcGraph.addEdge(20u, 30u);
+    pdcGraph.addEdge(11u, 30u);
+    pdcGraph.addEdge(30u, 40u);
+
+    const auto pdcRes = dsd::GraphCompiler::compile(pdcGraph, true, 1);
+    CHECK(pdcRes.success && pdcRes.plan != nullptr);
+    CHECK(pdcRes.plan->channelPdcDelaySamples.size() >= 2);
+    CHECK(pdcRes.plan->channelPdcDelaySamples[0] == 0);
+    CHECK(pdcRes.plan->channelPdcDelaySamples[1] == 130);
+    CHECK(pdcRes.plan->maxPathLatencySamples == 150);
+
+    std::cout << "[PASS] M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes and 2-hop PDC verified." << std::endl;
+}
+
+void testVariableHpfButterworth4Slopes5Freqs()
+{
+    std::cout << "[TEST] M2-05 Variable HPF (20..400 Hz; 6, 12, 18, 24 dB/oct Butterworth within 0.1 dB)..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kSettleSamples = 48000; // 1.0 s -> transient decayed cleanly even at 20 Hz
+    constexpr int kMeasSamples   = 9600;  // 0.2 s -> integer cycles for every multiple of 5 Hz
+    constexpr double kPi = 3.14159265358979323846;
+
+    const std::array<int, 4> slopes { 6, 12, 18, 24 };
+    const std::array<double, 5> cutoffs { 20.0, 40.0, 80.0, 200.0, 400.0 };
+
+    double worstErrDb = 0.0;
+    std::vector<float> bufL(static_cast<size_t>(kSettleSamples + kMeasSamples), 0.0f);
+    std::vector<float> bufR(static_cast<size_t>(kSettleSamples + kMeasSamples), 0.0f);
+
+    for (int slope : slopes)
+    {
+        const int order = slope / 6;
+        for (double fc : cutoffs)
+        {
+            const std::array<double, 3> probeFreqs { 0.5 * fc, fc, 4.0 * fc };
+            for (double fp : probeFreqs)
+            {
+                dsd::BiquadFilter hpf;
+                hpf.prepare(kSampleRate);
+                hpf.setSlopeDbPerOct(slope);
+                hpf.setCutoffHz(fc);
+                hpf.setBypassed(false);
+
+                const int total = kSettleSamples + kMeasSamples;
+                const double omega = 2.0 * kPi * fp / kSampleRate;
+                for (int i = 0; i < total; ++i)
+                {
+                    const float x = static_cast<float>(0.5 * std::sin(omega * static_cast<double>(i)));
+                    bufL[static_cast<size_t>(i)] = x;
+                    bufR[static_cast<size_t>(i)] = x;
+                }
+
+                hpf.processBlock(bufL.data(), bufR.data(), total);
+
+                double sumSqL = 0.0;
+                double sumSqR = 0.0;
+                for (int i = kSettleSamples; i < total; ++i)
+                {
+                    const double yL = static_cast<double>(bufL[static_cast<size_t>(i)]);
+                    const double yR = static_cast<double>(bufR[static_cast<size_t>(i)]);
+                    sumSqL += yL * yL;
+                    sumSqR += yR * yR;
+                }
+
+                // Input RMS of amplitude 0.5 sine is 0.5 / sqrt(2) -> mean square = 0.125
+                const double rmsInSq = 0.125;
+                const double gainDbL = 10.0 * std::log10((sumSqL / static_cast<double>(kMeasSamples)) / rmsInSq);
+                const double gainDbR = 10.0 * std::log10((sumSqR / static_cast<double>(kMeasSamples)) / rmsInSq);
+
+                const double refMagSq = 1.0 / (1.0 + std::pow(fc / fp, 2 * order));
+                const double refDb = 10.0 * std::log10(refMagSq);
+
+                const double errL = std::abs(gainDbL - refDb);
+                const double errR = std::abs(gainDbR - refDb);
+                worstErrDb = std::max(worstErrDb, std::max(errL, errR));
+                CHECK(errL < 0.1);
+                CHECK(errR < 0.1);
+            }
+        }
+    }
+
+    // Verify ParamStore + AudioChannel + SessionManager integration
+    dsd::AudioEngine engine;
+    auto& params = engine.getParamStore();
+    auto& chMgr = engine.getChannelManager();
+    auto* ch0 = chMgr.getChannel(0);
+
+    auto s = std::make_unique<dsd::SineGeneratorSource>(50.0f, 0.5f);
+    s->setEnabled(true);
+    ch0->setInputSource(std::move(s));
+
+    CHECK(params.setBoolById("ch.1.hpf.on", true, dsd::ParamWriteSource::Network));
+    CHECK(params.setFloatById("ch.1.hpf.freq", 200.0f, dsd::ParamWriteSource::Network));
+    CHECK(params.setInt(params.findIndex("ch.1.hpf.slope").value(), 24, dsd::ParamWriteSource::Network));
+    CHECK(ch0->getHpfEnabled());
+    CHECK(std::abs(ch0->getHpfFrequencyHz() - 200.0f) < 1.0e-4f);
+    CHECK(ch0->getHpfSlopeDbPerOct() == 24);
+
+    // At 50 Hz (2 octaves below 200 Hz) at 24 dB/oct, attenuation should be ~48 dB
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+    for (int b = 0; b < 40; ++b)
+        chMgr.processChannels(devIn, 128);
+    const float outPeak24 = ch0->getPflBuffer().getMagnitude(0, 0, 128);
+    CHECK(outPeak24 < 0.005f); // 0.5 * 10^(-48/20) = 0.00199
+
+    // Session save/load preserves frequency and slope
+    dsd::AudioDeviceManager devMgr;
+    const auto tempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("dsd_m205_hpf_test.dsd");
+    CHECK(dsd::SessionManager::saveSessionToFile(tempFile, engine, devMgr));
+
+    dsd::AudioEngine loadedEngine;
+    CHECK(dsd::SessionManager::loadSessionFromFile(tempFile, loadedEngine, devMgr));
+    const auto* loadedCh0 = loadedEngine.getChannelManager().getChannel(0);
+    CHECK(loadedCh0->getHpfEnabled());
+    CHECK(std::abs(loadedCh0->getHpfFrequencyHz() - 200.0f) < 1.0e-4f);
+    CHECK(loadedCh0->getHpfSlopeDbPerOct() == 24);
+    tempFile.deleteFile();
+
+    std::cout << "[PASS] M2-05 Variable HPF verified (4 slopes x 5 freqs, max error="
+              << worstErrDb << " dB < 0.1 dB)." << std::endl;
+}
+
+void testSessionSchema2AndV12Migration()
+{
+    std::cout << "[TEST] M2-06 Session schema 2 round-trip and v1.2 .dsd, scenes.json, .dsdroute migration..." << std::endl;
+
+    auto findFixtureFile = [](const juce::String& rel) -> juce::File
+    {
+        juce::File cwd = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+        if (cwd.existsAsFile()) return cwd;
+        juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int up = 0; up < 5; ++up)
+        {
+            juce::File cand = dir.getChildFile(rel);
+            if (cand.existsAsFile()) return cand;
+            dir = dir.getParentDirectory();
+        }
+        return cwd;
+    };
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m206_migration_test");
+    tmpDir.deleteRecursively();
+    CHECK(tmpDir.createDirectory());
+
+    // 1. v1.2 .dsd fixture load + migration detection
+    const juce::File dsdFixture = findFixtureFile("Tests/fixtures/v1_2_session.dsd");
+    CHECK(dsdFixture.existsAsFile());
+    const juce::var parsedV1 = juce::JSON::parse(dsdFixture);
+    CHECK(dsd::SessionMigrator::detectSessionSchemaVersion(parsedV1) == 1);
+    const juce::var upgradedV1 = dsd::SessionMigrator::migrateSessionVarToSchema2(parsedV1);
+    CHECK(dsd::SessionMigrator::detectSessionSchemaVersion(upgradedV1) == 2);
+    CHECK(upgradedV1["graphMode"].toString() == "v1_compat");
+
+    dsd::AudioEngine v1Engine;
+    dsd::AudioDeviceManager devMgr;
+    v1Engine.prepare(48000.0, 128, 2);
+    CHECK(dsd::SessionManager::loadSessionFromFile(dsdFixture, v1Engine, devMgr));
+    CHECK(dsd::SessionManager::getLastMigrationWarnings().isEmpty()); // v1_2_session gains fit [-20, +20]
+    CHECK(v1Engine.getChannelManager().getChannel(0)->getName() == "Vocal");
+    CHECK(v1Engine.getChannelManager().getChannel(0)->getHpfEnabled());
+
+    // 2. v1.2 scenes.json fixture migration -> scenes.v1.json backup + Presets + gain clamp warning
+    const juce::File scenesFixture = findFixtureFile("Tests/fixtures/v1_2_scenes.json");
+    CHECK(scenesFixture.existsAsFile());
+    const juce::File scenesWork = tmpDir.getChildFile("scenes.json");
+    CHECK(scenesFixture.copyFileTo(scenesWork));
+
+    dsd::SessionManager::clearMigrationWarnings();
+    const auto scenesRes = dsd::SessionMigrator::migrateScenesFile(scenesWork, true);
+    CHECK(scenesRes.success);
+    CHECK(scenesRes.createdBackup);
+    CHECK(scenesRes.backupFile.existsAsFile());
+    CHECK(scenesRes.backupFile.getFileName() == "scenes.v1.json");
+    CHECK(scenesRes.backupFile.loadFileAsString() == scenesFixture.loadFileAsString());
+    CHECK(scenesRes.presets.size() == 2);
+    CHECK(scenesRes.presets[0].name == "Chat Baseline");
+    CHECK(scenesRes.presets[1].name == "Singing Scene");
+    CHECK(!dsd::SessionManager::getLastMigrationWarnings().isEmpty());
+
+    dsd::AudioEngine presetEngine;
+    presetEngine.prepare(48000.0, 128, 2);
+    CHECK(dsd::SessionMigrator::applyMigratedPreset(presetEngine, scenesRes.presets[0]));
+    CHECK(std::abs(presetEngine.getChannelManager().getChannel(0)->getFaderDb() - (-1.5f)) < 1.0e-4f);
+    CHECK(presetEngine.getChannelManager().getChannel(0)->getPfl());
+    CHECK(std::abs(presetEngine.getChannelManager().getChannel(1)->getGainDb() - 20.0f) < 1.0e-4f); // clamped from 24.0
+    CHECK(presetEngine.getChannelManager().getChannel(1)->getMute());
+    CHECK(presetEngine.getOutputManager().getOutput(0)->getLimiter().isEnabled());
+
+    // 3. v1.2 .dsdroute fixture import -> routing-only preset (leaves mix faders untouched)
+    const juce::File routeFixture = findFixtureFile("Tests/fixtures/v1_2_routing.dsdroute");
+    CHECK(routeFixture.existsAsFile());
+    dsd::MigratedPreset routePreset;
+    CHECK(dsd::SessionMigrator::importRoutingPresetFile(routeFixture, routePreset));
+    CHECK(routePreset.name == "Broadcast & Stream Fixture");
+    CHECK(routePreset.scope.size() == 1 && routePreset.scope[0] == dsd::RecallClass::Routing);
+    CHECK(dsd::SessionMigrator::applyMigratedPreset(presetEngine, routePreset));
+
+    const auto& router = presetEngine.getRoutingEngine();
+    CHECK(router.isRouteEnabled(0, 1));
+    CHECK(std::abs(router.getRouteGainDb(0, 1) - (-3.0f)) < 1.0e-4f);
+    CHECK(std::abs(router.getRoutePan(0, 1) - (-0.5f)) < 1.0e-4f);
+    CHECK(!router.isRouteEnabled(1, 0));
+    CHECK(router.isRouteEnabled(1, 2));
+    CHECK(router.isRoutePreFader(1, 2));
+    CHECK(std::abs(router.getRouteGainDb(1, 2) - (-6.0f)) < 1.0e-4f);
+    CHECK(std::abs(router.getRoutePan(1, 2) - 0.75f) < 1.0e-4f);
+    CHECK(std::abs(presetEngine.getChannelManager().getChannel(0)->getFaderDb() - (-1.5f)) < 1.0e-4f);
+
+    // 4. Schema-2 V2 full round-trip (32 ch, 8 out, Group, VCA, Aux, Master, Matrix, Monitor, HPF slope/freq)
+    dsd::AudioEngine v2Src;
+    v2Src.initializeV2Defaults();
+    auto& srcCh = v2Src.getChannelManager();
+    auto& srcBank = v2Src.getBusBank();
+
+    srcCh.getChannel(19)->setName("Guest Synth");
+    srcCh.getChannel(19)->setGainDb(4.5f);
+    srcCh.getChannel(19)->setFaderDb(-5.25f);
+    srcCh.getChannel(19)->setHpfEnabled(true);
+    srcCh.getChannel(19)->setHpfFrequencyHz(140.0f);
+    srcCh.getChannel(19)->setHpfSlopeDbPerOct(18);
+
+    srcBank.getGroup(2)->setName("Instr Bus");
+    srcBank.getGroup(2)->setFaderDb(-4.5f);
+    srcBank.getGroup(2)->setMute(true);
+    srcBank.setGroupMasterAssign(2, false);
+    srcBank.setChannelGroupAssign(19, 2, true);
+    srcBank.setChannelMasterAssign(19, false);
+
+    srcBank.getVca(1)->setName("VCA Music");
+    srcBank.getVca(1)->setFaderDb(-3.0f);
+    srcBank.getVca(1)->setChannelMember(19, true);
+    srcBank.getVca(1)->setGroupMember(2, true);
+
+    srcBank.getAux(5)->setName("FX Verb");
+    srcBank.getAux(5)->setFaderDb(2.5f);
+    auto* c20Aux6 = srcBank.getChannelAuxSend(19, 5);
+    c20Aux6->enabled.store(true, std::memory_order_relaxed);
+    c20Aux6->preFader.store(true, std::memory_order_relaxed);
+    c20Aux6->sendGainDb.store(-7.0f, std::memory_order_relaxed);
+    c20Aux6->sendPan.store(0.6f, std::memory_order_relaxed);
+
+    srcBank.getMaster(0)->setFaderDb(-1.0f);
+    srcBank.getMaster(0)->getLimiter().setEnabled(true);
+    srcBank.getMaster(0)->getLimiter().setCeilingDb(-1.5f);
+
+    srcBank.getMatrix(4)->setName("Record Mix");
+    srcBank.getMatrix(4)->setFaderDb(-2.0f);
+    srcBank.setMatrixOutputIndex(4, 7);
+    auto* g3Mtx5 = srcBank.getGroupMatrixSend(2, 4);
+    g3Mtx5->enabled.store(true, std::memory_order_relaxed);
+    g3Mtx5->sendGainDb.store(-4.0f, std::memory_order_relaxed);
+    g3Mtx5->sendPan.store(-0.4f, std::memory_order_relaxed);
+
+    auto* srcMon = srcBank.getMonitor(0);
+    srcMon->setLevelDb(-8.0f);
+    srcMon->setDimEnabled(true);
+    srcMon->setDimDb(-15.0f);
+    srcMon->setMono(true);
+    srcMon->setPhaseCheck(true);
+    srcMon->setPflLevelDb(-4.0f);
+    srcMon->setSourceKind(dsd::MonitorBusNode::SourceKind::Matrix);
+    srcMon->setSourceIndex(4);
+    srcMon->setTargetOutputIndex(6);
+
+    v2Src.getOutputManager().getOutput(7)->setName("Recorder Out 8");
+    v2Src.getOutputManager().getOutput(7)->setFaderDb(-3.5f);
+
+    const juce::File schema2File = tmpDir.getChildFile("v2_console_roundtrip.dsd");
+    CHECK(dsd::SessionManager::saveSessionToFile(schema2File, v2Src, devMgr));
+
+    const juce::var savedVar = juce::JSON::parse(schema2File);
+    CHECK(dsd::SessionMigrator::detectSessionSchemaVersion(savedVar) == 2);
+    CHECK(savedVar["graphMode"].toString() == "v2");
+
+    dsd::AudioEngine v2Loaded; // starts in v1 default size; schema-2 load auto-initializes V2 defaults
+    CHECK(dsd::SessionManager::loadSessionFromFile(schema2File, v2Loaded, devMgr));
+    CHECK(v2Loaded.isV2GraphActive());
+    CHECK(v2Loaded.getChannelManager().getNumChannels() == 32);
+    CHECK(v2Loaded.getOutputManager().getNumOutputs() == 8);
+
+    const auto* ldCh19 = v2Loaded.getChannelManager().getChannel(19);
+    CHECK(ldCh19 != nullptr && ldCh19->getName() == "Guest Synth");
+    CHECK(std::abs(ldCh19->getGainDb() - 4.5f) < 1.0e-4f);
+    CHECK(std::abs(ldCh19->getFaderDb() - (-5.25f)) < 1.0e-4f);
+    CHECK(ldCh19->getHpfEnabled());
+    CHECK(std::abs(ldCh19->getHpfFrequencyHz() - 140.0f) < 1.0e-4f);
+    CHECK(ldCh19->getHpfSlopeDbPerOct() == 18);
+
+    const auto& ldBank = v2Loaded.getBusBank();
+    CHECK(ldBank.getGroup(2)->getName() == "Instr Bus");
+    CHECK(std::abs(ldBank.getGroup(2)->getFaderDb() - (-4.5f)) < 1.0e-4f);
+    CHECK(ldBank.getGroup(2)->getMute());
+    CHECK(!ldBank.isGroupToMaster(2));
+    CHECK(ldBank.isChannelInGroup(19, 2));
+    CHECK(!ldBank.isChannelToMaster(19));
+
+    CHECK(ldBank.getVca(1)->getName() == "VCA Music");
+    CHECK(std::abs(ldBank.getVca(1)->getFaderDb() - (-3.0f)) < 1.0e-4f);
+    CHECK(ldBank.getVca(1)->isChannelMember(19));
+    CHECK(ldBank.getVca(1)->isGroupMember(2));
+
+    CHECK(ldBank.getAux(5)->getName() == "FX Verb");
+    CHECK(std::abs(ldBank.getAux(5)->getFaderDb() - 2.5f) < 1.0e-4f);
+    CHECK(ldBank.getChannelAuxSend(19, 5)->enabled.load());
+    CHECK(ldBank.getChannelAuxSend(19, 5)->preFader.load());
+    CHECK(std::abs(ldBank.getChannelAuxSend(19, 5)->sendGainDb.load() - (-7.0f)) < 1.0e-4f);
+    CHECK(std::abs(ldBank.getChannelAuxSend(19, 5)->sendPan.load() - 0.6f) < 1.0e-4f);
+
+    CHECK(std::abs(ldBank.getMaster(0)->getFaderDb() - (-1.0f)) < 1.0e-4f);
+    CHECK(ldBank.getMaster(0)->getLimiter().isEnabled());
+    CHECK(std::abs(ldBank.getMaster(0)->getLimiter().getCeilingDb() - (-1.5f)) < 1.0e-4f);
+
+    CHECK(ldBank.getMatrix(4)->getName() == "Record Mix");
+    CHECK(std::abs(ldBank.getMatrix(4)->getFaderDb() - (-2.0f)) < 1.0e-4f);
+    CHECK(ldBank.getMatrixOutputIndex(4) == 7);
+    const auto* ldG3Mtx5 = const_cast<dsd::MixerBusBank&>(ldBank).getGroupMatrixSend(2, 4);
+    CHECK(ldG3Mtx5->enabled.load());
+    CHECK(std::abs(ldG3Mtx5->sendGainDb.load() - (-4.0f)) < 1.0e-4f);
+    CHECK(std::abs(ldG3Mtx5->sendPan.load() - (-0.4f)) < 1.0e-4f);
+
+    const auto* ldMon = ldBank.getMonitor(0);
+    CHECK(std::abs(ldMon->getLevelDb() - (-8.0f)) < 1.0e-4f);
+    CHECK(ldMon->getDimEnabled());
+    CHECK(std::abs(ldMon->getDimDb() - (-15.0f)) < 1.0e-4f);
+    CHECK(ldMon->getMono());
+    CHECK(ldMon->getPhaseCheck());
+    CHECK(std::abs(ldMon->getPflLevelDb() - (-4.0f)) < 1.0e-4f);
+    CHECK(ldMon->getSourceKind() == dsd::MonitorBusNode::SourceKind::Matrix);
+    CHECK(ldMon->getSourceIndex() == 4);
+    CHECK(ldMon->getTargetOutputIndex() == 6);
+
+    CHECK(v2Loaded.getOutputManager().getOutput(7)->getName() == "Recorder Out 8");
+    CHECK(std::abs(v2Loaded.getOutputManager().getOutput(7)->getFaderDb() - (-3.5f)) < 1.0e-4f);
+    CHECK(std::abs(v2Loaded.getParamStore().getFloat(v2Loaded.getParamStore().findIndex("grp.3.fader").value()) - (-4.5f)) < 1.0e-4f);
+
+    tmpDir.deleteRecursively();
+    std::cout << "[PASS] M2-06 Session schema 2 round-trip and v1.2 (.dsd, scenes.json, .dsdroute) migration verified." << std::endl;
+}
+
+void testPerChannelDelaySampleExactAndClickFree()
+{
+    std::cout << "[TEST] M2-07 Per-channel delay sample-exact (0, 1, 480, 24000 samples) and click-free ramp..." << std::endl;
+
+    struct SingleImpulseSource : public dsd::AudioInputSource
+    {
+        std::atomic<bool> fire{false};
+        void prepare(double, int) override {}
+        void releaseResources() override {}
+        void readBlock(juce::AudioBuffer<float>& dst, const juce::AudioBuffer<float>&, int numSamples) override
+        {
+            dst.clear();
+            if (fire.exchange(false, std::memory_order_acq_rel) && numSamples > 0)
+            {
+                dst.setSample(0, 0, 1.0f);
+                dst.setSample(1, 0, 1.0f);
+            }
+        }
+    };
+
+    const std::array<int, 4> expectedDelays { 0, 1, 480, 24000 };
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+
+    for (int delaySamples : expectedDelays)
+    {
+        dsd::AudioChannel ch(0, "DelayTest");
+        ch.prepare(48000.0, 128);
+        auto* rawImp = new SingleImpulseSource();
+        ch.setInputSource(std::unique_ptr<dsd::AudioInputSource>(rawImp));
+        ch.setInputDeviceName("Impulse");
+        ch.setDelaySamples(delaySamples);
+        CHECK(ch.getDelaySamples() == delaySamples);
+
+        // Settle delay transition on silence before firing impulse
+        for (int b = 0; b < 10; ++b)
+            ch.processBlock(devIn, 128);
+
+        rawImp->fire.store(true, std::memory_order_release);
+
+        int detectedSample = -1;
+        int pflDetectedSample = -1;
+        const int totalBlocks = (delaySamples / 128) + 4;
+        for (int b = 0; b < totalBlocks; ++b)
+        {
+            ch.processBlock(devIn, 128);
+            const float* outL = ch.getOutputBuffer().getReadPointer(0);
+            const float* pflL = ch.getPflBuffer().getReadPointer(0);
+            for (int s = 0; s < 128; ++s)
+            {
+                const int absIdx = b * 128 + s;
+                if (std::abs(outL[s]) > 0.5f && detectedSample < 0)
+                    detectedSample = absIdx;
+                if (std::abs(pflL[s]) > 0.5f && pflDetectedSample < 0)
+                    pflDetectedSample = absIdx;
+            }
+        }
+        CHECK(detectedSample == delaySamples);
+        CHECK(pflDetectedSample == 0); // PFL stays live without delayed monitoring
+    }
+
+    // Verify millisecond-to-sample exactness at 48 kHz
+    dsd::AudioEngine engine;
+    auto& params = engine.getParamStore();
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    ch0->setDelayMs(10.0f);
+    CHECK(ch0->getDelaySamples() == 480);
+    ch0->setDelayMs(500.0f);
+    CHECK(ch0->getDelaySamples() == 24000);
+    ch0->setDelayMs(0.0f);
+    CHECK(ch0->getDelaySamples() == 0);
+
+    // Click-free delay transition test (M1-03 metric: step diff < 1.5x steadyMax)
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+
+    for (int b = 0; b < 10; ++b)
+        engine.getChannelManager().processChannels(devIn, 128);
+
+    const float* steadyBuf = ch0->getOutputBuffer().getReadPointer(0);
+    float steadyMaxDiff = 0.0f;
+    for (int s = 1; s < 128; ++s)
+        steadyMaxDiff = std::max(steadyMaxDiff, std::abs(steadyBuf[s] - steadyBuf[s - 1]));
+    CHECK(steadyMaxDiff > 0.01f);
+
+    float worstRatio = 0.0f;
+    const std::array<float, 4> delaySteps { 50.0f, 0.0f, 200.0f, 10.0f };
+    for (size_t stepIdx = 0; stepIdx < delaySteps.size(); ++stepIdx)
+    {
+        CHECK(params.setFloatById("ch.1.delay", delaySteps[stepIdx], dsd::ParamWriteSource::Network));
+        float prevLast = ch0->getOutputBuffer().getSample(0, 127);
+        for (int b = 0; b < 8; ++b)
+        {
+            engine.getChannelManager().processChannels(devIn, 128);
+            const float* outL = ch0->getOutputBuffer().getReadPointer(0);
+            worstRatio = std::max(worstRatio, std::abs(outL[0] - prevLast) / steadyMaxDiff);
+            for (int s = 1; s < 128; ++s)
+                worstRatio = std::max(worstRatio, std::abs(outL[s] - outL[s - 1]) / steadyMaxDiff);
+            prevLast = outL[127];
+        }
+    }
+    CHECK(worstRatio < 1.5f);
+
+    // Session schema 2 round-trip for ch.1.delay
+    CHECK(params.setFloatById("ch.1.delay", 125.0f, dsd::ParamWriteSource::UI));
+    dsd::AudioDeviceManager devMgr;
+    const auto tmpFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("dsd_m207_delay_test.dsd");
+    CHECK(dsd::SessionManager::saveSessionToFile(tmpFile, engine, devMgr));
+    dsd::AudioEngine loaded;
+    CHECK(dsd::SessionManager::loadSessionFromFile(tmpFile, loaded, devMgr));
+    CHECK(std::abs(loaded.getChannelManager().getChannel(0)->getDelayMs() - 125.0f) < 1.0e-4f);
+    CHECK(loaded.getChannelManager().getChannel(0)->getDelaySamples() == 6000);
+    tmpFile.deleteFile();
+
+    std::cout << "[PASS] M2-07 Per-channel delay verified at 0/1/480/24000 samples (worst transition step ratio="
+              << worstRatio << "x < 1.5x)." << std::endl;
+}
+
+void testAutosaveAndCrashRestore()
+{
+    std::cout << "[TEST] M2-08 Autosave (30 s / isolated atomic write) and process-kill crash restore..." << std::endl;
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m208_autosave_test");
+    tmpDir.deleteRecursively();
+    CHECK(tmpDir.createDirectory());
+
+    // 1. Unit test: crash leaves sentinel + recovery_pending.dsd safe even across intervening saves
+    {
+        dsd::AutosaveManager mgr(tmpDir.getChildFile("unit_sub"));
+        dsd::AudioEngine eng1;
+        dsd::AudioDeviceManager devMgr;
+        eng1.getChannelManager().getChannel(0)->setName("CrashedMic");
+        eng1.getChannelManager().getChannel(0)->setFaderDb(-8.5f);
+
+        mgr.markSessionStarted();
+        CHECK(mgr.saveAutosaveNow(eng1, devMgr));
+        CHECK(mgr.hasRecoverableAutosave()); // no markCleanShutdown() -> unclean termination simulated
+
+        dsd::AutosaveManager nextRun(tmpDir.getChildFile("unit_sub"));
+        CHECK(nextRun.hasRecoverableAutosave());
+        CHECK(nextRun.stageRecoveryIfNeeded());
+        CHECK(nextRun.hasStagedRecovery());
+        nextRun.markSessionStarted();
+
+        // New session writes fresh blank state while recovery prompt is open -> must not clobber staged recovery
+        dsd::AudioEngine blankEng;
+        CHECK(nextRun.saveAutosaveNow(blankEng, devMgr));
+
+        dsd::AudioEngine restoredEng;
+        CHECK(nextRun.restoreStagedRecovery(restoredEng, devMgr));
+        CHECK(restoredEng.getChannelManager().getChannel(0)->getName() == "CrashedMic");
+        CHECK(std::abs(restoredEng.getChannelManager().getChannel(0)->getFaderDb() - (-8.5f)) < 1.0e-4f);
+
+        nextRun.markCleanShutdown();
+        CHECK(!nextRun.hasRecoverableAutosave());
+    }
+
+    // 2. Real subprocess kill test using DSD Mixer.exe (R-16 safe via --isolated --autosave-dir)
+    const juce::File dsdMixerExe(juce::String(DSD_MIXER_EXE_PATH));
+    CHECK(dsdMixerExe.existsAsFile());
+
+    const juce::File procAutosaveDir = tmpDir.getChildFile("proc_autosave");
+    const juce::File seedSession = tmpDir.getChildFile("seed_session.dsd");
+    {
+        dsd::AudioEngine seedEng;
+        dsd::AudioDeviceManager devMgr;
+        auto* ch0 = seedEng.getChannelManager().getChannel(0);
+        ch0->setName("KilledSessionVocal");
+        ch0->setFaderDb(-11.5f);
+        ch0->setHpfEnabled(true);
+        ch0->setHpfFrequencyHz(160.0f);
+        ch0->setHpfSlopeDbPerOct(18);
+        ch0->setDelayMs(42.0f);
+        CHECK(dsd::SessionManager::saveSessionToFile(seedSession, seedEng, devMgr));
+    }
+
+    juce::ChildProcess proc1;
+    CHECK(proc1.start(juce::StringArray{
+        dsdMixerExe.getFullPathName(),
+        "--isolated",
+        "--autosave-dir=" + procAutosaveDir.getFullPathName(),
+        "--autosave-interval-ms=200",
+        "--load-session=" + seedSession.getFullPathName()
+    }));
+
+    const juce::File autosaveFile = procAutosaveDir.getChildFile("autosave.dsd");
+    const juce::File sentinelFile = procAutosaveDir.getChildFile("active.sentinel");
+    bool autosavedReady = false;
+    for (int i = 0; i < 300 && !autosavedReady; ++i)
+    {
+        if (sentinelFile.existsAsFile() && autosaveFile.existsAsFile()
+            && !procAutosaveDir.getChildFile("autosave.dsd.tmp").existsAsFile())
+        {
+            const auto parsed = juce::JSON::parse(autosaveFile);
+            if (parsed.isObject() && parsed["channels"].isArray())
+                autosavedReady = true;
+        }
+        if (!autosavedReady)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(autosavedReady);
+
+    // Kill Run 1 hard (no clean shutdown) and remove seed file so Run 2 cannot reload it directly
+    proc1.kill();
+    CHECK(proc1.waitForProcessToFinish(5000));
+    CHECK(sentinelFile.existsAsFile());
+    CHECK(seedSession.deleteFile());
+
+    // Launch Run 2 fresh (no --load-session); offers autosave recovery & restores
+    juce::ChildProcess proc2;
+    CHECK(proc2.start(juce::StringArray{
+        dsdMixerExe.getFullPathName(),
+        "--isolated",
+        "--autosave-dir=" + procAutosaveDir.getFullPathName(),
+        "--autosave-interval-ms=200",
+        "--recovery-action=restore",
+        "--quit-after=2"
+    }));
+    const bool proc2Done = proc2.waitForProcessToFinish(30000);
+    if (!proc2Done)
+    {
+        proc2.kill();
+        proc2.waitForProcessToFinish(3000);
+    }
+    CHECK(proc2Done);
+    CHECK(proc2.getExitCode() == 0);
+
+    // Run 2 shut down cleanly -> sentinel & staged file cleared, recovery logged, restored state preserved
+    CHECK(!sentinelFile.existsAsFile());
+    CHECK(!procAutosaveDir.getChildFile("recovery_pending.dsd").existsAsFile());
+    const juce::String logText = procAutosaveDir.getChildFile("autosave.log").loadFileAsString();
+    CHECK(logText.contains("Recovery offered"));
+    CHECK(logText.contains("Restored autosaved session"));
+    CHECK(logText.contains("Clean shutdown"));
+
+    dsd::AudioEngine verifiedEng;
+    dsd::AudioDeviceManager verifiedDevMgr;
+    CHECK(dsd::SessionManager::loadSessionFromFile(autosaveFile, verifiedEng, verifiedDevMgr));
+    const auto* vCh0 = verifiedEng.getChannelManager().getChannel(0);
+    CHECK(vCh0 != nullptr);
+    CHECK(vCh0->getName() == "KilledSessionVocal");
+    CHECK(std::abs(vCh0->getFaderDb() - (-11.5f)) < 1.0e-4f);
+    CHECK(vCh0->getHpfEnabled());
+    CHECK(std::abs(vCh0->getHpfFrequencyHz() - 160.0f) < 1.0e-4f);
+    CHECK(vCh0->getHpfSlopeDbPerOct() == 18);
+    CHECK(std::abs(vCh0->getDelayMs() - 42.0f) < 1.0e-4f);
+
+    tmpDir.deleteRecursively();
+    std::cout << "[PASS] M2-08 Autosave and killed-process crash restore verified end-to-end." << std::endl;
+}
+
+void testV2Benchmark32Ch128SamplesLoad()
+{
+    std::cout << "[BENCH] M2 Verification Gate: 32 channels @ 48 kHz / 128 samples (ARCH 9.3)..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    auto& chMgr   = engine.getChannelManager();
+    auto& busBank = engine.getBusBank();
+    const auto descs = dsd::BuiltInPlugins::getDescriptions();
+
+    for (int c = 0; c < chMgr.getNumChannels(); ++c)
+    {
+        auto* ch = chMgr.getChannel(c);
+        auto sine = std::make_unique<dsd::SineGeneratorSource>(200.0f + 25.0f * static_cast<float>(c), 0.125f);
+        sine->setEnabled(true);
+        ch->setInputSource(std::move(sine));
+        ch->setHpfEnabled(c < 4);
+        ch->setHpfSlopeDbPerOct(18);
+        ch->setHpfFrequencyHz(80.0f);
+
+        busBank.setChannelGroupAssign(c, c % 4, true);
+        if (c < 4)
+        {
+            for (const auto& d : descs)
+                if (auto inst = dsd::BuiltInPlugins::create(d.fileOrIdentifier))
+                    ch->getPluginRack().addPlugin(std::move(inst), d.name);
+        }
+        for (int a = 0; a < 8; ++a)
+        {
+            if (auto* cell = busBank.getChannelAuxSend(c, a))
+                if (a == (c % 8))
+                    cell->enabled.store(true, std::memory_order_relaxed);
+        }
+    }
+    busBank.getMaster(0)->getLimiter().setEnabled(true);
+
+    juce::AudioBuffer<float> inBuf(2, 128);
+    juce::AudioBuffer<float> outBuf(8, 128);
+    inBuf.clear();
+    juce::AudioIODeviceCallbackContext ctx{};
+    float* outPtrs[8];
+    for (int i = 0; i < 8; ++i) outPtrs[i] = outBuf.getWritePointer(i);
+
+    for (int b = 0; b < 50; ++b)
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2, outPtrs, 8, 128, ctx);
+
+    constexpr int kBenchBlocks = 1000;
+    std::vector<double> blockMs;
+    blockMs.reserve(kBenchBlocks);
+    double sumMs = 0.0;
+    for (int b = 0; b < kBenchBlocks; ++b)
+    {
+        const int64_t t0 = juce::Time::getHighResolutionTicks();
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2, outPtrs, 8, 128, ctx);
+        const int64_t t1 = juce::Time::getHighResolutionTicks();
+        const double ms = juce::Time::highResolutionTicksToSeconds(t1 - t0) * 1000.0;
+        blockMs.push_back(ms);
+        sumMs += ms;
+    }
+
+    std::sort(blockMs.begin(), blockMs.end());
+    const double meanMs = sumMs / static_cast<double>(kBenchBlocks);
+    const double p50Ms = blockMs[kBenchBlocks / 2];
+    const double p99Ms = blockMs[static_cast<size_t>(kBenchBlocks * 99 / 100)];
+    const double deadlineMs = (128.0 / 48000.0) * 1000.0; // 2.66667 ms
+    const double loadPct = (meanMs / deadlineMs) * 100.0;
+
+    std::cout << "  32-ch V2 DSP benchmark (4 vocal chains, 8 aux, limiters, loudness): "
+              << "mean=" << meanMs << " ms, p50=" << p50Ms << " ms, p99=" << p99Ms
+              << " ms, load=" << loadPct << "% (limit < 35%, deadline=" << deadlineMs << " ms)"
+              << std::endl;
+
+#if !defined(__SANITIZE_ADDRESS__)
+    CHECK(loadPct < 35.0);
+#endif
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -3989,6 +5429,17 @@ int main()
     testAppCaptureRebindAfterSessionLoad();
     testV12SessionFixtureRenderMatchesBaseline();
     testGainRangeClampMigrationAndStageADClip();
+    testGraphCompilerValidationAndPdc();
+    testGraphRcuSwapAndParallelExecution();
+    testM201V12FixtureRenderThroughGraphMatchesWithin1e6();
+    testParamStoreIdsTaperListenersAndBuiltIns();
+    testAuxAndRouteSendPanLaw();
+    testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor();
+    testVariableHpfButterworth4Slopes5Freqs();
+    testSessionSchema2AndV12Migration();
+    testPerChannelDelaySampleExactAndClickFree();
+    testAutosaveAndCrashRestore();
+    testV2Benchmark32Ch128SamplesLoad();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

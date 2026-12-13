@@ -5,21 +5,29 @@
 
 namespace dsd
 {
-    // Stereo delay line used for plugin delay compensation (PDC).
+    // Stereo delay line used for both plugin delay compensation (PDC) and
+    // per-channel lip-sync delay (0..500 ms).
     //
     // Storage is allocated in prepare(); process() never allocates or locks.
-    // When the requested delay changes, the output fades to silence, the read
-    // position jumps, and the output fades back in, so changing the amount of
-    // compensation (adding/removing/bypassing a latency plugin anywhere in the
-    // mixer) does not click.
+    // When the requested delay changes, the output fades to silence over 3 ms,
+    // switches the read offset cleanly at zero gain, and fades back in over 3 ms.
     class CompensationDelay
     {
     public:
         static constexpr int kMaxDelaySamples = 16383;
 
-        void prepare(double sampleRate)
+        void prepare(double sampleRate, int minMaxDelaySamples = kMaxDelaySamples)
         {
-            ring.assign(static_cast<size_t>(kRingFrames) * 2, 0.0f);
+            int cap = 16384;
+            const int needed = std::max(16384, minMaxDelaySamples + 1);
+            while (cap < needed && cap < (1 << 20))
+                cap <<= 1;
+
+            ringFrames = cap;
+            ringMask = cap - 1;
+            maxDelaySamples = cap - 1;
+
+            ring.assign(static_cast<size_t>(ringFrames) * 2, 0.0f);
             writePos = 0;
             currentDelay = 0;
             gain = 1.0f;
@@ -28,6 +36,7 @@ namespace dsd
             fadeStep = static_cast<float>(1.0 / fadeSamples);
         }
 
+        int getMaxDelaySamples() const noexcept { return maxDelaySamples; }
         int getCurrentDelay() const noexcept { return currentDelay; }
         bool isTransitioning() const noexcept { return stage != Stage::Steady; }
 
@@ -36,7 +45,7 @@ namespace dsd
             if (ring.empty() || left == nullptr || right == nullptr)
                 return;
 
-            targetDelay = std::clamp(targetDelay, 0, kMaxDelaySamples);
+            targetDelay = std::clamp(targetDelay, 0, maxDelaySamples);
 
             if (stage == Stage::Steady && targetDelay != currentDelay)
                 stage = Stage::FadeOut;
@@ -70,20 +79,20 @@ namespace dsd
                     }
                 }
 
-                const size_t r = static_cast<size_t>((writePos - currentDelay) & kRingMask) * 2;
+                const size_t r = static_cast<size_t>((writePos - currentDelay) & ringMask) * 2;
                 left[i] = ring[r] * gain;
                 right[i] = ring[r + 1] * gain;
 
-                writePos = (writePos + 1) & kRingMask;
+                writePos = (writePos + 1) & ringMask;
             }
         }
 
     private:
-        static constexpr int kRingFrames = 16384; // power of two > kMaxDelaySamples
-        static constexpr int kRingMask = kRingFrames - 1;
-
         enum class Stage { Steady, FadeOut, FadeIn };
 
+        int ringFrames{16384};
+        int ringMask{16383};
+        int maxDelaySamples{kMaxDelaySamples};
         std::vector<float> ring;
         int writePos{0};
         int currentDelay{0};

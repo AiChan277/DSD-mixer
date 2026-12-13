@@ -1,5 +1,6 @@
 #include "Session/SceneManager.h"
 #include "Session/SessionManager.h"
+#include "Params/EngineParamRegistry.h"
 #include "Audio/AudioEngine.h"
 
 namespace dsd
@@ -237,6 +238,8 @@ namespace dsd
             decodeDuckRules(engine.getAutoDucker(), state["autoDuck"]);
         if (state.hasProperty("pdcEnabled"))
             engine.setPluginDelayCompensationEnabled(static_cast<bool>(state["pdcEnabled"]));
+
+        syncParamStoreFromEngine(engine.getParamStore(), engine);
     }
 
     // =========================================================================

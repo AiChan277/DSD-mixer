@@ -26,6 +26,7 @@
 #include "Channel/ChannelManager.h"
 #include "Output/OutputManager.h"
 #include "Routing/RoutingEngine.h"
+#include "Params/EngineParamRegistry.h"
 
 // Stage A, B & C: control protocol
 #include "Control/DSDCPTypes.h"
@@ -2112,6 +2113,98 @@ void testControlServerBindInterfaceIsolation()
     std::cout << "[PASS] M1-07 Bind interface selection & isolation verified (default LAN=" << defLan << ")." << std::endl;
 }
 
+void testEveryV1CommandMapsAndWritesToParamStore()
+{
+    std::cout << "[TEST] M2-02 Every v1 control maps to a ParamStore ID and writes with Network tag..." << std::endl;
+
+    auto engine = makeTestEngine();
+    auto& store = engine->getParamStore();
+    CommandDispatcher disp(*engine);
+
+    const CommandMethod allControlMethods[] = {
+        CommandMethod::ChannelMute, CommandMethod::ChannelGain, CommandMethod::ChannelFader,
+        CommandMethod::ChannelPan, CommandMethod::ChannelPfl, CommandMethod::ChannelDm,
+        CommandMethod::ChannelSolo, CommandMethod::ChannelOn, CommandMethod::ChannelPhase,
+        CommandMethod::ChannelMono, CommandMethod::ChannelHpf, CommandMethod::ChannelPad,
+        CommandMethod::ChannelName,
+        CommandMethod::OutputMute, CommandMethod::OutputFader, CommandMethod::OutputMonitor,
+        CommandMethod::OutputName,
+        CommandMethod::RouteEnable, CommandMethod::RouteGain, CommandMethod::RoutePan
+    };
+
+    for (const auto method : allControlMethods)
+    {
+        const auto pid = dsd::paramIdForV1Command(method, 0, 0);
+        CHECK(pid.has_value());
+        if (pid)
+        {
+            CHECK(dsd::ParsedParamId::parse(*pid).has_value());
+            CHECK(store.hasId(*pid));
+        }
+    }
+
+    // Dispatch representative commands and verify ParamStore records the write & Network tag
+    CHECK(disp.execute(makeCommand("ps1", CommandMethod::ChannelGain, "{\"channel\":0,\"value\":4.5}")).success);
+    CHECK(std::abs(store.getFloatById("ch.1.gain") - 4.5f) < 1.0e-5f);
+    CHECK(store.getLastSource(*store.findIndex("ch.1.gain")) == dsd::ParamWriteSource::Network);
+
+    CHECK(disp.execute(makeCommand("ps2", CommandMethod::ChannelName, "{\"channel\":0,\"value\":\"HostMic\"}")).success);
+    CHECK(store.getStringById("ch.1.name") == "HostMic");
+
+    CHECK(disp.execute(makeCommand("ps3", CommandMethod::OutputFader, "{\"output\":1,\"value\":-9.0}")).success);
+    CHECK(std::abs(store.getFloatById("out.2.fader") - (-9.0f)) < 1.0e-5f);
+    CHECK(store.getLastSource(*store.findIndex("out.2.fader")) == dsd::ParamWriteSource::Network);
+
+    CHECK(disp.execute(makeCommand("ps4", CommandMethod::RouteEnable, "{\"channel\":2,\"output\":1,\"value\":true}")).success);
+    CHECK(store.getBoolById("out.2.send.ch.3.enabled") == true);
+    CHECK(store.getLastSource(*store.findIndex("out.2.send.ch.3.enabled")) == dsd::ParamWriteSource::Network);
+
+    std::cout << "[PASS] M2-02 All 20 v1 control methods mapped and verified in ParamStore." << std::endl;
+}
+
+void testRoutePanProtocolDrivesAudioOutput()
+{
+    std::cout << "[TEST] M2-03 route.pan protocol command pans live audio output..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->prepare(48000.0, 128);
+    // Keep OUT 03 independent of PFL/DM monitor takeover
+    engine->getOutputManager().getOutput(2)->setMonitor(false);
+    auto* ch0 = engine->getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+
+    CommandDispatcher disp(*engine);
+    CHECK(disp.execute(makeCommand("rp1", CommandMethod::RouteEnable, "{\"channel\":0,\"output\":2,\"value\":true}")).success);
+    CHECK(disp.execute(makeCommand("rp2", CommandMethod::RoutePan,    "{\"channel\":0,\"output\":2,\"value\":-1.0}")).success);
+
+    float outL[128]{};
+    float outR[128]{};
+    float* outPtrs[2] = { outL, outR };
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    for (int b = 0; b < 8; ++b)
+        engine->audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+
+    const float magL_left = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float magR_left = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(magL_left > 0.2f);
+    CHECK(magR_left < 1.0e-5f);
+
+    CHECK(disp.execute(makeCommand("rp3", CommandMethod::RoutePan, "{\"channel\":0,\"output\":2,\"value\":1.0}")).success);
+    for (int b = 0; b < 4; ++b)
+        engine->audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+
+    const float magL_right = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float magR_right = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(magL_right < 1.0e-5f);
+    CHECK(magR_right > 0.2f);
+
+    std::cout << "[PASS] M2-03 route.pan protocol command steered audio L/R cleanly." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -2179,6 +2272,8 @@ int main()
     testAuthHardeningPinRulesAndConstantTime();
     testAuthHardeningLockoutAndLog();
     testControlServerBindInterfaceIsolation();
+    testEveryV1CommandMapsAndWritesToParamStore();
+    testRoutePanProtocolDrivesAudioOutput();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

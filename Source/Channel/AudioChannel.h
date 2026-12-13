@@ -35,6 +35,8 @@ namespace dsd
         void prepare(double sampleRate, int maxBlockSize);
         void releaseResources();
 
+        void acquireSourceStage(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples);
+        void processChannelStage(int numSamples);
         void processBlock(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples);
 
         ChannelID getChannelID() const noexcept { return channelID; }
@@ -47,6 +49,12 @@ namespace dsd
 
         void setFaderDb(float db) noexcept;
         float getFaderDb() const noexcept { return faderDb.load(std::memory_order_relaxed); }
+
+        // VCA parameter-domain offset (dB sum from assigned active VCAs) and mute flag.
+        void setVcaOffsetDb(float db) noexcept { vcaOffsetDb.store(db, std::memory_order_relaxed); }
+        float getVcaOffsetDb() const noexcept { return vcaOffsetDb.load(std::memory_order_relaxed); }
+        void setVcaMuted(bool m) noexcept { vcaMuted.store(m, std::memory_order_relaxed); }
+        bool isVcaMuted() const noexcept { return vcaMuted.load(std::memory_order_relaxed); }
 
         void setPan(float panVal) noexcept;
         float getPan() const noexcept { return pan.load(std::memory_order_relaxed); }
@@ -66,6 +74,18 @@ namespace dsd
 
         void setHpfEnabled(bool enable) noexcept;
         bool getHpfEnabled() const noexcept { return hpfEnabled.load(std::memory_order_relaxed); }
+
+        void setHpfFrequencyHz(float hz) noexcept;
+        float getHpfFrequencyHz() const noexcept { return hpfFreqHz.load(std::memory_order_relaxed); }
+
+        void setHpfSlopeDbPerOct(int slopeDbPerOct) noexcept;
+        int getHpfSlopeDbPerOct() const noexcept { return hpfSlopeDbPerOct.load(std::memory_order_relaxed); }
+
+        // Per-channel lip-sync delay (0..500 ms, CREATOR section 7)
+        void setDelayMs(float delayMs) noexcept;
+        float getDelayMs() const noexcept { return userDelayMs.load(std::memory_order_relaxed); }
+        void setDelaySamples(int samples) noexcept;
+        int getDelaySamples() const noexcept { return userDelaySamples.load(std::memory_order_relaxed); }
 
         void setPadEnabled(bool enable) noexcept { padEnabled.store(enable, std::memory_order_relaxed); }
         bool getPadEnabled() const noexcept { return padEnabled.load(std::memory_order_relaxed); }
@@ -181,6 +201,8 @@ namespace dsd
 
         std::atomic<float> gainDb{0.0f};
         std::atomic<float> faderDb{0.0f};
+        std::atomic<float> vcaOffsetDb{0.0f};
+        std::atomic<bool>  vcaMuted{false};
         std::atomic<float> pan{0.0f};
         std::atomic<bool> mute{false};
         std::atomic<bool> solo{false};
@@ -190,6 +212,8 @@ namespace dsd
         std::atomic<bool> phaseInvert{false};
         std::atomic<bool> forceMono{false};
         std::atomic<bool> hpfEnabled{false};
+        std::atomic<float> hpfFreqHz{80.0f};
+        std::atomic<int> hpfSlopeDbPerOct{12};
         std::atomic<bool> padEnabled{false};
 
         GainProcessor gainProcessor;
@@ -216,7 +240,11 @@ namespace dsd
 
         PluginRack pluginRack;
         CompensationDelay compensationDelay;
+        CompensationDelay channelDelay;
         std::atomic<int> compensationTarget{0};
+        std::atomic<float> userDelayMs{0.0f};
+        std::atomic<int> userDelaySamples{0};
+        std::atomic<bool> userDelaySampleLocked{false};
 
         std::atomic<AudioInputSource*> activeSource{nullptr};
         mutable EpochReclaimer sourceReclaimer;

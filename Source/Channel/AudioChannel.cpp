@@ -68,7 +68,8 @@ namespace dsd
         panProcessor.snapToTarget();
 
         hpfFilter.prepare(safeRate);
-        hpfFilter.setCutoffHz(80.0);
+        hpfFilter.setCutoffHz(static_cast<double>(hpfFreqHz.load(std::memory_order_relaxed)));
+        hpfFilter.setSlopeDbPerOct(hpfSlopeDbPerOct.load(std::memory_order_relaxed));
         hpfFilter.setBypassed(false);
         hpfFilter.reset();
 
@@ -79,6 +80,16 @@ namespace dsd
 
         pluginRack.prepare(safeRate, safeBlock);
         compensationDelay.prepare(safeRate);
+        const int maxLipSyncSamples = std::max(32768, static_cast<int>(std::ceil(safeRate * 0.55)));
+        channelDelay.prepare(safeRate, maxLipSyncSamples);
+        if (!userDelaySampleLocked.load(std::memory_order_relaxed))
+        {
+            const float ms = std::clamp(userDelayMs.load(std::memory_order_relaxed), 0.0f, 500.0f);
+            const int smp = std::clamp(static_cast<int>(std::llround(static_cast<double>(ms) * 0.001 * safeRate)),
+                                       0,
+                                       channelDelay.getMaxDelaySamples());
+            userDelaySamples.store(smp, std::memory_order_relaxed);
+        }
 
         std::lock_guard<std::mutex> lock(sourceControlMutex);
         if (auto* src = activeSource.load(std::memory_order_acquire))
@@ -158,6 +169,42 @@ namespace dsd
         hpfEnabled.store(enable, std::memory_order_relaxed);
     }
 
+    void AudioChannel::setHpfFrequencyHz(float hz) noexcept
+    {
+        hpfFreqHz.store(std::clamp(hz, 20.0f, 400.0f), std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setHpfSlopeDbPerOct(int slope) noexcept
+    {
+        hpfSlopeDbPerOct.store(BiquadFilter::snapSlopeDbPerOct(slope), std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setDelayMs(float delayMs) noexcept
+    {
+        const float clampedMs = std::clamp(delayMs, 0.0f, 500.0f);
+        userDelaySampleLocked.store(false, std::memory_order_relaxed);
+        userDelayMs.store(clampedMs, std::memory_order_relaxed);
+        const double sr = currentSampleRate.load(std::memory_order_relaxed);
+        const double safeRate = (sr > 0.0) ? sr : DEFAULT_SAMPLE_RATE;
+        const int smp = std::clamp(static_cast<int>(std::llround(static_cast<double>(clampedMs) * 0.001 * safeRate)),
+                                   0,
+                                   channelDelay.getMaxDelaySamples());
+        userDelaySamples.store(smp, std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setDelaySamples(int samples) noexcept
+    {
+        const double sr = currentSampleRate.load(std::memory_order_relaxed);
+        const double safeRate = (sr > 0.0) ? sr : DEFAULT_SAMPLE_RATE;
+        const int maxSmp = std::min(channelDelay.getMaxDelaySamples(),
+                                    static_cast<int>(std::llround(0.5 * safeRate)));
+        const int clampedSmp = std::clamp(samples, 0, std::max(0, maxSmp));
+        userDelaySampleLocked.store(true, std::memory_order_relaxed);
+        userDelaySamples.store(clampedSmp, std::memory_order_relaxed);
+        userDelayMs.store(static_cast<float>(static_cast<double>(clampedSmp) * 1000.0 / safeRate),
+                          std::memory_order_relaxed);
+    }
+
     void AudioChannel::setInputSource(std::unique_ptr<AudioInputSource> source)
     {
         AudioInputSource* nextRaw = source.release();
@@ -203,6 +250,12 @@ namespace dsd
     }
 
     void AudioChannel::processBlock(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
+    {
+        acquireSourceStage(deviceInputBuffer, numSamples);
+        processChannelStage(numSamples);
+    }
+
+    void AudioChannel::acquireSourceStage(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
     {
         if (numSamples <= 0)
             return;
@@ -256,6 +309,16 @@ namespace dsd
                                     channelBuffer.getReadPointer(1),
                                     numSamples,
                                     meterInputValues);
+    }
+
+    void AudioChannel::processChannelStage(int numSamples)
+    {
+        if (numSamples <= 0)
+            return;
+
+        const int preparedBlockCap = currentBlockSize.load(std::memory_order_relaxed);
+        if (channelBuffer.getNumSamples() < numSamples)
+            channelBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
 
         // 2. PAD Attenuation (-20 dB = 0.1x linear), crossfaded over 3 ms (ARCH RT-3)
         padRamp.setTarget(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);
@@ -332,7 +395,7 @@ namespace dsd
                                        numSamples,
                                        meterPostGainValues);
 
-        // 6. High-Pass Filter (80 Hz 2nd-order Butterworth), dry/wet crossfaded over 3 ms (ARCH RT-3)
+        // 6. Variable Butterworth High-Pass Filter (20..400 Hz; 6/12/18/24 dB/oct), dry/wet crossfaded over 3 ms (ARCH RT-3 / BCAST 4.1)
         const bool wantHpf = hpfEnabled.load(std::memory_order_relaxed);
         const bool hpfWasSettledOff = !hpfMixRamp.isRamping() && hpfMixRamp.getCurrent() <= 0.0f;
         if (hpfWasSettledOff && wantHpf)
@@ -341,6 +404,9 @@ namespace dsd
 
         if (hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() > 0.0f)
         {
+            hpfFilter.setCutoffHz(static_cast<double>(hpfFreqHz.load(std::memory_order_relaxed)));
+            hpfFilter.setSlopeDbPerOct(hpfSlopeDbPerOct.load(std::memory_order_relaxed));
+
             const bool needDryCrossfade = hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() < 1.0f;
             if (needDryCrossfade)
             {
@@ -386,11 +452,17 @@ namespace dsd
                                       numSamples,
                                       meterPostVSTValues);
 
-        // 8. PFL signal tap: captured POST-VST / PRE-FADER
+        // 8. PFL signal tap: captured POST-VST / PRE-FADER (before user lip-sync delay)
         if (pflBuffer.getNumSamples() < numSamples)
             pflBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
         pflBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), numSamples);
         pflBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), numSamples);
+
+        // 8b. Per-channel lip-sync delay (0..500 ms, sample-accurate + 3 ms click-free transition)
+        channelDelay.process(channelBuffer.getWritePointer(0),
+                             channelBuffer.getWritePointer(1),
+                             numSamples,
+                             userDelaySamples.load(std::memory_order_relaxed));
 
         // 9. Constant-power Pan Processing
         panProcessor.setPan(pan.load(std::memory_order_relaxed));
@@ -399,10 +471,16 @@ namespace dsd
                                    numSamples);
 
         // 10. Post-fader Gain & Mute Processing (mute crossfaded over 3 ms, ARCH RT-3)
-        faderProcessor.setTargetGainDb(faderDb.load(std::memory_order_relaxed));
+        const float nominalFaderDb = faderDb.load(std::memory_order_relaxed);
+        const float vcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
+        const float effectiveFaderDb = (nominalFaderDb <= MIN_FADER_DB + 0.01f)
+                                           ? MIN_FADER_DB
+                                           : std::clamp(nominalFaderDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
+        faderProcessor.setTargetGainDb(effectiveFaderDb);
         faderProcessor.processBlock(channelBuffer.getArrayOfWritePointers(), 2, numSamples);
 
-        muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+        const bool effectiveMute = mute.load(std::memory_order_relaxed) || vcaMuted.load(std::memory_order_relaxed);
+        muteRamp.setTarget(effectiveMute ? 0.0f : 1.0f);
         if (muteRamp.isRamping())
         {
             float* l = channelBuffer.getWritePointer(0);

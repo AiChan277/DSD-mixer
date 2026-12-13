@@ -90,22 +90,22 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 
 ## M2 Engine graph and parameter store (ADR-0002, ADR-0003)
 
-- [ ] **M2-01 Graph core** (ARCH 5.1, 5.2). Node types Source, Channel, Output first; `GraphCompiler`,
+- [x] **M2-01 Graph core** (ARCH 5.1, 5.2). Node types Source, Channel, Output first; `GraphCompiler`,
   `ExecutionPlan`, epoch reclaimer, DSP worker stages. Accept: the v1.2 fixture session rendered through
   the graph equals the v1.2 engine output within 1e-6 after ramps.
-- [ ] **M2-02 Parameter store** (ARCH 6, CTRL 3). Ids, ranges, tapers, ramps, recall classes; UI writes
+- [x] **M2-02 Parameter store** (ARCH 6, CTRL 3). Ids, ranges, tapers, ramps, recall classes; UI writes
   go through it. Accept: every v1 control has an id; round-trip tests for id parsing.
-- [ ] **M2-03 Aux sends with pan** (D2, BCAST 2). Pre/post sends with level and pan; v1 `route.pan` now
+- [x] **M2-03 Aux sends with pan** (D2, BCAST 2). Pre/post sends with level and pan; v1 `route.pan` now
   works. Accept: pan law test; `route.pan` protocol test.
-- [ ] **M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes** (ARCH 5.1, BCAST 2). Default sizes from
+- [x] **M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes** (ARCH 5.1, BCAST 2). Default sizes from
   ARCH 5.1. Accept: tests per node; VCA scales member faders in dB.
-- [ ] **M2-05 Variable HPF** (D7, BCAST 4.1). Accept: responses within 0.1 dB of reference at 4 slopes x
+- [x] **M2-05 Variable HPF** (D7, BCAST 4.1). Accept: responses within 0.1 dB of reference at 4 slopes x
   5 frequencies.
-- [ ] **M2-06 Session schema 2 and migration** (ARCH 10, COMPAT 5). Accept: v1.2 `.dsd`, `scenes.json`,
+- [x] **M2-06 Session schema 2 and migration** (ARCH 10, COMPAT 5). Accept: v1.2 `.dsd`, `scenes.json`,
   `.dsdroute` fixtures load; schema-2 save and load round-trip.
-- [ ] **M2-07 Per-channel delay** (CREATOR 7). Accept: sample-exact delay at 0, 1, 480, 24000 samples;
+- [x] **M2-07 Per-channel delay** (CREATOR 7). Accept: sample-exact delay at 0, 1, 480, 24000 samples;
   ramped change without clicks (M1-03 metric).
-- [ ] **M2-08 Autosave and crash restore** (ARCH 10). Accept: kill the process during a run; next start
+- [x] **M2-08 Autosave and crash restore** (ARCH 10). Accept: kill the process during a run; next start
   offers the autosave and restores it.
 
 **M2 Verification Gate**: `.\tools\ci.ps1`; DSP load measured against ARCH 9.3 with 32 channels;

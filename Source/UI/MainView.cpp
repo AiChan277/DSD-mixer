@@ -58,7 +58,7 @@ namespace dsd
         : deviceManagerRef(devManager),
           audioEngineRef(audioEngine),
           topBar(devManager, audioEngine, controlServer),
-          outputBayPanel(audioEngine.getOutputManager(), devManager.getJuceManager())
+          outputBayPanel(audioEngine.getOutputManager(), devManager.getJuceManager(), &audioEngine.getParamStore())
     {
         juce::LookAndFeel::setDefaultLookAndFeel(&customLookAndFeel);
         setLookAndFeel(&customLookAndFeel);
@@ -72,7 +72,7 @@ namespace dsd
         {
             if (auto* ch = channelMgr.getChannel(i))
             {
-                auto strip = std::make_unique<ChannelStrip>(*ch, deviceManagerRef.getJuceManager());
+                auto strip = std::make_unique<ChannelStrip>(*ch, deviceManagerRef.getJuceManager(), &audioEngineRef.getParamStore());
                 channelsContainer.addAndMakeVisible(strip.get());
                 channelStrips.push_back(std::move(strip));
             }
@@ -127,6 +127,7 @@ namespace dsd
     void MainView::timerCallback()
     {
         audioEngineRef.reclaimRetiredResources();
+        audioEngineRef.getParamStore().flushDirtyNotifications();
         topBar.updateStats();
 
         for (auto& strip : channelStrips)

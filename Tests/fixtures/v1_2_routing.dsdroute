@@ -1,0 +1,12 @@
+{
+  "product": "DSD Mixer Routing Preset",
+  "version": "1.0",
+  "presetName": "Broadcast & Stream Fixture",
+  "routingMatrix": [
+    { "channelIdx": 0, "outputIdx": 0, "enabled": true,  "sendGainDb":  0.0, "sendPan":  0.0 },
+    { "channelIdx": 0, "outputIdx": 1, "enabled": true,  "sendGainDb": -3.0, "sendPan": -0.5 },
+    { "channelIdx": 0, "outputIdx": 2, "enabled": false, "sendGainDb":  0.0, "sendPan":  0.0 },
+    { "channelIdx": 1, "outputIdx": 0, "enabled": false, "sendGainDb":  0.0, "sendPan":  0.0 },
+    { "channelIdx": 1, "outputIdx": 2, "enabled": true,  "sendGainDb": -6.0, "sendPan":  0.75, "preFader": true }
+  ]
+}

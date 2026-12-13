@@ -3,14 +3,21 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
+#include "Audio/EpochReclaimer.h"
 #include "Channel/ChannelManager.h"
 #include "Scheduler/DSPScheduler.h"
 #include "Routing/RoutingEngine.h"
 #include "Routing/AutoDucker.h"
 #include "Output/OutputManager.h"
+#include "Graph/GraphCompiler.h"
+#include "Graph/MixerBusBank.h"
+#include "Params/ParamStore.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace dsd
@@ -46,6 +53,12 @@ namespace dsd
         OutputManager& getOutputManager() noexcept { return outputManager; }
         const OutputManager& getOutputManager() const noexcept { return outputManager; }
 
+        MixerBusBank& getBusBank() noexcept { return busBank; }
+        const MixerBusBank& getBusBank() const noexcept { return busBank; }
+
+        ParamStore& getParamStore() noexcept { return paramStore; }
+        const ParamStore& getParamStore() const noexcept { return paramStore; }
+
         EnginePerformanceStats& getPerformanceStats() noexcept { return perfStats; }
 
         // Distribution of callback processing time vs. deadline (p95 / p99).
@@ -62,9 +75,24 @@ namespace dsd
 
         // Plugin delay compensation across all channels (off by default: it
         // adds the largest plugin latency to every channel).
-        void setPluginDelayCompensationEnabled(bool enabled) noexcept { pdcEnabled.store(enabled, std::memory_order_relaxed); }
+        void setPluginDelayCompensationEnabled(bool enabled);
         bool isPluginDelayCompensationEnabled() const noexcept { return pdcEnabled.load(std::memory_order_relaxed); }
         int getCompensatedLatencySamples() const noexcept { return pdcLatencySamples.load(std::memory_order_relaxed); }
+
+        // Signal graph compilation & RCU plan publishing (ARCH 5.2, RT-2)
+        GraphCompileResult publishSignalGraph(const SignalGraph& graph);
+        bool rebuildAndPublishMixerGraph();
+        void initializeV2Defaults();
+        bool isV2GraphActive() const noexcept { return v2GraphActive.load(std::memory_order_relaxed); }
+        uint64_t getActivePlanVersion() const noexcept { return activePlanVersion.load(std::memory_order_acquire); }
+        size_t getRetiredPlanCount() const { return planReclaimer.getRetiredCount(); }
+
+        template <typename Fn>
+        void withActiveExecutionPlan(Fn&& fn) const
+        {
+            EpochReclaimer::ReaderGuard guard(planReclaimer);
+            fn(activePlan.load(std::memory_order_acquire));
+        }
 
         void setCaptureLatencyMode(CaptureLatencyMode mode);
         CaptureLatencyMode getCaptureLatencyMode() const noexcept;
@@ -83,6 +111,7 @@ namespace dsd
         {
             outputManager.reclaimRetiredSinks();
             channelManager.reclaimRetiredSources();
+            planReclaimer.reclaimReady();
             pollAppCaptureRebindIfDue(500);
         }
 
@@ -91,17 +120,26 @@ namespace dsd
         int pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs = 500);
 
     private:
+        mutable EpochReclaimer planReclaimer;
+        std::atomic<ExecutionPlan*> activePlan{nullptr};
+        std::mutex graphControlMutex;
+        std::atomic<uint64_t> nextPlanVersion{1};
+        std::atomic<uint64_t> activePlanVersion{0};
+
         ChannelManager channelManager;
         DSPScheduler   dspScheduler;
         RoutingEngine  routingEngine;
         AutoDucker     autoDucker;
         OutputManager  outputManager;
+        MixerBusBank   busBank;
+        ParamStore     paramStore;
+        std::atomic<bool> v2GraphActive{false};
 
         EnginePerformanceStats perfStats;
         std::atomic<bool> pdcEnabled{false};
         std::atomic<int> pdcLatencySamples{0};
 
-        void updateDelayCompensation() noexcept;
+        void updateDelayCompensation(const ExecutionPlan* plan) noexcept;
         BlockTimingHistogram blockTimingHistogram;
         std::atomic<juce::uint32> lastRebindPollMs{0};
 
