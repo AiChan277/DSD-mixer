@@ -350,34 +350,31 @@ namespace dsd::control
             return;
         }
 
-        // Dispatch command execution to JUCE message thread
-        auto executeAndReply = [this, connectionId, cmd]()
+        // M3-03 (B9 / CP-2): Execute directly on the calling network thread (no
+        // MessageManager::callAsync). Numeric writes enqueue onto the lock-free
+        // CommandRing when audio is active or write wait-free to ParamStore offline.
+        std::uint64_t clientNumId = 0;
+        if (!client->clientId.empty())
+            clientNumId = static_cast<std::uint64_t>(std::hash<std::string>{}(client->clientId));
+        std::uint64_t seq = 0;
+        if (frame.root.hasProperty("seq"))
+            seq = static_cast<std::uint64_t>(static_cast<juce::int64>(frame.root["seq"]));
+
+        const auto resp = commandDispatcher_.execute(cmd, clientNumId, seq);
+        const auto respJson = serialiseResponse(resp).toStdString();
+
+        if (auto c = clientManager_.getClient(connectionId))
         {
-            auto resp = commandDispatcher_.execute(cmd);
-            auto respJson = serialiseResponse(resp).toStdString();
-
-            auto c = clientManager_.getClient(connectionId);
-            if (c)
-            {
-                if (auto wsLocked = c->webSocket.lock())
-                {
-                    webSocketServer_.sendText(wsLocked, respJson);
-                }
-            }
-
-            // Immediately poll and broadcast state changes resulting from the command
-            stateObserver_.pollState();
-        };
-
-        if (juce::MessageManager::getInstanceWithoutCreating() == nullptr ||
-            juce::MessageManager::getInstance()->isThisTheMessageThread())
-        {
-            executeAndReply();
+            if (auto wsLocked = c->webSocket.lock())
+                webSocketServer_.sendText(wsLocked, respJson);
         }
+
+        // Immediately poll when offline (or notify observer thread when audio
+        // thread will drain CommandRing on the next block).
+        if (engine_.isAudioCallbackActive())
+            stateObserver_.notifyPollNow();
         else
-        {
-            juce::MessageManager::callAsync(executeAndReply);
-        }
+            stateObserver_.pollState();
     }
 
     void ControlServer::handlePing(ix::WebSocket& ws, const ParseResult& frame)

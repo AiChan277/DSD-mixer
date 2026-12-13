@@ -8,9 +8,9 @@
 // desktop UI uses.  No audio-engine internals are touched; no second state
 // model is introduced.
 //
-// Threading: execute() must be called from the JUCE message thread.
-// The setters it calls are all lock-free atomic stores, matching what the
-// existing UI already does from the message thread.
+// Threading: execute() is safe on protocol/network threads (CP-2, B9).
+// Numeric writes enqueue into the lock-free CommandRing when an audio callback loop is active
+// (applied at the next block boundary without MessageManager), or write ParamStore atomics directly offline.
 
 #include "Control/DSDCPTypes.h"
 #include "Audio/AudioEngine.h"
@@ -23,10 +23,9 @@ namespace dsd::control
         // engine must outlive this dispatcher.
         explicit CommandDispatcher(AudioEngine& engine) noexcept;
 
-        // Execute a validated command.
-        // Must be called on the JUCE message thread.
+        // Execute a validated command directly on the caller's thread (network/protocol or test).
         // Returns a DSDCPResponse whose id mirrors command.id.
-        DSDCPResponse execute(const DSDCPCommand& command);
+        DSDCPResponse execute(const DSDCPCommand& command, uint32_t clientId = 0, uint64_t sequence = 0);
 
     private:
         AudioEngine& engine_;
@@ -59,6 +58,15 @@ namespace dsd::control
 
         // --- Utility ---
         DSDCPResponse doSyncRequest   (const DSDCPCommand& cmd);
+
+        // Helper: enqueue float/bool write via CommandRing (when audio active) or direct atomic ParamStore.
+        bool writeNumericParam(const std::optional<std::string>& paramId,
+                               float value,
+                               uint32_t clientId,
+                               uint64_t sequence) noexcept;
+
+        uint32_t activeClientId_{0};
+        uint64_t activeSequence_{0};
 
         // Helper: resolve a channel pointer and return an error response if it
         // is null (index already validated at a higher level, but defensive).

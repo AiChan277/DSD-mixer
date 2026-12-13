@@ -119,7 +119,7 @@ report.
   sample position. Accept: PRESET 10 tests "completeness", "ramp correctness", "click-free".
 - [x] **M3-02 Presets, scope, recall-safe, built-in modes, scenes migration** (PRESET 3 to 6). Accept:
   PRESET 10 "migration", "duplicate trigger"; four modes present on first start.
-- [ ] **M3-03 Command path off the message thread** (B9, CTRL CP-2, ARCH 4). Accept: commands applied
+- [x] **M3-03 Command path off the message thread** (B9, CTRL CP-2, ARCH 4). Accept: commands applied
   while a modal dialog blocks the message thread.
 - [ ] **M3-04 DSDCP v2 methods and events** (CTRL 4.1, 4.3 to 4.6). Accept: protocol tests per method;
   all v1 tests unchanged.

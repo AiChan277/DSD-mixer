@@ -191,10 +191,12 @@ namespace dsd
         const int bs = device->getCurrentBufferSizeSamples();
         const int numIn = device->getActiveInputChannels().countNumberOfSetBits();
         prepare(sr, bs, numIn);
+        audioCallbackActive.store(true, std::memory_order_release);
     }
 
     void AudioEngine::audioDeviceStopped()
     {
+        audioCallbackActive.store(false, std::memory_order_release);
         channelManager.releaseResources();
         routingEngine.releaseResources();
         busBank.releaseResources();

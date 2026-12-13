@@ -15,6 +15,7 @@
 
 // JUCE modules needed for juce::JSON, juce::var, juce::String
 #include <juce_core/juce_core.h>
+#include <juce_events/juce_events.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -40,6 +41,7 @@
 #include <ixwebsocket/IXWebSocket.h>
 #include <thread>
 #include <chrono>
+#include <condition_variable>
 
 using namespace dsd;
 using namespace dsd::control;
@@ -2205,6 +2207,183 @@ void testRoutePanProtocolDrivesAudioOutput()
     std::cout << "[PASS] M2-03 route.pan protocol command steered audio L/R cleanly." << std::endl;
 }
 
+void testCommandPathOffMessageThreadDuringModalBlockM303()
+{
+    std::cout << "[TEST] M3-03 command execution & state observer off message thread during modal block..." << std::endl;
+
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    CHECK(mm != nullptr);
+    CHECK(mm->isThisTheMessageThread());
+
+    auto engine = makeTestEngine();
+    engine->getOutputManager().getOutput(2)->setMonitor(false);
+    auto* ch0 = engine->getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+    engine->getRoutingEngine().setRouteEnabled(0, 2, true);
+    engine->prepare(48000.0, 128, 2);
+    engine->setAudioCallbackActive(true);
+
+    std::atomic<bool> stopAudio { false };
+    auto audioTask = [&]()
+    {
+        float outL[128]{};
+        float outR[128]{};
+        float* outPtrs[2] = { outL, outR };
+        juce::AudioIODeviceCallbackContext ctx{};
+        while (!stopAudio.load(std::memory_order_acquire))
+        {
+            engine->audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    std::thread audioThread(audioTask);
+
+    const int port = 9194;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port));
+
+    std::mutex modalMutex;
+    std::condition_variable modalCv;
+    std::atomic<bool> clientDone { false };
+    std::atomic<bool> clientPassed { false };
+    double maxAckMs = 0.0;
+
+    auto clientTask = [&]()
+    {
+        ix::WebSocket client;
+        client.setUrl("ws://127.0.0.1:9194");
+
+        std::mutex msgMutex;
+        std::vector<std::string> messages;
+        std::atomic<bool> connected { false };
+
+        client.setOnMessageCallback([&](const ix::WebSocketMessagePtr& msg)
+        {
+            if (msg->type == ix::WebSocketMessageType::Open)
+                connected = true;
+            else if (msg->type == ix::WebSocketMessageType::Message)
+            {
+                std::lock_guard<std::mutex> lock(msgMutex);
+                messages.push_back(msg->str);
+            }
+        });
+
+        client.start();
+        for (int i = 0; i < 200 && !connected; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+        bool ok = connected.load();
+        if (ok)
+        {
+            client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"M303\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+            for (int i = 0; i < 200; ++i)
+            {
+                bool ready = false;
+                {
+                    std::lock_guard<std::mutex> lock(msgMutex);
+                    if (messages.size() >= 2)
+                    {
+                        messages.clear();
+                        ready = true;
+                    }
+                }
+                if (ready)
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+
+            client.sendText("{\"type\":\"subscribe\",\"events\":[\"channel.state\"]}");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+            const auto tStart = std::chrono::steady_clock::now();
+            client.sendText("{\"type\":\"command\",\"id\":\"m303_fad\",\"method\":\"channel.fader\",\"params\":{\"channel\":0,\"value\":-12.0}}");
+            client.sendText("{\"type\":\"command\",\"id\":\"m303_mute\",\"method\":\"channel.mute\",\"params\":{\"channel\":0,\"value\":true}}");
+
+            bool gotFadAck = false, gotMuteAck = false;
+            bool gotFadEvent = false, gotMuteEvent = false;
+            for (int i = 0; i < 400; ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(msgMutex);
+                    for (const auto& m : messages)
+                    {
+                        auto p = juce::JSON::parse(juce::String(m));
+                        const auto typeStr = p["type"].toString();
+                        if (typeStr == "response")
+                        {
+                            const auto id = p["id"].toString();
+                            const bool s = static_cast<bool>(p["success"]);
+                            if (s && ((id == "m303_fad" && !gotFadAck) || (id == "m303_mute" && !gotMuteAck)))
+                            {
+                                const double elapsedMs = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - tStart).count();
+                                maxAckMs = (std::max)(maxAckMs, elapsedMs);
+                                if (id == "m303_fad") gotFadAck = true;
+                                if (id == "m303_mute") gotMuteAck = true;
+                            }
+                        }
+                        else if (typeStr == "event" && p["event"].toString() == "channel.state")
+                        {
+                            if (static_cast<int>(p["channel"]) == 0 && p["state"].isObject())
+                            {
+                                if (p["state"].hasProperty("fader")
+                                    && std::abs(static_cast<double>(p["state"]["fader"]) - (-12.0)) < 0.05)
+                                    gotFadEvent = true;
+                                if (p["state"].hasProperty("mute")
+                                    && static_cast<bool>(p["state"]["mute"]) == true)
+                                    gotMuteEvent = true;
+                            }
+                        }
+                    }
+                }
+                if (gotFadAck && gotMuteAck && gotFadEvent && gotMuteEvent)
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+
+            ok = ok && gotFadAck && gotMuteAck && gotFadEvent && gotMuteEvent;
+            ok = ok && (maxAckMs < 100.0);
+            ok = ok && (std::abs(ch0->getFaderDb() - (-12.0f)) < 0.05f);
+            ok = ok && ch0->getMute();
+        }
+
+        client.stop();
+        clientPassed.store(ok, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(modalMutex);
+            clientDone.store(true, std::memory_order_release);
+        }
+        modalCv.notify_one();
+    };
+    std::thread clientThread(clientTask);
+
+    // Block the JUCE MessageManager thread completely (simulating a native modal menu/dialog).
+    // Any call to MessageManager::callAsync on the command or observer path would deadlock here.
+    {
+        std::unique_lock<std::mutex> lock(modalMutex);
+        const bool finished = modalCv.wait_for(lock, std::chrono::seconds(5), [&]()
+        {
+            return clientDone.load(std::memory_order_acquire);
+        });
+        CHECK(finished);
+    }
+
+    clientThread.join();
+    CHECK(clientPassed.load(std::memory_order_acquire));
+
+    server.stop();
+    stopAudio.store(true, std::memory_order_release);
+    audioThread.join();
+    engine->setAudioCallbackActive(false);
+
+    std::cout << "[PASS] M3-03 command path + StateObserver verified off message thread (maxAckMs="
+              << maxAckMs << ")." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -2212,6 +2391,7 @@ void testRoutePanProtocolDrivesAudioOutput()
 int main()
 {
     ix::initNetSystem();
+    juce::ScopedJuceInitialiser_GUI juceInit;
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " DSD Control Protocol — Full Test Suite (Stages A..U)   " << std::endl;
@@ -2274,6 +2454,7 @@ int main()
     testControlServerBindInterfaceIsolation();
     testEveryV1CommandMapsAndWritesToParamStore();
     testRoutePanProtocolDrivesAudioOutput();
+    testCommandPathOffMessageThreadDuringModalBlockM303();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

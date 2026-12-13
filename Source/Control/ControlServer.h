@@ -6,7 +6,7 @@
 //   - Owns and manages WebSocketServer and ClientManager
 //   - Connects CommandDispatcher for inbound command execution
 //   - Listens to StateObserver to broadcast state deltas and metering
-//   - Dispatches remote commands to the JUCE message thread
+//   - Executes remote commands directly on the network thread via lock-free CommandRing / ParamStore
 //   - Manages client authentication, protocol handshakes, and full sync
 
 #include <juce_core/juce_core.h>

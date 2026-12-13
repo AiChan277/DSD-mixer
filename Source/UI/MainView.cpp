@@ -111,7 +111,9 @@ namespace dsd
 
     void MainView::onStateEvents(const std::vector<juce::String>& /*events*/)
     {
-        updateAllUI();
+        // M3-03: StateObserver runs on its own background thread; defer JUCE UI
+        // updates onto the message-thread timerCallback rather than mutating UI here.
+        pendingUiRefresh.store(true, std::memory_order_release);
     }
 
     void MainView::updateAllUI()
@@ -126,6 +128,9 @@ namespace dsd
 
     void MainView::timerCallback()
     {
+        if (pendingUiRefresh.exchange(false, std::memory_order_acq_rel))
+            updateAllUI();
+
         audioEngineRef.getParamStore().flushDirtyNotifications();
         topBar.updateStats();
 

@@ -82,6 +82,9 @@ namespace dsd
         int getCurrentBlockSize() const noexcept { return currentBlockSize; }
         int getPreparedInputBufferSamples() const noexcept { return tempInputBuffer.getNumSamples(); }
 
+        void setAudioCallbackActive(bool active) noexcept { audioCallbackActive.store(active, std::memory_order_release); }
+        bool isAudioCallbackActive() const noexcept { return audioCallbackActive.load(std::memory_order_acquire); }
+
         std::vector<CaptureDiagnostics> getActiveCaptureDiagnostics() const;
         double getEstimatedOutputLatencyMs() const noexcept;
         double getDspBlockMs() const noexcept;
@@ -156,6 +159,7 @@ namespace dsd
         SnapshotEngine snapshotEngine;
         std::unique_ptr<PresetManager> presetManager;
         std::atomic<bool> v2GraphActive{false};
+        std::atomic<bool> audioCallbackActive{false};
         std::atomic<uint64_t> processedSamplePos{0};
 
         EnginePerformanceStats perfStats;

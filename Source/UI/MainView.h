@@ -11,6 +11,7 @@
 #include "Control/StateObserver.h"
 #include <vector>
 #include <memory>
+#include <atomic>
 
 namespace dsd
 {
@@ -56,5 +57,6 @@ namespace dsd
 
         ChannelViewport channelsViewport;
         juce::Component channelsContainer;
+        std::atomic<bool> pendingUiRefresh { false };
     };
 } // namespace dsd
