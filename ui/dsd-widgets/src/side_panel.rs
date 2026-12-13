@@ -1,8 +1,8 @@
 use crate::fonts::{embedded_typefaces, make_font};
 use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
-    find_first_overlap, DesktopShellState, LabeledRect, ShellCommand, ShellCommandCallback,
-    SidePanelId,
+    export_event_log_csv, export_event_log_obs_chapters, find_first_overlap, DesktopShellState,
+    EventCategory, LabeledRect, ShellCommand, ShellCommandCallback, SidePanelId,
 };
 use crate::{to_skia_color, to_vizia_color};
 use dsd_tokens::shell;
@@ -383,14 +383,22 @@ impl View for SidePanelHeaderView {
         let mut tp = Paint::default();
         tp.set_anti_alias(true);
 
-        for (id, rect) in lay.tabs {
+        for (idx, (id, rect)) in lay.tabs.into_iter().enumerate() {
             let active = st.panel_host.active_tab == id;
+            let focused = st.panel_host.open && (st.focus_ring_idx % 8) == idx;
             fill.set_color(to_skia_color(if active {
                 shell::ACCENT
             } else {
                 shell::SURFACE_KEY
             }));
             canvas.draw_rrect(RRect::new_rect_xy(rect, r_px, r_px), &fill);
+            if focused {
+                stroke.set_stroke_width(2.0 * scale);
+                stroke.set_color(to_skia_color(shell::ACCENT));
+                canvas.draw_rrect(RRect::new_rect_xy(rect, r_px, r_px), &stroke);
+                stroke.set_stroke_width(1.0 * scale);
+                stroke.set_color(to_skia_color(shell::LINE));
+            }
             tp.set_color(to_skia_color(if active {
                 shell::TEXT_ON_ACCENT
             } else {
@@ -539,6 +547,66 @@ impl View for SidePanelGenericBodyView {
                         }
                     }
                 }
+
+                // Event Log filters & CF-7 exports (OBS chapters + CSV)
+                if self.state.borrow().panel_host.active_tab == SidePanelId::EventLog {
+                    let chips: [(Option<EventCategory>, &str); 5] = [
+                        (None, "ALL"),
+                        (Some(EventCategory::Preset), "PRESET"),
+                        (Some(EventCategory::Mute), "MUTE"),
+                        (Some(EventCategory::Alarm), "ALARM"),
+                        (Some(EventCategory::Remote), "REMOTE"),
+                    ];
+                    let chip_y = b.y + 38.0 * scale;
+                    let chip_h = 22.0 * scale;
+                    let cw = ((b.w - 36.0 * scale) / chips.len() as f32).max(40.0 * scale);
+                    for (i, (cat, _)) in chips.iter().enumerate() {
+                        let r = Rect::from_xywh(
+                            b.x + 10.0 * scale + i as f32 * (cw + 4.0 * scale),
+                            chip_y,
+                            cw,
+                            chip_h,
+                        );
+                        if r.contains(pt) {
+                            self.state.borrow_mut().event_log_filter = *cat;
+                            cx.needs_redraw();
+                            return;
+                        }
+                    }
+
+                    let exp_y = chip_y + chip_h + 8.0 * scale;
+                    let exp_w = ((b.w - 28.0 * scale) * 0.5).max(80.0 * scale);
+                    let obs_r = Rect::from_xywh(b.x + 10.0 * scale, exp_y, exp_w, 24.0 * scale);
+                    let csv_r =
+                        Rect::from_xywh(obs_r.right + 8.0 * scale, exp_y, exp_w, 24.0 * scale);
+                    if obs_r.contains(pt) {
+                        {
+                            let mut st = self.state.borrow_mut();
+                            let txt = export_event_log_obs_chapters(&st.event_log);
+                            st.last_exported_log_summary =
+                                format!("OBS chapters ready ({} lines)", txt.lines().count());
+                        }
+                        if let Some(ref cb) = self.on_cmd {
+                            cb(ShellCommand::ExportEventLogObs);
+                        }
+                        cx.needs_redraw();
+                        return;
+                    }
+                    if csv_r.contains(pt) {
+                        {
+                            let mut st = self.state.borrow_mut();
+                            let txt = export_event_log_csv(&st.event_log);
+                            st.last_exported_log_summary = format!(
+                                "CSV exported ({} rows)",
+                                txt.lines().count().saturating_sub(1)
+                            );
+                        }
+                        if let Some(ref cb) = self.on_cmd {
+                            cb(ShellCommand::ExportEventLogCsv);
+                        }
+                        cx.needs_redraw();
+                    }
+                }
             }
         });
     }
@@ -609,7 +677,109 @@ impl View for SidePanelGenericBodyView {
             &font_reg,
             &tp,
         );
-        y += 24.0 * scale;
+        y += 22.0 * scale;
+
+        if st.panel_host.active_tab == SidePanelId::EventLog {
+            let chips: [(Option<EventCategory>, &str); 5] = [
+                (None, "ALL"),
+                (Some(EventCategory::Preset), "PRESET"),
+                (Some(EventCategory::Mute), "MUTE"),
+                (Some(EventCategory::Alarm), "ALARM"),
+                (Some(EventCategory::Remote), "REMOTE"),
+            ];
+            let chip_h = 22.0 * scale;
+            let cw = ((card_w - 16.0 * scale) / chips.len() as f32).max(40.0 * scale);
+            for (i, (cat, lbl)) in chips.iter().enumerate() {
+                let r = Rect::from_xywh(card_x + i as f32 * (cw + 4.0 * scale), y, cw, chip_h);
+                let active = st.event_log_filter == *cat;
+                fill.set_color(to_skia_color(if active {
+                    shell::ACCENT
+                } else {
+                    shell::SURFACE_KEY
+                }));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                tp.set_color(to_skia_color(if active {
+                    shell::TEXT_ON_ACCENT
+                } else {
+                    shell::TEXT_PRIMARY
+                }));
+                let (_, mb) = font_sm.measure_str(lbl, Some(&tp));
+                canvas.draw_str(
+                    lbl,
+                    Point::new(r.center_x() - mb.width() * 0.5, r.center_y() + 3.5 * scale),
+                    &font_sm,
+                    &tp,
+                );
+            }
+            y += chip_h + 8.0 * scale;
+
+            let exp_w = ((card_w - 8.0 * scale) * 0.5).max(80.0 * scale);
+            for (i, lbl) in ["EXPORT OBS CHAPTERS", "EXPORT CSV"].iter().enumerate() {
+                let r = Rect::from_xywh(
+                    card_x + i as f32 * (exp_w + 8.0 * scale),
+                    y,
+                    exp_w,
+                    24.0 * scale,
+                );
+                fill.set_color(to_skia_color(shell::SURFACE_KEY));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &stroke);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                let (_, mb) = font_sm.measure_str(lbl, Some(&tp));
+                canvas.draw_str(
+                    lbl,
+                    Point::new(r.center_x() - mb.width() * 0.5, r.center_y() + 3.5 * scale),
+                    &font_sm,
+                    &tp,
+                );
+            }
+            y += 30.0 * scale;
+
+            if !st.last_exported_log_summary.is_empty() {
+                tp.set_color(to_skia_color(shell::STATE_OK));
+                canvas.draw_str(
+                    &st.last_exported_log_summary,
+                    Point::new(card_x, y + 6.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+                y += 20.0 * scale;
+            }
+
+            let filtered = st.filtered_event_log();
+            for entry in filtered.iter().rev().take(12) {
+                if y + 26.0 * scale > b.y + b.h - 6.0 * scale {
+                    break;
+                }
+                let r = Rect::from_xywh(card_x, y, card_w, 24.0 * scale);
+                fill.set_color(to_skia_color(shell::BG_PANEL));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                let cat_col = match entry.category {
+                    EventCategory::Alarm => shell::STATE_ALARM,
+                    EventCategory::Preset => shell::ACCENT,
+                    EventCategory::Mute => shell::STATE_WARN,
+                    EventCategory::Remote => shell::STATE_INFO,
+                    _ => shell::TEXT_SECONDARY,
+                };
+                tp.set_color(to_skia_color(cat_col));
+                let tag = format!("[{}]", entry.category.label());
+                canvas.draw_str(
+                    &tag,
+                    Point::new(r.left + 6.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_mono,
+                    &tp,
+                );
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    format!("{}  {}", entry.timestamp_hms, entry.message),
+                    Point::new(r.left + 68.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                y += 27.0 * scale;
+            }
+            return;
+        }
 
         let rows: Vec<(String, String)> = match st.panel_host.active_tab {
             SidePanelId::Presets => st

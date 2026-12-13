@@ -352,7 +352,22 @@ fn handle_outgoing_command(
                 timeout,
             );
         }
-        ShellCommand::TogglePanel(_)
+        ShellCommand::RenameChannel { ch_1_based, name } => {
+            let _ = client.send_command(
+                "channel.name",
+                json!({ "channel": ch_1_based.saturating_sub(1), "name": name }),
+                timeout,
+            );
+        }
+        ShellCommand::SessionSave
+        | ShellCommand::SessionOpen
+        | ShellCommand::Undo
+        | ShellCommand::Redo
+        | ShellCommand::SetSurfaceLock(_)
+        | ShellCommand::SetTalkback(_)
+        | ShellCommand::ExportEventLogObs
+        | ShellCommand::ExportEventLogCsv
+        | ShellCommand::TogglePanel(_)
         | ShellCommand::SetSidePanelDetached(_)
         | ShellCommand::SetMixFocus(_)
         | ShellCommand::SetMeterMode(_) => {}

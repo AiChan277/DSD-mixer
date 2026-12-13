@@ -212,7 +212,7 @@ impl SidePanelHostState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShellCommand {
     RecallPreset(String),
     StorePreset { name: String },
@@ -224,6 +224,576 @@ pub enum ShellCommand {
     SetSidePanelDetached(bool),
     SetMixFocus(MixFocus),
     SetMeterMode(MeterDisplayMode),
+    SessionSave,
+    SessionOpen,
+    Undo,
+    Redo,
+    SetSurfaceLock(bool),
+    SetTalkback(bool),
+    RenameChannel { ch_1_based: usize, name: String },
+    ExportEventLogObs,
+    ExportEventLogCsv,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventCategory {
+    Preset,
+    Mute,
+    Alarm,
+    Remote,
+    Session,
+    System,
+}
+
+impl EventCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Preset => "PRESET",
+            Self::Mute => "MUTE",
+            Self::Alarm => "ALARM",
+            Self::Remote => "REMOTE",
+            Self::Session => "SESSION",
+            Self::System => "SYSTEM",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventLogEntry {
+    pub timestamp_hms: String,
+    pub elapsed_secs: u64,
+    pub category: EventCategory,
+    pub message: String,
+}
+
+fn format_obs_chapter_ts(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Exports the event log as OBS / YouTube chapter markers (`CREATOR CF-7`).
+pub fn export_event_log_obs_chapters(entries: &[EventLogEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        out.push_str(&format!(
+            "{} [{}] {}\n",
+            format_obs_chapter_ts(entry.elapsed_secs),
+            entry.category.label(),
+            entry.message
+        ));
+    }
+    out
+}
+
+/// Exports the event log as RFC-4180 CSV (`CREATOR CF-7`).
+pub fn export_event_log_csv(entries: &[EventLogEntry]) -> String {
+    let mut out = String::from("timestamp,elapsed_secs,category,message\n");
+    for entry in entries {
+        out.push_str(&format!(
+            "{},{},{},{}\n",
+            csv_escape(&entry.timestamp_hms),
+            entry.elapsed_secs,
+            entry.category.label(),
+            csv_escape(&entry.message)
+        ));
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LatencyPathBreakdown {
+    pub path_name: String,
+    pub capture_ms: f32,
+    pub graph_block_ms: f32,
+    pub fifo_ms: f32,
+    pub output_ms: f32,
+}
+
+impl LatencyPathBreakdown {
+    pub fn total_ms(&self) -> f32 {
+        self.capture_ms + self.graph_block_ms + self.fifo_ms + self.output_ms
+    }
+
+    pub fn summary_line(&self) -> String {
+        format!(
+            "{}: cap {:.2} + blk {:.2} + fifo {:.2} + out {:.2} = {:.2} ms",
+            self.path_name,
+            self.capture_ms,
+            self.graph_block_ms,
+            self.fifo_ms,
+            self.output_ms,
+            self.total_ms()
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteActionId {
+    RecallPresetSlot(usize),
+    TogglePresetList,
+    OpenPanel(SidePanelId),
+    ToggleDetachPanel,
+    SelectBank(BankTab),
+    SessionSave,
+    SessionOpen,
+    Undo,
+    Redo,
+    ToggleSurfaceLock,
+    ToggleTalkback,
+    RenameSelectedChannel,
+    CycleMeterMode,
+    ExportEventLogObs,
+    ExportEventLogCsv,
+    RequestRefresh,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandAction {
+    pub id: PaletteActionId,
+    pub category: &'static str,
+    pub label: String,
+    pub shortcut: &'static str,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CommandPaletteState {
+    pub open: bool,
+    pub query: String,
+    pub selected_idx: usize,
+}
+
+/// Complete searchable registry of every shell & console action (`UI 4.5`, M5-09 Accept).
+pub fn build_command_registry(state: &DesktopShellState) -> Vec<CommandAction> {
+    let mut actions = Vec::new();
+    for (idx, preset) in state.presets.iter().enumerate() {
+        let sc = match idx {
+            0 => "Ctrl+1",
+            1 => "Ctrl+2",
+            2 => "Ctrl+3",
+            3 => "Ctrl+4",
+            4 => "Ctrl+5",
+            5 => "Ctrl+6",
+            6 => "Ctrl+7",
+            7 => "Ctrl+8",
+            8 => "Ctrl+9",
+            _ => "",
+        };
+        actions.push(CommandAction {
+            id: PaletteActionId::RecallPresetSlot(idx + 1),
+            category: "Preset",
+            label: format!("Recall Preset: {}", preset.label),
+            shortcut: sc,
+        });
+    }
+    actions.push(CommandAction {
+        id: PaletteActionId::TogglePresetList,
+        category: "Preset",
+        label: "Open Preset List Popover".to_string(),
+        shortcut: "",
+    });
+    for &pid in &SidePanelId::ALL {
+        actions.push(CommandAction {
+            id: PaletteActionId::OpenPanel(pid),
+            category: "Panel",
+            label: format!("Open Panel: {}", pid.title()),
+            shortcut: "",
+        });
+    }
+    actions.push(CommandAction {
+        id: PaletteActionId::ToggleDetachPanel,
+        category: "Panel",
+        label: if state.panel_host.detached {
+            "Dock Side Panel to Main Window".to_string()
+        } else {
+            "Detach Side Panel to Second Window".to_string()
+        },
+        shortcut: "",
+    });
+    for &bank in &BankTab::ALL {
+        actions.push(CommandAction {
+            id: PaletteActionId::SelectBank(bank),
+            category: "Bank",
+            label: format!("Switch Bank: {}", bank.label()),
+            shortcut: "",
+        });
+    }
+    actions.push(CommandAction {
+        id: PaletteActionId::SessionSave,
+        category: "Session",
+        label: "Save Session (.dsd)".to_string(),
+        shortcut: "Ctrl+S",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::SessionOpen,
+        category: "Session",
+        label: "Open Session (.dsd)".to_string(),
+        shortcut: "Ctrl+O",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::Undo,
+        category: "Edit",
+        label: "Undo Last Parameter Move".to_string(),
+        shortcut: "Ctrl+Z",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::Redo,
+        category: "Edit",
+        label: "Redo Parameter Move".to_string(),
+        shortcut: "Ctrl+Y",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ToggleSurfaceLock,
+        category: "Safety",
+        label: if state.surface_locked {
+            "Unlock Console Surface".to_string()
+        } else {
+            "Lock Console Surface".to_string()
+        },
+        shortcut: "Ctrl+L",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ToggleTalkback,
+        category: "Monitor",
+        label: if state.talkback_active {
+            "Release Talkback".to_string()
+        } else {
+            "Engage Talkback".to_string()
+        },
+        shortcut: "Space",
+    });
+    let sel_ch = state.selected_channel_idx + 1;
+    actions.push(CommandAction {
+        id: PaletteActionId::RenameSelectedChannel,
+        category: "Channel",
+        label: format!("Rename Channel CH {sel_ch:02}"),
+        shortcut: "F2",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::CycleMeterMode,
+        category: "Meter",
+        label: format!(
+            "Cycle Broadcast Meter Mode ({})",
+            state.broadcast_meter_mode.label()
+        ),
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ExportEventLogObs,
+        category: "Log",
+        label: "Export Event Log as OBS Chapters (.txt)".to_string(),
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ExportEventLogCsv,
+        category: "Log",
+        label: "Export Event Log as CSV (.csv)".to_string(),
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::RequestRefresh,
+        category: "System",
+        label: "Refresh Engine State & Telemetry".to_string(),
+        shortcut: "",
+    });
+    actions
+}
+
+pub fn filter_palette_actions(actions: &[CommandAction], query: &str) -> Vec<CommandAction> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return actions.to_vec();
+    }
+    actions
+        .iter()
+        .filter(|a| {
+            a.label.to_ascii_lowercase().contains(&q)
+                || a.category.to_ascii_lowercase().contains(&q)
+                || a.shortcut.to_ascii_lowercase().contains(&q)
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutKey {
+    Char(char),
+    F2,
+    Space,
+    Tab,
+    Up,
+    Down,
+    Enter,
+    Backspace,
+    Escape,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutModifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShortcutOutcome {
+    pub handled: bool,
+    pub commands: Vec<ShellCommand>,
+    pub panel_sync_needed: bool,
+}
+
+pub fn dispatch_keyboard_shortcut(
+    state: &mut DesktopShellState,
+    key: ShortcutKey,
+    mods: ShortcutModifiers,
+    is_key_down: bool,
+) -> ShortcutOutcome {
+    let mut out = ShortcutOutcome::default();
+
+    // Momentary Space talkback handles both down and up transitions (UI 4.5).
+    if key == ShortcutKey::Space && !state.command_palette.open && state.rename_draft.is_none() {
+        if state.talkback_space_shortcut_enabled && !mods.ctrl && !mods.alt {
+            if is_key_down && !state.talkback_active {
+                state.talkback_active = true;
+                state.log_event(EventCategory::Mute, "Talkback engaged (Space)");
+                out.commands.push(ShellCommand::SetTalkback(true));
+                out.handled = true;
+            } else if !is_key_down && state.talkback_active {
+                state.talkback_active = false;
+                state.log_event(EventCategory::Mute, "Talkback released");
+                out.commands.push(ShellCommand::SetTalkback(false));
+                out.handled = true;
+            }
+        }
+        return out;
+    }
+
+    if !is_key_down {
+        return out;
+    }
+
+    // Inline F2 channel rename editor has priority when open.
+    if state.rename_draft.is_some() {
+        match key {
+            ShortcutKey::Escape => {
+                state.rename_draft = None;
+                out.handled = true;
+            }
+            ShortcutKey::Enter => {
+                if let Some((idx, new_name)) = state.rename_draft.take() {
+                    let clean = new_name.trim().to_string();
+                    if !clean.is_empty() {
+                        if let Some(ch) = state.strips.get_mut(idx) {
+                            ch.name = clean.clone();
+                        }
+                        state.log_event(
+                            EventCategory::System,
+                            format!("Renamed CH {:02} to {}", idx + 1, clean),
+                        );
+                        out.commands.push(ShellCommand::RenameChannel {
+                            ch_1_based: idx + 1,
+                            name: clean,
+                        });
+                    }
+                }
+                out.handled = true;
+            }
+            ShortcutKey::Backspace => {
+                if let Some((_, ref mut s)) = state.rename_draft {
+                    s.pop();
+                }
+                out.handled = true;
+            }
+            ShortcutKey::Char(c) if !mods.ctrl && !mods.alt => {
+                if let Some((_, ref mut s)) = state.rename_draft {
+                    if s.len() < 16 && !c.is_control() {
+                        s.push(c);
+                    }
+                }
+                out.handled = true;
+            }
+            _ => {}
+        }
+        return out;
+    }
+
+    // Global Ctrl+<key> shortcuts
+    if mods.ctrl && !mods.alt {
+        match key {
+            ShortcutKey::Char('k') | ShortcutKey::Char('K') => {
+                state.command_palette.open = !state.command_palette.open;
+                state.command_palette.query.clear();
+                state.command_palette.selected_idx = 0;
+                state.preset_list_open = false;
+                state.overflow_menu_open = false;
+                out.handled = true;
+                return out;
+            }
+            ShortcutKey::Char('s') | ShortcutKey::Char('S') => {
+                state.session_dirty = false;
+                state.log_event(
+                    EventCategory::Session,
+                    format!("Session saved ({})", state.session_name),
+                );
+                out.commands.push(ShellCommand::SessionSave);
+                out.handled = true;
+                return out;
+            }
+            ShortcutKey::Char('o') | ShortcutKey::Char('O') => {
+                state.log_event(
+                    EventCategory::Session,
+                    format!("Session open requested ({})", state.session_name),
+                );
+                out.commands.push(ShellCommand::SessionOpen);
+                out.handled = true;
+                return out;
+            }
+            ShortcutKey::Char('z') | ShortcutKey::Char('Z') => {
+                if mods.shift {
+                    state.log_event(EventCategory::System, "Redo triggered (Ctrl+Shift+Z)");
+                    out.commands.push(ShellCommand::Redo);
+                } else {
+                    state.log_event(EventCategory::System, "Undo triggered (Ctrl+Z)");
+                    out.commands.push(ShellCommand::Undo);
+                }
+                out.handled = true;
+                return out;
+            }
+            ShortcutKey::Char('y') | ShortcutKey::Char('Y') => {
+                state.log_event(EventCategory::System, "Redo triggered (Ctrl+Y)");
+                out.commands.push(ShellCommand::Redo);
+                out.handled = true;
+                return out;
+            }
+            ShortcutKey::Char('l') | ShortcutKey::Char('L') => {
+                let locked = !state.surface_locked;
+                state.surface_locked = locked;
+                state.log_event(
+                    EventCategory::System,
+                    if locked {
+                        "Surface Lock ENGAGED (Ctrl+L)"
+                    } else {
+                        "Surface Lock UNLOCKED"
+                    },
+                );
+                out.commands.push(ShellCommand::SetSurfaceLock(locked));
+                out.handled = true;
+                return out;
+            }
+            ShortcutKey::Char(d @ '1'..='9') => {
+                let slot = (d as u8 - b'0') as usize;
+                if let Some(id) = state.trigger_preset_slot(slot) {
+                    state.log_event(
+                        EventCategory::Preset,
+                        format!("Preset {id} recalled (Ctrl+{slot})"),
+                    );
+                    out.commands.push(ShellCommand::RecallPreset(id));
+                    out.handled = true;
+                }
+                return out;
+            }
+            _ => {}
+        }
+    }
+
+    // Command Palette navigation & execution
+    if state.command_palette.open {
+        let matches =
+            filter_palette_actions(&build_command_registry(state), &state.command_palette.query);
+        match key {
+            ShortcutKey::Escape => {
+                state.command_palette.open = false;
+                out.handled = true;
+            }
+            ShortcutKey::Up => {
+                if !matches.is_empty() {
+                    state.command_palette.selected_idx =
+                        state.command_palette.selected_idx.saturating_sub(1);
+                }
+                out.handled = true;
+            }
+            ShortcutKey::Down => {
+                if !matches.is_empty() {
+                    state.command_palette.selected_idx =
+                        (state.command_palette.selected_idx + 1).min(matches.len() - 1);
+                }
+                out.handled = true;
+            }
+            ShortcutKey::Enter => {
+                let sel = state
+                    .command_palette
+                    .selected_idx
+                    .min(matches.len().saturating_sub(1));
+                if let Some(act) = matches.get(sel) {
+                    let exec = state.execute_palette_action(&act.id);
+                    out.commands.extend(exec.commands);
+                    out.panel_sync_needed |= exec.panel_sync_needed;
+                }
+                state.command_palette.open = false;
+                out.handled = true;
+            }
+            ShortcutKey::Backspace => {
+                state.command_palette.query.pop();
+                state.command_palette.selected_idx = 0;
+                out.handled = true;
+            }
+            ShortcutKey::Char(c) if !mods.ctrl && !mods.alt && !c.is_control() => {
+                state.command_palette.query.push(c);
+                state.command_palette.selected_idx = 0;
+                out.handled = true;
+            }
+            _ => {}
+        }
+        return out;
+    }
+
+    match key {
+        ShortcutKey::F2 => {
+            let idx = state
+                .selected_channel_idx
+                .min(state.strips.len().saturating_sub(1));
+            let init_name = state
+                .strips
+                .get(idx)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            state.rename_draft = Some((idx, init_name));
+            out.handled = true;
+        }
+        ShortcutKey::Tab => {
+            let count = if state.panel_host.open { 8 } else { 4 };
+            state.focus_ring_idx = if mods.shift {
+                (state.focus_ring_idx + count - 1) % count
+            } else {
+                (state.focus_ring_idx + 1) % count
+            };
+            out.handled = true;
+        }
+        ShortcutKey::Escape => {
+            if state.preset_list_open || state.overflow_menu_open {
+                state.preset_list_open = false;
+                state.overflow_menu_open = false;
+                out.handled = true;
+            } else if state.panel_host.open {
+                state.panel_host.close();
+                state.active_panel.clear();
+                out.panel_sync_needed = true;
+                out.handled = true;
+            }
+        }
+        _ => {}
+    }
+
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -788,6 +1358,23 @@ pub struct DesktopShellState {
     pub available_input_devices: Vec<String>,
     pub available_output_devices: Vec<String>,
     pub panel_host: SidePanelHostState,
+    pub backend_name: String,
+    pub remote_port: u16,
+    pub remote_tls: bool,
+    pub obs_connected: bool,
+    pub vts_connected: bool,
+    pub latency_hover: bool,
+    pub latency_paths: Vec<LatencyPathBreakdown>,
+    pub surface_locked: bool,
+    pub talkback_active: bool,
+    pub talkback_space_shortcut_enabled: bool,
+    pub selected_channel_idx: usize,
+    pub rename_draft: Option<(usize, String)>,
+    pub command_palette: CommandPaletteState,
+    pub event_log: Vec<EventLogEntry>,
+    pub event_log_filter: Option<EventCategory>,
+    pub last_exported_log_summary: String,
+    pub focus_ring_idx: usize,
     pub routing: RoutingMatrixState,
 }
 
@@ -1062,6 +1649,57 @@ impl Default for DesktopShellState {
                 "DSD Chat (Virtual Endpoint)".to_string(),
             ],
             panel_host: SidePanelHostState::default(),
+            backend_name: "WASAPI Shared".to_string(),
+            remote_port: 8443,
+            remote_tls: true,
+            obs_connected: true,
+            vts_connected: false,
+            latency_hover: false,
+            latency_paths: vec![
+                LatencyPathBreakdown {
+                    path_name: "Primary Out".to_string(),
+                    capture_ms: 1.33,
+                    graph_block_ms: 2.67,
+                    fifo_ms: 0.0,
+                    output_ms: 1.33,
+                },
+                LatencyPathBreakdown {
+                    path_name: "Secondary Endpoint".to_string(),
+                    capture_ms: 2.67,
+                    graph_block_ms: 2.67,
+                    fifo_ms: 5.33,
+                    output_ms: 2.67,
+                },
+            ],
+            surface_locked: false,
+            talkback_active: false,
+            talkback_space_shortcut_enabled: true,
+            selected_channel_idx: 0,
+            rename_draft: None,
+            command_palette: CommandPaletteState::default(),
+            event_log: vec![
+                EventLogEntry {
+                    timestamp_hms: "19:05:10".to_string(),
+                    elapsed_secs: 0,
+                    category: EventCategory::Session,
+                    message: "Loaded EveningBroadcast.dsd (48 kHz / 128 smp)".to_string(),
+                },
+                EventLogEntry {
+                    timestamp_hms: "19:06:12".to_string(),
+                    elapsed_secs: 62,
+                    category: EventCategory::Remote,
+                    message: "2 DSDCP v2 TLS clients paired".to_string(),
+                },
+                EventLogEntry {
+                    timestamp_hms: "19:07:24".to_string(),
+                    elapsed_secs: 134,
+                    category: EventCategory::Preset,
+                    message: "Preset RADIO recalled (2.6 ms)".to_string(),
+                },
+            ],
+            event_log_filter: None,
+            last_exported_log_summary: String::new(),
+            focus_ring_idx: 0,
             routing: RoutingMatrixState::sample_default(),
         }
     }
@@ -1206,6 +1844,165 @@ impl DesktopShellState {
             _ => &[],
         }
     }
+
+    pub fn log_event(&mut self, category: EventCategory, message: impl Into<String>) {
+        let elapsed_secs = self
+            .event_log
+            .last()
+            .map(|e| e.elapsed_secs + 1)
+            .unwrap_or(0);
+        let ts = if self.clock_hms.is_empty() {
+            "00:00:00".to_string()
+        } else {
+            self.clock_hms.clone()
+        };
+        self.event_log.push(EventLogEntry {
+            timestamp_hms: ts,
+            elapsed_secs,
+            category,
+            message: message.into(),
+        });
+        if self.event_log.len() > 256 {
+            let drain = self.event_log.len() - 256;
+            self.event_log.drain(..drain);
+        }
+    }
+
+    pub fn latest_event_ticker(&self) -> String {
+        self.event_log
+            .last()
+            .map(|e| format!("[{}] {}", e.timestamp_hms, e.message))
+            .unwrap_or_else(|| "No events".to_string())
+    }
+
+    pub fn filtered_event_log(&self) -> Vec<&EventLogEntry> {
+        self.event_log
+            .iter()
+            .filter(|e| self.event_log_filter.is_none_or(|f| e.category == f))
+            .collect()
+    }
+
+    pub fn execute_palette_action(&mut self, action_id: &PaletteActionId) -> ShortcutOutcome {
+        let mut out = ShortcutOutcome {
+            handled: true,
+            ..Default::default()
+        };
+        match action_id {
+            PaletteActionId::RecallPresetSlot(slot) => {
+                if let Some(id) = self.trigger_preset_slot(*slot) {
+                    self.log_event(
+                        EventCategory::Preset,
+                        format!("Preset {id} recalled via palette"),
+                    );
+                    out.commands.push(ShellCommand::RecallPreset(id));
+                }
+            }
+            PaletteActionId::TogglePresetList => {
+                self.preset_list_open = !self.preset_list_open;
+            }
+            PaletteActionId::OpenPanel(pid) => {
+                self.panel_host.open_panel(*pid);
+                self.active_panel = pid.key().to_string();
+                out.panel_sync_needed = true;
+            }
+            PaletteActionId::ToggleDetachPanel => {
+                let d = !self.panel_host.detached;
+                self.panel_host.set_detached(d);
+                out.commands.push(ShellCommand::SetSidePanelDetached(d));
+                out.panel_sync_needed = true;
+            }
+            PaletteActionId::SelectBank(bank) => {
+                self.select_bank(*bank);
+                out.panel_sync_needed = true;
+            }
+            PaletteActionId::SessionSave => {
+                self.session_dirty = false;
+                self.log_event(
+                    EventCategory::Session,
+                    format!("Session saved ({})", self.session_name),
+                );
+                out.commands.push(ShellCommand::SessionSave);
+            }
+            PaletteActionId::SessionOpen => {
+                self.log_event(
+                    EventCategory::Session,
+                    format!("Session open requested ({})", self.session_name),
+                );
+                out.commands.push(ShellCommand::SessionOpen);
+            }
+            PaletteActionId::Undo => {
+                self.log_event(EventCategory::System, "Undo step executed");
+                out.commands.push(ShellCommand::Undo);
+            }
+            PaletteActionId::Redo => {
+                self.log_event(EventCategory::System, "Redo step executed");
+                out.commands.push(ShellCommand::Redo);
+            }
+            PaletteActionId::ToggleSurfaceLock => {
+                let locked = !self.surface_locked;
+                self.surface_locked = locked;
+                self.log_event(
+                    EventCategory::System,
+                    if locked {
+                        "Surface Lock ENGAGED"
+                    } else {
+                        "Surface Lock UNLOCKED"
+                    },
+                );
+                out.commands.push(ShellCommand::SetSurfaceLock(locked));
+            }
+            PaletteActionId::ToggleTalkback => {
+                let tb = !self.talkback_active;
+                self.talkback_active = tb;
+                self.log_event(
+                    EventCategory::Mute,
+                    if tb {
+                        "Talkback engaged"
+                    } else {
+                        "Talkback off"
+                    },
+                );
+                out.commands.push(ShellCommand::SetTalkback(tb));
+            }
+            PaletteActionId::RenameSelectedChannel => {
+                let idx = self
+                    .selected_channel_idx
+                    .min(self.strips.len().saturating_sub(1));
+                let cur = self
+                    .strips
+                    .get(idx)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                self.rename_draft = Some((idx, cur));
+            }
+            PaletteActionId::CycleMeterMode => {
+                let next = self.broadcast_meter_mode.next();
+                self.set_all_output_meter_modes(next);
+                self.log_event(
+                    EventCategory::System,
+                    format!("Meter mode: {}", next.label()),
+                );
+            }
+            PaletteActionId::ExportEventLogObs => {
+                let text = export_event_log_obs_chapters(&self.event_log);
+                self.last_exported_log_summary =
+                    format!("Exported {} OBS chapter lines", text.lines().count());
+                out.commands.push(ShellCommand::ExportEventLogObs);
+            }
+            PaletteActionId::ExportEventLogCsv => {
+                let text = export_event_log_csv(&self.event_log);
+                self.last_exported_log_summary = format!(
+                    "Exported {} CSV rows",
+                    text.lines().count().saturating_sub(1)
+                );
+                out.commands.push(ShellCommand::ExportEventLogCsv);
+            }
+            PaletteActionId::RequestRefresh => {
+                out.commands.push(ShellCommand::RequestStateRefresh);
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -1338,6 +2135,160 @@ mod tests {
         st.panel_host.set_detached(false);
         assert!(!st.panel_host.detached);
         assert_eq!(st.panel_host.docked_width_px(), 760.0);
+    }
+
+    #[test]
+    fn command_palette_reaches_every_action_and_filters_cleanly() {
+        let mut st = DesktopShellState::default();
+        let all = build_command_registry(&st);
+        assert!(all.len() >= 25);
+        for &pid in &SidePanelId::ALL {
+            assert!(
+                all.iter().any(|a| a.id == PaletteActionId::OpenPanel(pid)),
+                "panel {:?} missing from command palette",
+                pid
+            );
+        }
+        assert!(all.iter().any(|a| a.id == PaletteActionId::SessionSave));
+        assert!(all
+            .iter()
+            .any(|a| a.id == PaletteActionId::ToggleSurfaceLock));
+        assert!(all
+            .iter()
+            .any(|a| a.id == PaletteActionId::RenameSelectedChannel));
+        assert!(all
+            .iter()
+            .any(|a| a.id == PaletteActionId::ExportEventLogObs));
+
+        let filtered = filter_palette_actions(&all, "loudness");
+        assert!(filtered
+            .iter()
+            .any(|a| a.id == PaletteActionId::OpenPanel(SidePanelId::Loudness)));
+
+        // Execute palette action and confirm state changes cleanly
+        let exec = st.execute_palette_action(&PaletteActionId::OpenPanel(SidePanelId::EventLog));
+        assert!(exec.panel_sync_needed);
+        assert_eq!(st.panel_host.active_tab, SidePanelId::EventLog);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_and_event_log_exports_work_per_spec() {
+        let mut st = DesktopShellState::default();
+        let ctrl = ShortcutModifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        // Ctrl+K toggles command palette
+        let o = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('k'), ctrl, true);
+        assert!(o.handled && st.command_palette.open);
+        let o2 = dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Escape,
+            ShortcutModifiers::default(),
+            true,
+        );
+        assert!(o2.handled && !st.command_palette.open);
+
+        // Ctrl+S, Ctrl+O, Ctrl+Z, Ctrl+Y, Ctrl+L
+        let s = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('s'), ctrl, true);
+        assert!(matches!(
+            s.commands.first(),
+            Some(ShellCommand::SessionSave)
+        ));
+        let o = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('o'), ctrl, true);
+        assert!(matches!(
+            o.commands.first(),
+            Some(ShellCommand::SessionOpen)
+        ));
+        let z = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('z'), ctrl, true);
+        assert!(matches!(z.commands.first(), Some(ShellCommand::Undo)));
+        let y = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('y'), ctrl, true);
+        assert!(matches!(y.commands.first(), Some(ShellCommand::Redo)));
+        let l = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('l'), ctrl, true);
+        assert!(st.surface_locked);
+        assert!(matches!(
+            l.commands.first(),
+            Some(ShellCommand::SetSurfaceLock(true))
+        ));
+
+        // Ctrl+1..9 recalls preset
+        let p2 = dispatch_keyboard_shortcut(&mut st, ShortcutKey::Char('2'), ctrl, true);
+        assert!(st.presets[1].active);
+        assert!(matches!(
+            p2.commands.first(),
+            Some(ShellCommand::RecallPreset(_))
+        ));
+
+        // F2 inline rename
+        let f2 = dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::F2,
+            ShortcutModifiers::default(),
+            true,
+        );
+        assert!(f2.handled && st.rename_draft.is_some());
+        dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Backspace,
+            ShortcutModifiers::default(),
+            true,
+        );
+        dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Char('X'),
+            ShortcutModifiers::default(),
+            true,
+        );
+        let commit = dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Enter,
+            ShortcutModifiers::default(),
+            true,
+        );
+        assert!(matches!(
+            commit.commands.first(),
+            Some(ShellCommand::RenameChannel { ch_1_based: 1, .. })
+        ));
+
+        // Space momentary talkback only when setting allows
+        st.talkback_space_shortcut_enabled = false;
+        dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Space,
+            ShortcutModifiers::default(),
+            true,
+        );
+        assert!(!st.talkback_active);
+        st.talkback_space_shortcut_enabled = true;
+        let td = dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Space,
+            ShortcutModifiers::default(),
+            true,
+        );
+        assert!(
+            st.talkback_active
+                && matches!(td.commands.first(), Some(ShellCommand::SetTalkback(true)))
+        );
+        let tu = dispatch_keyboard_shortcut(
+            &mut st,
+            ShortcutKey::Space,
+            ShortcutModifiers::default(),
+            false,
+        );
+        assert!(
+            !st.talkback_active
+                && matches!(tu.commands.first(), Some(ShellCommand::SetTalkback(false)))
+        );
+
+        // CREATOR CF-7 exports (OBS chapters + CSV)
+        let obs = export_event_log_obs_chapters(&st.event_log);
+        assert!(obs.contains("00:00:00 [SESSION]"));
+        assert!(obs.contains("[PRESET]"));
+        let csv = export_event_log_csv(&st.event_log);
+        assert!(csv.starts_with("timestamp,elapsed_secs,category,message\n"));
+        assert!(csv.contains("Talkback engaged"));
     }
 }
 

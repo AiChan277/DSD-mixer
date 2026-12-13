@@ -2,9 +2,10 @@ use crate::fonts::{embedded_typefaces, make_font};
 use crate::meter::draw_stereo_meter;
 use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
-    calc_snapped_strip_bay_layout, find_first_overlap, ActiveSurfaceView, BankTab,
-    DesktopShellState, LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback,
-    SidePanelId,
+    build_command_registry, calc_snapped_strip_bay_layout, dispatch_keyboard_shortcut,
+    filter_palette_actions, find_first_overlap, ActiveSurfaceView, BankTab, DesktopShellState,
+    LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback, ShortcutKey,
+    ShortcutModifiers, SidePanelId,
 };
 use crate::side_panel::{build_side_panel_host, sync_side_panel_host_ui, SidePanelHostTarget};
 use crate::snapshot::{render_offscreen_snapshot_png, SnapshotResult};
@@ -221,67 +222,291 @@ impl View for MasterBayView {
 
 struct StatusFooterView {
     state: Rc<RefCell<DesktopShellState>>,
+    panel_target: Rc<RefCell<SidePanelHostTarget>>,
 }
 
 impl StatusFooterView {
-    fn new(cx: &mut Context, state: Rc<RefCell<DesktopShellState>>) -> Handle<'_, Self> {
-        Self { state }
-            .build(cx, |_| {})
-            .background_color(to_vizia_color(shell::BG_PANEL))
+    fn new(
+        cx: &mut Context,
+        state: Rc<RefCell<DesktopShellState>>,
+        panel_target: Rc<RefCell<SidePanelHostTarget>>,
+    ) -> Handle<'_, Self> {
+        Self {
+            state,
+            panel_target,
+        }
+        .build(cx, |_| {})
+        .background_color(to_vizia_color(shell::BG_PANEL))
     }
-}
 
-impl View for StatusFooterView {
-    fn draw(&self, cx: &mut DrawContext, canvas: &Canvas) {
-        let b = cx.bounds();
-        let scale = (cx.scale_factor()).max(1.0);
-        let st = self.state.borrow();
+    fn compute_footer_zones(
+        b: BoundingBox,
+        scale: f32,
+        st: &DesktopShellState,
+    ) -> (Rect, Rect, Rect) {
         let tf = embedded_typefaces();
-        let font_mono = make_font(&tf.mono_medium, 11.0 * scale);
-
-        let mut fill = Paint::default();
-        fill.set_color(to_skia_color(shell::BG_PANEL));
-        canvas.draw_rect(Rect::from_xywh(b.x, b.y, b.w, b.h), &fill);
-
-        let mut stroke = Paint::default();
-        stroke.set_color(to_skia_color(shell::LINE));
-        stroke.set_stroke_width(1.0 * scale);
-        canvas.draw_line(
-            Point::new(b.x, b.y + 0.5),
-            Point::new(b.x + b.w, b.y + 0.5),
-            &stroke,
+        let font_mono = make_font(&tf.mono_medium, 10.0 * scale);
+        let tp = Paint::default();
+        let audio_lbl = format!(
+            "{} Hz | {} smp | {} | LAT {:.1} ms",
+            st.sample_rate_hz, st.block_size, st.backend_name, st.latency_ms
+        );
+        let (_, ab) = font_mono.measure_str(&audio_lbl, Some(&tp));
+        let audio_r = Rect::from_xywh(
+            b.x + 8.0 * scale,
+            b.y + 3.0 * scale,
+            ab.width() + 10.0 * scale,
+            b.h - 6.0 * scale,
         );
 
-        let mut tp = Paint::default();
-        tp.set_anti_alias(true);
-        tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
-        let left_str = format!(
-            "{} Hz | {} smp | Remote: {} client(s) | {}",
-            st.sample_rate_hz, st.block_size, st.remote_clients, st.link_status
-        );
-        canvas.draw_str(
-            &left_str,
-            Point::new(b.x + 12.0 * scale, b.y + b.h * 0.5 + 4.0 * scale),
-            &font_mono,
-            &tp,
-        );
-
+        let pal_lbl = "PALETTE (Ctrl+K)";
+        let (_, pb) = font_mono.measure_str(pal_lbl, Some(&tp));
         let sess = if st.session_dirty {
             format!("{} *", st.session_name)
         } else {
             st.session_name.clone()
         };
         let (_, sb) = font_mono.measure_str(&sess, Some(&tp));
+        let right_reserved = pb.width() + 20.0 * scale + sb.width() + 20.0 * scale;
+
+        let pal_r = Rect::from_xywh(
+            (b.x + b.w - sb.width() - pb.width() - 34.0 * scale).max(audio_r.right + 12.0 * scale),
+            b.y + 3.0 * scale,
+            pb.width() + 14.0 * scale,
+            b.h - 6.0 * scale,
+        );
+
+        let ticker_left = audio_r.right + 170.0 * scale;
+        let ticker_w = (b.x + b.w - right_reserved - ticker_left - 8.0 * scale).max(60.0 * scale);
+        let ticker_r = Rect::from_xywh(ticker_left, b.y + 3.0 * scale, ticker_w, b.h - 6.0 * scale);
+        (audio_r, ticker_r, pal_r)
+    }
+}
+
+impl View for StatusFooterView {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|win_ev, _| {
+            let b = cx.bounds();
+            let scale = cx.scale_factor().max(1.0);
+            let pt = Point::new(cx.mouse().cursor_x, cx.mouse().cursor_y);
+            let (audio_r, ticker_r, pal_r) = {
+                let st = self.state.borrow();
+                Self::compute_footer_zones(b, scale, &st)
+            };
+            match win_ev {
+                WindowEvent::MouseMove(_, _) => {
+                    let over = audio_r.contains(pt);
+                    let mut st = self.state.borrow_mut();
+                    if st.latency_hover != over {
+                        st.latency_hover = over;
+                        cx.needs_redraw();
+                    }
+                }
+                WindowEvent::MouseDown(MouseButton::Left) => {
+                    if ticker_r.contains(pt) {
+                        let mut st = self.state.borrow_mut();
+                        st.panel_host.open_panel(SidePanelId::EventLog);
+                        st.active_panel = SidePanelId::EventLog.key().to_string();
+                        sync_side_panel_host_ui(cx, &self.panel_target.borrow(), &st);
+                    } else if pal_r.contains(pt) {
+                        let mut st = self.state.borrow_mut();
+                        st.command_palette.open = !st.command_palette.open;
+                        st.command_palette.query.clear();
+                        st.command_palette.selected_idx = 0;
+                        cx.needs_redraw();
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn draw(&self, cx: &mut DrawContext, canvas: &Canvas) {
+        let b = cx.bounds();
+        let scale = (cx.scale_factor()).max(1.0);
+        let st = self.state.borrow();
+        let tf = embedded_typefaces();
+        let font_mono = make_font(&tf.mono_medium, 10.0 * scale);
+        let r_px = 3.0 * scale;
+
+        let mut fill = Paint::default();
+        fill.set_anti_alias(true);
+        fill.set_color(to_skia_color(shell::BG_PANEL));
+        canvas.draw_rect(Rect::from_xywh(b.x, b.y, b.w, b.h), &fill);
+
+        let mut stroke = Paint::default();
+        stroke.set_anti_alias(true);
+        stroke.set_style(PaintStyle::Stroke);
+        stroke.set_stroke_width(1.0 * scale);
+        stroke.set_color(to_skia_color(shell::LINE));
+        canvas.draw_line(
+            Point::new(b.x, b.y + 0.5),
+            Point::new(b.x + b.w, b.y + 0.5),
+            &stroke,
+        );
+
+        let (audio_r, ticker_r, pal_r) = Self::compute_footer_zones(b, scale, &st);
+        let mut tp = Paint::default();
+        tp.set_anti_alias(true);
+        tp.set_color(to_skia_color(if st.latency_hover {
+            shell::ACCENT
+        } else {
+            shell::TEXT_SECONDARY
+        }));
+        let audio_lbl = format!(
+            "{} Hz | {} smp | {} | LAT {:.1} ms",
+            st.sample_rate_hz, st.block_size, st.backend_name, st.latency_ms
+        );
+        canvas.draw_str(
+            &audio_lbl,
+            Point::new(audio_r.left + 4.0 * scale, b.y + b.h * 0.5 + 3.5 * scale),
+            &font_mono,
+            &tp,
+        );
+
+        // Remote server state (port/TLS/clients) + OBS/VTS + Lock/TB
+        let mut rx = audio_r.right + 10.0 * scale;
+        let tls_lbl = if st.remote_tls { "TLS" } else { "NO-TLS" };
+        let remote_str = format!(":{} {} {}c", st.remote_port, tls_lbl, st.remote_clients);
+        tp.set_color(to_skia_color(if st.remote_clients > 0 {
+            shell::STATE_OK
+        } else {
+            shell::TEXT_SECONDARY
+        }));
+        canvas.draw_str(
+            &remote_str,
+            Point::new(rx, b.y + b.h * 0.5 + 3.5 * scale),
+            &font_mono,
+            &tp,
+        );
+        let (_, rsb) = font_mono.measure_str(&remote_str, Some(&tp));
+        rx += rsb.width() + 10.0 * scale;
+
+        let obs_vts = format!(
+            "OBS:{} VTS:{}",
+            if st.obs_connected { "ON" } else { "OFF" },
+            if st.vts_connected { "ON" } else { "OFF" }
+        );
+        tp.set_color(to_skia_color(if st.obs_connected || st.vts_connected {
+            shell::STATE_INFO
+        } else {
+            shell::TEXT_DISABLED
+        }));
+        if rx + 85.0 * scale < ticker_r.right {
+            canvas.draw_str(
+                &obs_vts,
+                Point::new(rx, b.y + b.h * 0.5 + 3.5 * scale),
+                &font_mono,
+                &tp,
+            );
+            rx += 94.0 * scale;
+        }
+
+        // Event log ticker chip (clickable -> opens 5.10 Event Log)
+        let eff_ticker = Rect::from_xywh(
+            rx.max(ticker_r.left),
+            ticker_r.top,
+            (pal_r.left - 8.0 * scale - rx.max(ticker_r.left)).max(40.0 * scale),
+            ticker_r.height(),
+        );
+        if eff_ticker.width() >= 90.0 * scale {
+            fill.set_color(to_skia_color(shell::BG_BASE));
+            canvas.draw_rrect(RRect::new_rect_xy(eff_ticker, r_px, r_px), &fill);
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            let msg = format!("LOG {}", st.latest_event_ticker());
+            let show = if msg.len() > 42 {
+                format!("{}...", &msg[..39])
+            } else {
+                msg
+            };
+            canvas.draw_str(
+                &show,
+                Point::new(eff_ticker.left + 6.0 * scale, b.y + b.h * 0.5 + 3.5 * scale),
+                &font_mono,
+                &tp,
+            );
+        }
+
+        // Ctrl+K Command Palette pill
+        fill.set_color(to_skia_color(if st.command_palette.open {
+            shell::ACCENT
+        } else {
+            shell::SURFACE_KEY
+        }));
+        canvas.draw_rrect(RRect::new_rect_xy(pal_r, r_px, r_px), &fill);
+        tp.set_color(to_skia_color(if st.command_palette.open {
+            shell::TEXT_ON_ACCENT
+        } else {
+            shell::TEXT_PRIMARY
+        }));
+        canvas.draw_str(
+            "PALETTE (Ctrl+K)",
+            Point::new(pal_r.left + 7.0 * scale, b.y + b.h * 0.5 + 3.5 * scale),
+            &font_mono,
+            &tp,
+        );
+
+        let sess = if st.surface_locked {
+            format!("LOCKED | {}", st.session_name)
+        } else if st.session_dirty {
+            format!("{} *", st.session_name)
+        } else {
+            st.session_name.clone()
+        };
+        let (_, sb) = font_mono.measure_str(&sess, Some(&tp));
+        tp.set_color(to_skia_color(if st.surface_locked {
+            shell::STATE_WARN
+        } else {
+            shell::TEXT_SECONDARY
+        }));
         canvas.draw_str(
             &sess,
             Point::new(
-                b.x + b.w - 12.0 * scale - sb.width(),
-                b.y + b.h * 0.5 + 4.0 * scale,
+                b.x + b.w - 10.0 * scale - sb.width(),
+                b.y + b.h * 0.5 + 3.5 * scale,
             ),
             &font_mono,
             &tp,
         );
     }
+}
+
+pub fn verify_status_bar_text_bounds(
+    phys_w: f32,
+    scale: f32,
+    state: &DesktopShellState,
+) -> Option<String> {
+    let b = BoundingBox {
+        x: 0.0,
+        y: 0.0,
+        w: phys_w,
+        h: 28.0 * scale,
+    };
+    let (audio_r, ticker_r, pal_r) = StatusFooterView::compute_footer_zones(b, scale, state);
+    let rects = [
+        LabeledRect {
+            name: "status:audio".to_string(),
+            x: audio_r.left,
+            y: audio_r.top,
+            w: audio_r.width(),
+            h: audio_r.height(),
+        },
+        LabeledRect {
+            name: "status:ticker".to_string(),
+            x: ticker_r.left,
+            y: ticker_r.top,
+            w: ticker_r.width(),
+            h: ticker_r.height(),
+        },
+        LabeledRect {
+            name: "status:palette".to_string(),
+            x: pal_r.left,
+            y: pal_r.top,
+            w: pal_r.width(),
+            h: pal_r.height(),
+        },
+    ];
+    find_first_overlap(&rects).map(|(a, b)| format!("{} overlaps {}", a.name, b.name))
 }
 
 fn draw_chip(
@@ -396,47 +621,101 @@ impl View for ShellRootView {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        let map_key = |code: Code| -> Option<ShortcutKey> {
+            match code {
+                Code::KeyK => Some(ShortcutKey::Char('k')),
+                Code::KeyS => Some(ShortcutKey::Char('s')),
+                Code::KeyO => Some(ShortcutKey::Char('o')),
+                Code::KeyZ => Some(ShortcutKey::Char('z')),
+                Code::KeyY => Some(ShortcutKey::Char('y')),
+                Code::KeyL => Some(ShortcutKey::Char('l')),
+                Code::Digit1 => Some(ShortcutKey::Char('1')),
+                Code::Digit2 => Some(ShortcutKey::Char('2')),
+                Code::Digit3 => Some(ShortcutKey::Char('3')),
+                Code::Digit4 => Some(ShortcutKey::Char('4')),
+                Code::Digit5 => Some(ShortcutKey::Char('5')),
+                Code::Digit6 => Some(ShortcutKey::Char('6')),
+                Code::Digit7 => Some(ShortcutKey::Char('7')),
+                Code::Digit8 => Some(ShortcutKey::Char('8')),
+                Code::Digit9 => Some(ShortcutKey::Char('9')),
+                Code::F2 => Some(ShortcutKey::F2),
+                Code::Space => Some(ShortcutKey::Space),
+                Code::Tab => Some(ShortcutKey::Tab),
+                Code::ArrowUp => Some(ShortcutKey::Up),
+                Code::ArrowDown => Some(ShortcutKey::Down),
+                Code::Enter => Some(ShortcutKey::Enter),
+                Code::Backspace => Some(ShortcutKey::Backspace),
+                Code::Escape => Some(ShortcutKey::Escape),
+                _ => None,
+            }
+        };
+
         event.map(|win_ev, _| {
-            if let WindowEvent::KeyDown(code, _) = win_ev {
-                if *code == Code::Escape {
-                    let mut st = self.state.borrow_mut();
-                    if st.preset_list_open || st.overflow_menu_open {
-                        st.preset_list_open = false;
-                        st.overflow_menu_open = false;
-                        cx.needs_redraw();
-                    } else if st.panel_host.open {
-                        st.panel_host.close();
-                        st.active_panel.clear();
-                        drop(st);
-                        self.sync_panel_if_changed(cx);
-                    }
-                    return;
-                }
-                if cx.modifiers().ctrl() {
-                    let slot = match code {
-                        Code::Digit1 => Some(1),
-                        Code::Digit2 => Some(2),
-                        Code::Digit3 => Some(3),
-                        Code::Digit4 => Some(4),
-                        Code::Digit5 => Some(5),
-                        Code::Digit6 => Some(6),
-                        Code::Digit7 => Some(7),
-                        Code::Digit8 => Some(8),
-                        Code::Digit9 => Some(9),
-                        _ => None,
-                    };
-                    if let Some(slot_num) = slot {
-                        if let Some(id) = self.state.borrow_mut().trigger_preset_slot(slot_num) {
+            let mods = ShortcutModifiers {
+                ctrl: cx.modifiers().ctrl(),
+                shift: cx.modifiers().shift(),
+                alt: cx.modifiers().alt(),
+            };
+            match win_ev {
+                WindowEvent::KeyDown(code, _) => {
+                    if let Some(sk) = map_key(*code) {
+                        let outcome = {
+                            let mut st = self.state.borrow_mut();
+                            dispatch_keyboard_shortcut(&mut st, sk, mods, true)
+                        };
+                        for cmd in outcome.commands {
                             if let Some(ref cb) = self.on_cmd {
-                                cb(ShellCommand::RecallPreset(id));
+                                cb(cmd);
                             }
+                        }
+                        if outcome.panel_sync_needed {
+                            self.sync_panel_if_changed(cx);
+                        }
+                        if outcome.handled {
                             cx.needs_redraw();
                         }
                     }
                 }
-            }
-            if matches!(win_ev, WindowEvent::MouseUp(_) | WindowEvent::MouseDown(_)) {
-                self.sync_panel_if_changed(cx);
+                WindowEvent::KeyUp(code, _) => {
+                    if let Some(sk) = map_key(*code) {
+                        let outcome = {
+                            let mut st = self.state.borrow_mut();
+                            dispatch_keyboard_shortcut(&mut st, sk, mods, false)
+                        };
+                        for cmd in outcome.commands {
+                            if let Some(ref cb) = self.on_cmd {
+                                cb(cmd);
+                            }
+                        }
+                        if outcome.handled {
+                            cx.needs_redraw();
+                        }
+                    }
+                }
+                WindowEvent::CharInput(ch) => {
+                    if !mods.ctrl && !mods.alt {
+                        let outcome = {
+                            let mut st = self.state.borrow_mut();
+                            if st.command_palette.open || st.rename_draft.is_some() {
+                                dispatch_keyboard_shortcut(
+                                    &mut st,
+                                    ShortcutKey::Char(*ch),
+                                    mods,
+                                    true,
+                                )
+                            } else {
+                                Default::default()
+                            }
+                        };
+                        if outcome.handled {
+                            cx.needs_redraw();
+                        }
+                    }
+                }
+                WindowEvent::MouseUp(_) | WindowEvent::MouseDown(_) => {
+                    self.sync_panel_if_changed(cx);
+                }
+                _ => {}
             }
         });
     }
@@ -495,6 +774,41 @@ impl View for ShellOverlayPopover {
                 let scale = cx.scale_factor().max(1.0);
                 let pt = Point::new(cx.mouse().cursor_x, cx.mouse().cursor_y);
                 let mut st = self.state.borrow_mut();
+                if st.command_palette.open {
+                    let pw = (540.0 * scale).min(bounds.w - 32.0 * scale);
+                    let filtered = filter_palette_actions(
+                        &build_command_registry(&st),
+                        &st.command_palette.query,
+                    );
+                    let rows = filtered.len().clamp(1, 10);
+                    let row_h = 28.0 * scale;
+                    let ph = 66.0 * scale + (rows as f32) * row_h;
+                    let px = bounds.x + (bounds.w - pw) * 0.5;
+                    let py = bounds.y + 72.0 * scale;
+                    let pal_rect = Rect::from_xywh(px, py, pw, ph);
+                    if !pal_rect.contains(pt) {
+                        st.command_palette.open = false;
+                        cx.needs_redraw();
+                        return;
+                    }
+                    let rel_y = pt.y - (py + 60.0 * scale);
+                    if rel_y >= 0.0 {
+                        let idx = (rel_y / row_h) as usize;
+                        if let Some(act) = filtered.get(idx) {
+                            let exec = st.execute_palette_action(&act.id);
+                            st.command_palette.open = false;
+                            drop(st);
+                            for cmd in exec.commands {
+                                if let Some(ref cb) = self.on_cmd {
+                                    cb(cmd);
+                                }
+                            }
+                            cx.needs_redraw();
+                            return;
+                        }
+                    }
+                    return;
+                }
                 let Some((is_preset_list, rect)) = Self::panel_rect(bounds, scale, &st) else {
                     return;
                 };
@@ -580,8 +894,197 @@ impl View for ShellOverlayPopover {
         let scale = cx.scale_factor().max(1.0);
         let st = self.state.borrow();
         if let Some((is_preset_list, rect)) = Self::panel_rect(bounds, scale, &st) {
-            // Draw popover below; otherwise check output tooltip overlay.
             let _ = (is_preset_list, rect);
+        } else if st.command_palette.open {
+            drop(st);
+            let st = self.state.borrow();
+            let tf = embedded_typefaces();
+            let font_sm = make_font(&tf.inter_semibold, 11.5 * scale);
+            let font_mono = make_font(&tf.mono_medium, 10.5 * scale);
+            let r_px = (dsd_tokens::layout::CORNER_RADIUS_PX as f32) * scale;
+            let pw = (540.0 * scale).min(bounds.w - 32.0 * scale);
+            let filtered =
+                filter_palette_actions(&build_command_registry(&st), &st.command_palette.query);
+            let rows = filtered.len().clamp(1, 10);
+            let row_h = 28.0 * scale;
+            let ph = 66.0 * scale + (rows as f32) * row_h;
+            let px = bounds.x + (bounds.w - pw) * 0.5;
+            let py = bounds.y + 72.0 * scale;
+            let box_r = Rect::from_xywh(px, py, pw, ph);
+
+            let mut fill = Paint::default();
+            fill.set_anti_alias(true);
+            fill.set_color(to_skia_color(shell::BG_PANEL));
+            canvas.draw_rrect(RRect::new_rect_xy(box_r, r_px, r_px), &fill);
+
+            let mut stroke = Paint::default();
+            stroke.set_anti_alias(true);
+            stroke.set_style(PaintStyle::Stroke);
+            stroke.set_stroke_width(2.0 * scale);
+            stroke.set_color(to_skia_color(shell::ACCENT));
+            canvas.draw_rrect(RRect::new_rect_xy(box_r, r_px, r_px), &stroke);
+
+            let search_r = Rect::from_xywh(
+                px + 10.0 * scale,
+                py + 10.0 * scale,
+                pw - 20.0 * scale,
+                28.0 * scale,
+            );
+            fill.set_color(to_skia_color(shell::BG_BASE));
+            canvas.draw_rrect(RRect::new_rect_xy(search_r, r_px, r_px), &fill);
+
+            let mut tp = Paint::default();
+            tp.set_anti_alias(true);
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            let prompt = if st.command_palette.query.is_empty() {
+                "> Type a command (Esc close, Enter run)...".to_string()
+            } else {
+                format!("> {}_", st.command_palette.query)
+            };
+            canvas.draw_str(
+                &prompt,
+                Point::new(
+                    search_r.left + 8.0 * scale,
+                    search_r.center_y() + 4.0 * scale,
+                ),
+                &font_mono,
+                &tp,
+            );
+
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                format!(
+                    "{} matching actions (all features reachable)",
+                    filtered.len()
+                ),
+                Point::new(px + 12.0 * scale, py + 54.0 * scale),
+                &font_mono,
+                &tp,
+            );
+
+            let sel = st
+                .command_palette
+                .selected_idx
+                .min(filtered.len().saturating_sub(1));
+            for (idx, act) in filtered.iter().take(10).enumerate() {
+                let rr = Rect::from_xywh(
+                    px + 10.0 * scale,
+                    py + 60.0 * scale + (idx as f32) * row_h,
+                    pw - 20.0 * scale,
+                    row_h - 4.0 * scale,
+                );
+                fill.set_color(to_skia_color(if idx == sel {
+                    shell::BG_RAISED
+                } else {
+                    shell::BG_BASE
+                }));
+                canvas.draw_rrect(RRect::new_rect_xy(rr, r_px, r_px), &fill);
+                if idx == sel {
+                    stroke.set_stroke_width(2.0 * scale);
+                    stroke.set_color(to_skia_color(shell::ACCENT));
+                    canvas.draw_rrect(RRect::new_rect_xy(rr, r_px, r_px), &stroke);
+                }
+                tp.set_color(to_skia_color(shell::ACCENT));
+                canvas.draw_str(
+                    act.category,
+                    Point::new(rr.left + 8.0 * scale, rr.center_y() + 4.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    &act.label,
+                    Point::new(rr.left + 84.0 * scale, rr.center_y() + 4.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                if !act.shortcut.is_empty() {
+                    let (_, sb) = font_mono.measure_str(act.shortcut, Some(&tp));
+                    tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+                    canvas.draw_str(
+                        act.shortcut,
+                        Point::new(
+                            rr.right - 8.0 * scale - sb.width(),
+                            rr.center_y() + 4.0 * scale,
+                        ),
+                        &font_mono,
+                        &tp,
+                    );
+                }
+            }
+            return;
+        } else if let Some((ch_idx, ref draft)) = st.rename_draft {
+            let tf = embedded_typefaces();
+            let font_sm = make_font(&tf.inter_semibold, 11.5 * scale);
+            let font_mono = make_font(&tf.mono_medium, 11.0 * scale);
+            let r_px = 4.0 * scale;
+            let w = 320.0 * scale;
+            let h = 68.0 * scale;
+            let r = Rect::from_xywh(
+                bounds.x + (bounds.w - w) * 0.5,
+                bounds.y + 88.0 * scale,
+                w,
+                h,
+            );
+            let mut fill = Paint::default();
+            fill.set_color(to_skia_color(shell::BG_PANEL));
+            canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+            let mut stroke = Paint::default();
+            stroke.set_style(PaintStyle::Stroke);
+            stroke.set_stroke_width(2.0 * scale);
+            stroke.set_color(to_skia_color(shell::ACCENT));
+            canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &stroke);
+            let mut tp = Paint::default();
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                format!("RENAME CH {:02} (Enter save | Esc cancel)", ch_idx + 1),
+                Point::new(r.left + 10.0 * scale, r.top + 22.0 * scale),
+                &font_sm,
+                &tp,
+            );
+            tp.set_color(to_skia_color(shell::ACCENT));
+            canvas.draw_str(
+                format!("{draft}_"),
+                Point::new(r.left + 10.0 * scale, r.top + 48.0 * scale),
+                &font_mono,
+                &tp,
+            );
+            return;
+        } else if st.latency_hover && !st.latency_paths.is_empty() {
+            let tf = embedded_typefaces();
+            let font_mono = make_font(&tf.mono_medium, 10.0 * scale);
+            let lines: Vec<String> = st.latency_paths.iter().map(|p| p.summary_line()).collect();
+            let row_h = 20.0 * scale;
+            let w = 440.0 * scale;
+            let h = 16.0 * scale + (lines.len() as f32) * row_h;
+            let r = Rect::from_xywh(
+                bounds.x + 12.0 * scale,
+                bounds.y + bounds.h - 34.0 * scale - h,
+                w,
+                h,
+            );
+            let mut fill = Paint::default();
+            fill.set_color(to_skia_color(shell::BG_PANEL));
+            canvas.draw_rrect(RRect::new_rect_xy(r, 3.0 * scale, 3.0 * scale), &fill);
+            let mut stroke = Paint::default();
+            stroke.set_style(PaintStyle::Stroke);
+            stroke.set_stroke_width(1.0 * scale);
+            stroke.set_color(to_skia_color(shell::LINE));
+            canvas.draw_rrect(RRect::new_rect_xy(r, 3.0 * scale, 3.0 * scale), &stroke);
+            let mut tp = Paint::default();
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            for (idx, line) in lines.iter().enumerate() {
+                canvas.draw_str(
+                    line,
+                    Point::new(
+                        r.left + 10.0 * scale,
+                        r.top + 18.0 * scale + idx as f32 * row_h,
+                    ),
+                    &font_mono,
+                    &tp,
+                );
+            }
+            return;
         } else if let Some(out_idx) = st.hovered_output_tooltip {
             if let Some(out) = st.outputs.get(out_idx) {
                 let tip = out.format_tooltip();
@@ -1677,7 +2180,7 @@ pub fn build_live_desktop_shell_with_handles(
                 }
             }
 
-            StatusFooterView::new(cx, state.clone())
+            StatusFooterView::new(cx, state.clone(), panel_target.clone())
                 .width(Percentage(100.0))
                 .height(Pixels(28.0));
         })

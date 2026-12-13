@@ -191,7 +191,7 @@ the UI (AGENTS R-18).
   strips, de-duplicated device names. Accept: no half strip at rest in the gallery.
 - [x] **M5-08 Side panel host** (H8, UI 5). Panels instead of modal dialogs, detachable to a second
   window. Accept: faders usable with any panel open.
-- [ ] **M5-09 Status bar, event log, command palette, shortcuts** (UI 4.4, 4.5, 5.10, CREATOR CF-7).
+- [x] **M5-09 Status bar, event log, command palette, shortcuts** (UI 4.4, 4.5, 5.10, CREATOR CF-7).
   Accept: every action reachable from the palette; shortcut tests.
 - [ ] **M5-10 Panels** (UI 5.1 to 5.9). One commit per panel allowed (`M5-10a` ...). Accept: gallery per
   panel; anti-slop review list (UI 9) answered in the report.

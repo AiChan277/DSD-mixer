@@ -131,6 +131,20 @@ mod tests {
     }
 
     #[test]
+    fn status_bar_elements_never_overlap_across_widths_and_scales() {
+        let st = shell_state::DesktopShellState::default();
+        for &scale in &[1.0_f32, 1.5, 2.0] {
+            for &logical_w in &[1280.0_f32, 1440.0, 1920.0, 2560.0] {
+                let err = shell_view::verify_status_bar_text_bounds(logical_w * scale, scale, &st);
+                assert!(
+                    err.is_none(),
+                    "M5-09 status bar check failed at {logical_w}px: {err:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn routing_matrix_group_rollup_reports_check_dot_and_empty() {
         let mut matrix = shell_state::RoutingMatrixState::sample_default();
         matrix.collapsed_groups.push("Desktop & Apps".to_string());
