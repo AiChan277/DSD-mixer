@@ -2476,6 +2476,52 @@ void testPhaseAndMono()
     std::cout << "[PASS] Phase Invert and Force Mono tests passed." << std::endl;
 }
 
+static void testMultiDeviceSineFrequency()
+{
+    std::cout << "[TEST] M0-04 MultiDeviceManager::createInputSourceFor(\"Sine Wave (1 kHz)\") frequency & level..." << std::endl;
+
+    auto& mdm = dsd::MultiDeviceManager::getInstance();
+    auto src = mdm.createInputSourceFor("Sine Wave (1 kHz)");
+    CHECK(src != nullptr);
+
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 128;
+    constexpr int numBlocks = 375; // 48000 samples = 1.0 s
+    src->prepare(sampleRate, blockSize);
+
+    juce::AudioBuffer<float> buf(2, blockSize);
+    juce::AudioBuffer<float> dummyIn(2, blockSize);
+    dummyIn.clear();
+
+    int posCrossings = 0;
+    float prevSample = 0.0f;
+    float maxPeak = 0.0f;
+
+    for (int b = 0; b < numBlocks; ++b)
+    {
+        buf.clear();
+        src->readBlock(buf, dummyIn, blockSize);
+        const float* data = buf.getReadPointer(0);
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const float s = data[i];
+            maxPeak = std::max(maxPeak, std::abs(s));
+            if (prevSample <= 0.0f && s > 0.0f)
+                ++posCrossings;
+            prevSample = s;
+        }
+    }
+
+    const float db = dsd::GainProcessor::linearToDb(maxPeak);
+    std::cout << "  Measured peak=" << db << " dBFS, zero-crossings/sec=" << posCrossings << " Hz" << std::endl;
+    CHECK(maxPeak > 0.2f);
+    CHECK(std::abs(db - (-12.04f)) <= 0.15f);
+    CHECK(posCrossings >= 998 && posCrossings <= 1002);
+
+    src->releaseResources();
+    std::cout << "[PASS] MultiDeviceManager \"Sine Wave (1 kHz)\" produces 1000 Hz at -12 dBFS." << std::endl;
+}
+
 static void testDefaultBlockSizeSelection()
 {
     std::cout << "[TEST] M0-08 Default block size selection and saved-setting preservation..." << std::endl;
@@ -2563,6 +2609,7 @@ int main()
     testPadDsp();
     testDirectMonitorAndPflRouting();
     testPhaseAndMono();
+    testMultiDeviceSineFrequency();
     testDefaultBlockSizeSelection();
 
     std::cout << "=================================================" << std::endl;
