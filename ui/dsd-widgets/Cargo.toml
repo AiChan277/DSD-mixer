@@ -1,0 +1,9 @@
+[package]
+name = "dsd-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dsd-tokens = { path = "../dsd-tokens", features = ["vizia"] }
+vizia = { workspace = true }

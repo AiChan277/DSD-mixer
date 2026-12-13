@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "UI/DSDTokens.h"
 
 namespace dsd
 {
@@ -54,18 +55,18 @@ namespace dsd
         static juce::Colour getMeterYellow()     noexcept { return juce::Colour(0xffEAB308); }
         static juce::Colour getMeterRed()        noexcept { return juce::Colour(0xffEF4444); }
 
-        // Shell tokens (SPEC_UI_REWORK section 3)
-        static juce::Colour getShellBgBase()        noexcept { return juce::Colour(0xff121417); }
-        static juce::Colour getShellBgPanel()       noexcept { return juce::Colour(0xff1A1D21); }
-        static juce::Colour getShellBgRaised()      noexcept { return juce::Colour(0xff22262B); }
-        static juce::Colour getShellLine()          noexcept { return juce::Colour(0xff2E343D); }
-        static juce::Colour getShellTextPrimary()   noexcept { return juce::Colour(0xffE2E8F0); }
-        static juce::Colour getShellTextSecondary() noexcept { return juce::Colour(0xff94A3B8); }
-        static juce::Colour getShellTextDisabled()  noexcept { return juce::Colour(0xff64748B); }
-        static juce::Colour getShellAccent()        noexcept { return juce::Colour(0xffFF9100); }
-        static juce::Colour getShellStateOk()       noexcept { return juce::Colour(0xff10B981); }
-        static juce::Colour getShellStateWarn()     noexcept { return juce::Colour(0xffF59E0B); }
-        static juce::Colour getShellStateAlarm()    noexcept { return juce::Colour(0xffEF4444); }
-        static juce::Colour getShellStateInfo()     noexcept { return juce::Colour(0xff3B82F6); }
+        // Shell tokens (SPEC_UI_REWORK section 3; single source in ui/dsd-tokens/tokens.toml)
+        static juce::Colour getShellBgBase()        noexcept { return tokens::colour(tokens::shell::bg_base); }
+        static juce::Colour getShellBgPanel()       noexcept { return tokens::colour(tokens::shell::bg_panel); }
+        static juce::Colour getShellBgRaised()      noexcept { return tokens::colour(tokens::shell::bg_raised); }
+        static juce::Colour getShellLine()          noexcept { return tokens::colour(tokens::shell::line); }
+        static juce::Colour getShellTextPrimary()   noexcept { return tokens::colour(tokens::shell::text_primary); }
+        static juce::Colour getShellTextSecondary() noexcept { return tokens::colour(tokens::shell::text_secondary); }
+        static juce::Colour getShellTextDisabled()  noexcept { return tokens::colour(tokens::shell::text_disabled); }
+        static juce::Colour getShellAccent()        noexcept { return tokens::colour(tokens::shell::accent); }
+        static juce::Colour getShellStateOk()       noexcept { return tokens::colour(tokens::shell::state_ok); }
+        static juce::Colour getShellStateWarn()     noexcept { return tokens::colour(tokens::shell::state_warn); }
+        static juce::Colour getShellStateAlarm()    noexcept { return tokens::colour(tokens::shell::state_alarm); }
+        static juce::Colour getShellStateInfo()     noexcept { return tokens::colour(tokens::shell::state_info); }
     };
 } // namespace dsd

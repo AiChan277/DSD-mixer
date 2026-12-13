@@ -165,7 +165,7 @@ report.
 The JUCE UI remains the shipping UI until M5-16. Every M5 task keeps the engine fully usable without
 the UI (AGENTS R-18).
 
-- [ ] **M5-01 Token source and cargo workspace** (D9, UI 1.1, 3). `ui/dsd-tokens/tokens.toml` generating
+- [x] **M5-01 Token source and cargo workspace** (D9, UI 1.1, 3). `ui/dsd-tokens/tokens.toml` generating
   `Source/UI/DSDTokens.h` and the `dsd-tokens` crate; workspace `ui/` with crates `dsd-ui`, `dsd-link`,
   `dsd-widgets`, `dsd-tokens`; embedded Inter and JetBrains Mono; `tools/ci.ps1` runs cargo build, the
   G-UI-1 grep and G-UI-7. Accept: gates pass; JUCE strip pixels unchanged.

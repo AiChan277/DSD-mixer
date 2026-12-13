@@ -1,5 +1,6 @@
 #include "UI/PerformanceMonitorDialog.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 #include "Audio/AudioInputSource.h"
 #include "Audio/WindowAudioCapture.h"
 
@@ -152,7 +153,7 @@ namespace dsd
         // ====================================================================
         captureSectionLabel.setText("SIGNAL PATH & LATENCY DIAGNOSTICS", juce::dontSendNotification);
         captureSectionLabel.setFont(juce::FontOptions(12.0f, juce::Font::bold));
-        captureSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff9A3412));
+        captureSectionLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::warn_rust));
         addAndMakeVisible(captureSectionLabel);
 
         latencyProfileLabel.setText("Capture Cushion Profile:", juce::dontSendNotification);

@@ -6,6 +6,7 @@
 #include "Plugin/PluginManager.h"
 #include "UI/ControlServerDialog.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 #include "UI/DSDSystemTray.h"
 #include "UI/MainView.h"
 #include "UI/PerformanceMonitorDialog.h"
@@ -228,23 +229,23 @@ namespace dsd::SnapshotGallery
             void paintOverChildren(juce::Graphics& g) override
             {
                 // Draw the native-style outer frame and title bar around the dialog client area
-                g.setColour(juce::Colour(0xff20232A));
+                g.setColour(tokens::colour(tokens::legacy::preview_frame_bg));
                 g.fillRect(outerBounds.getX(), outerBounds.getY(), outerBounds.getWidth(), clientBounds.getY() - outerBounds.getY());
                 g.fillRect(outerBounds.getX(), clientBounds.getY(), clientBounds.getX() - outerBounds.getX(), outerBounds.getBottom() - clientBounds.getY());
                 g.fillRect(clientBounds.getRight(), clientBounds.getY(), outerBounds.getRight() - clientBounds.getRight(), outerBounds.getBottom() - clientBounds.getY());
                 g.fillRect(clientBounds.getX(), clientBounds.getBottom(), clientBounds.getWidth(), outerBounds.getBottom() - clientBounds.getBottom());
 
-                g.setColour(juce::Colour(0xff4A505C));
+                g.setColour(tokens::colour(tokens::legacy::subtitle_dark));
                 g.drawRect(outerBounds, 1);
 
                 auto titleArea = outerBounds.withHeight(clientBounds.getY() - outerBounds.getY()).reduced(10, 0);
-                g.setColour(juce::Colour(0xffE2E8F0));
+                g.setColour(tokens::colour(tokens::shell::text_primary));
                 g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
                 g.drawText("DSD Mixer - Remote Control Surface & Pairing",
                            titleArea.withTrimmedRight(32), juce::Justification::centredLeft, true);
 
                 auto closeBtn = titleArea.removeFromRight(24).reduced(2, 6);
-                g.setColour(juce::Colour(0xff94A3B8));
+                g.setColour(tokens::colour(tokens::shell::text_secondary));
                 g.drawLine(static_cast<float>(closeBtn.getX()), static_cast<float>(closeBtn.getY()),
                            static_cast<float>(closeBtn.getRight()), static_cast<float>(closeBtn.getBottom()), 1.4f);
                 g.drawLine(static_cast<float>(closeBtn.getRight()), static_cast<float>(closeBtn.getY()),
@@ -411,7 +412,7 @@ namespace dsd::SnapshotGallery
             {
                 const int ew = juce::jmax(240, eqEditor->getWidth());
                 const int eh = juce::jmax(180, eqEditor->getHeight());
-                eqEditorHost = std::make_unique<BackdropHost>(*eqEditor, juce::Colour(0xff181a1f), ew, eh);
+                eqEditorHost = std::make_unique<BackdropHost>(*eqEditor, tokens::colour(tokens::legacy::editor_window_bg), ew, eh);
             }
 
             for (const auto& scale : kScales)

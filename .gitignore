@@ -43,6 +43,7 @@
 build/
 Build/
 build-*/
+ui/target/
 
 # CMake generated files
 CMakeFiles/

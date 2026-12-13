@@ -144,6 +144,7 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Session/SceneManager.cpp
     Source/Session/AppSettings.h
     Source/Session/AppSettings.cpp
+    Source/UI/DSDTokens.h
     Source/UI/DSDLookAndFeel.h
     Source/UI/DSDLookAndFeel.cpp
     Source/UI/MeterComponent.h

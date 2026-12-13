@@ -1,4 +1,5 @@
 #include "Plugin/PluginRack.h"
+#include "UI/DSDTokens.h"
 #include "UI/WindowBounds.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <thread>
@@ -650,7 +651,7 @@ namespace dsd
     {
     public:
         PluginEditorWindow(const juce::String& title, juce::AudioProcessorEditor* editor)
-            : DocumentWindow(title, juce::Colour(0xff181a1f), DocumentWindow::closeButton, true)
+            : DocumentWindow(title, tokens::colour(tokens::legacy::editor_window_bg), DocumentWindow::closeButton, true)
         {
             setUsingNativeTitleBar(true);
             setContentOwned(editor, true);

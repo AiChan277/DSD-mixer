@@ -1,5 +1,6 @@
 #include "UI/TopBar.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 #include "UI/WindowBounds.h"
 #include "UI/RoutingMatrixDialog.h"
 #include "UI/PerformanceMonitorDialog.h"
@@ -232,14 +233,14 @@ namespace dsd
         sampleRateLabel.setText("48000 Hz", juce::dontSendNotification);
         sampleRateLabel.setJustificationType(juce::Justification::centred);
         sampleRateLabel.setFont(juce::FontOptions(10.5f));
-        sampleRateLabel.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        sampleRateLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::transparent_black));
         sampleRateLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getShellTextSecondary());
         addAndMakeVisible(sampleRateLabel);
 
         bufferSizeLabel.setText("128 smp (2.67 ms)", juce::dontSendNotification);
         bufferSizeLabel.setJustificationType(juce::Justification::centred);
         bufferSizeLabel.setFont(juce::FontOptions(10.5f));
-        bufferSizeLabel.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        bufferSizeLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::transparent_black));
         bufferSizeLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getShellTextSecondary());
         addAndMakeVisible(bufferSizeLabel);
 
@@ -254,7 +255,7 @@ namespace dsd
         cpuLoadLabel.setText("DSP: 0.0% (0.00 ms)", juce::dontSendNotification);
         cpuLoadLabel.setJustificationType(juce::Justification::centredRight);
         cpuLoadLabel.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        cpuLoadLabel.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        cpuLoadLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::transparent_black));
         cpuLoadLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getShellAccent());
         addAndMakeVisible(cpuLoadLabel);
 

@@ -1,5 +1,6 @@
 #include "UI/OutputBayPanel.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 
 namespace dsd
 {
@@ -55,9 +56,9 @@ namespace dsd
     void OutputBayPanel::paint(juce::Graphics& g)
     {
         auto bounds = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xff1C1F26));
+        g.setColour(tokens::colour(tokens::legacy::bay_bg));
         g.fillRoundedRectangle(bounds, 4.0f);
-        g.setColour(juce::Colour(0xff353A45));
+        g.setColour(tokens::colour(tokens::legacy::bay_border));
         g.drawRoundedRectangle(bounds, 4.0f, 1.2f);
     }
 }

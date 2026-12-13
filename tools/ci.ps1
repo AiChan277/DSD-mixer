@@ -538,6 +538,10 @@ function Invoke-RustUiGate
         return
     }
 
+    Invoke-NativeChecked -GateName 'tokens-sync' -Command {
+        & (Join-Path $PSScriptRoot 'generate_tokens.ps1') -Check
+    }
+
     Invoke-NativeChecked -GateName 'rust-fmt' -Command {
         cargo fmt --manifest-path $cargoToml --all -- --check
     }

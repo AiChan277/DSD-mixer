@@ -110,11 +110,11 @@ status = "owner-gated"
 
 [[dependency]]
 name = "vizia"
-version = "0.4.x (pin exact version in M5-01)"
+version = "0.5.0"
 licence = "MIT"
 purpose = "UI framework of dsd-mixer-ui (Skia rendering, winit, AccessKit); pre-1.0, kept behind dsd-widgets"
 task = "M5-01"
-status = "approved"
+status = "in-use"
 
 [[dependency]]
 name = "egui / eframe"
@@ -134,11 +134,11 @@ status = "approved"
 
 [[dependency]]
 name = "serde, serde_json"
-version = "1.x"
+version = "1.0.230, 1.0.157"
 licence = "MIT OR Apache-2.0"
 purpose = "DSDCP v2 messages and state fixtures"
 task = "M5-01"
-status = "approved"
+status = "in-use"
 
 [[dependency]]
 name = "windows (windows-rs)"

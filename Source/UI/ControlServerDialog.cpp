@@ -1,5 +1,6 @@
 #include "UI/ControlServerDialog.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 #include "Session/AppSettings.h"
 #include <juce_core/juce_core.h>
 #include <qrcodegen.hpp>
@@ -27,7 +28,7 @@ namespace dsd
 
     void ControlServerDialog::QrCodePreview::paint(juce::Graphics& g)
     {
-        g.fillAll(juce::Colours::white);
+        g.fillAll(tokens::colour(tokens::legacy::white));
         if (qrSize <= 0 || modules.size() != static_cast<size_t>(qrSize * qrSize))
             return;
 
@@ -38,7 +39,7 @@ namespace dsd
         const float ox = (static_cast<float>(getWidth()) - avail) * 0.5f;
         const float oy = (static_cast<float>(getHeight()) - avail) * 0.5f;
 
-        g.setColour(juce::Colours::black);
+        g.setColour(tokens::colour(tokens::legacy::black));
         for (int y = 0; y < qrSize; ++y)
         {
             for (int x = 0; x < qrSize; ++x)
@@ -58,12 +59,12 @@ namespace dsd
         // 1. Header
         titleLabel.setText("DSD CONTROL SURFACE - SERVER & PAIRING", juce::dontSendNotification);
         titleLabel.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        titleLabel.setColour(juce::Label::textColourId, juce::Colour(0xff1A1D24));
+        titleLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::title_dark));
         addAndMakeVisible(titleLabel);
 
         subtitleLabel.setText("DSDCP v1 WebSocket Remote Control for Samsung Galaxy A9 and Touch Devices", juce::dontSendNotification);
         subtitleLabel.setFont(juce::FontOptions(11.0f));
-        subtitleLabel.setColour(juce::Label::textColourId, juce::Colour(0xff4A505C));
+        subtitleLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::subtitle_dark));
         addAndMakeVisible(subtitleLabel);
 
         // Server Status Badge
@@ -78,15 +79,15 @@ namespace dsd
         // Port Configuration
         portLabel.setText("PORT:", juce::dontSendNotification);
         portLabel.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-        portLabel.setColour(juce::Label::textColourId, juce::Colour(0xff2A2D33));
+        portLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::metal::text_primary));
         addAndMakeVisible(portLabel);
 
         portEditor.setText(juce::String(serverRef.getPort()), juce::dontSendNotification);
         portEditor.setFont(juce::FontOptions(12.0f));
         portEditor.setInputRestrictions(5, "0123456789");
-        portEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff12141A));
-        portEditor.setColour(juce::TextEditor::textColourId, juce::Colours::white);
-        portEditor.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff2E323C));
+        portEditor.setColour(juce::TextEditor::backgroundColourId, tokens::colour(tokens::legacy::input_bg));
+        portEditor.setColour(juce::TextEditor::textColourId, tokens::colour(tokens::legacy::white));
+        portEditor.setColour(juce::TextEditor::outlineColourId, tokens::colour(tokens::legacy::input_border));
         addAndMakeVisible(portEditor);
 
         applyPortBtn.onClick = [this]() { applyPort(); };
@@ -100,12 +101,12 @@ namespace dsd
 
         bindLabel.setText("INTERFACE:", juce::dontSendNotification);
         bindLabel.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        bindLabel.setColour(juce::Label::textColourId, juce::Colour(0xff2A2D33));
+        bindLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::metal::text_primary));
         addAndMakeVisible(bindLabel);
 
-        bindInterfaceCombo.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff12141A));
-        bindInterfaceCombo.setColour(juce::ComboBox::textColourId, juce::Colours::white);
-        bindInterfaceCombo.setColour(juce::ComboBox::outlineColourId, juce::Colour(0xff2E323C));
+        bindInterfaceCombo.setColour(juce::ComboBox::backgroundColourId, tokens::colour(tokens::legacy::input_bg));
+        bindInterfaceCombo.setColour(juce::ComboBox::textColourId, tokens::colour(tokens::legacy::white));
+        bindInterfaceCombo.setColour(juce::ComboBox::outlineColourId, tokens::colour(tokens::legacy::input_border));
         bindInterfaceCombo.onChange = [this]() { applyBindInterface(); };
         addAndMakeVisible(bindInterfaceCombo);
         populateBindInterfaces();
@@ -113,14 +114,14 @@ namespace dsd
         ipAddressesLabel.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain));
         ipAddressesLabel.setJustificationType(juce::Justification::topLeft);
         ipAddressesLabel.setBorderSize(juce::BorderSize<int>(6, 8, 6, 8));
-        ipAddressesLabel.setColour(juce::Label::textColourId, juce::Colour(0xff3FB950));
-        ipAddressesLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0D1117));
-        ipAddressesLabel.setColour(juce::Label::outlineColourId, juce::Colour(0xff21262D));
+        ipAddressesLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::terminal_green));
+        ipAddressesLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::terminal_bg));
+        ipAddressesLabel.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::terminal_border));
         addAndMakeVisible(ipAddressesLabel);
 
         instructionLabel.setText("Ensure the Samsung Galaxy A9 is connected to the same local Wi-Fi or USB network.\nEnter one of the above WebSocket URLs in the A9 control client.", juce::dontSendNotification);
         instructionLabel.setFont(juce::FontOptions(10.5f));
-        instructionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff3E434D));
+        instructionLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::instruction_dark));
         addAndMakeVisible(instructionLabel);
 
         addAndMakeVisible(qrPreview);
@@ -128,14 +129,14 @@ namespace dsd
         // 3. PIN Pairing Section
         pinSectionLabel.setText("SECURITY & PIN PAIRING", juce::dontSendNotification);
         pinSectionLabel.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-        pinSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff9A3412));
+        pinSectionLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::warn_rust));
         addAndMakeVisible(pinSectionLabel);
 
         pinDisplayLabel.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 24.0f, juce::Font::bold));
         pinDisplayLabel.setJustificationType(juce::Justification::centred);
-        pinDisplayLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff161B22));
-        pinDisplayLabel.setColour(juce::Label::outlineColourId, juce::Colour(0xffD29922));
-        pinDisplayLabel.setColour(juce::Label::textColourId, juce::Colour(0xffE3B341));
+        pinDisplayLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::pin_card_bg));
+        pinDisplayLabel.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::amber_border));
+        pinDisplayLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::amber_text));
         addAndMakeVisible(pinDisplayLabel);
 
         regenPinBtn.onClick = [this]() { generateNewRandomPin(); };
@@ -143,10 +144,10 @@ namespace dsd
 
         customPinEditor.setFont(juce::FontOptions(12.0f));
         customPinEditor.setInputRestrictions(12, "0123456789");
-        customPinEditor.setTextToShowWhenEmpty("6-12 digit PIN", juce::Colour(0xff6E7681));
-        customPinEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff12141A));
-        customPinEditor.setColour(juce::TextEditor::textColourId, juce::Colours::white);
-        customPinEditor.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff2E323C));
+        customPinEditor.setTextToShowWhenEmpty("6-12 digit PIN", tokens::colour(tokens::legacy::muted_slate));
+        customPinEditor.setColour(juce::TextEditor::backgroundColourId, tokens::colour(tokens::legacy::input_bg));
+        customPinEditor.setColour(juce::TextEditor::textColourId, tokens::colour(tokens::legacy::white));
+        customPinEditor.setColour(juce::TextEditor::outlineColourId, tokens::colour(tokens::legacy::input_border));
         addAndMakeVisible(customPinEditor);
 
         setPinBtn.onClick = [this]() { applyCustomPin(); };
@@ -161,9 +162,9 @@ namespace dsd
         noClientsLabel.setText("No remote devices currently connected.\nOpen the A9 control interface and enter the pairing PIN above.", juce::dontSendNotification);
         noClientsLabel.setFont(juce::FontOptions(11.5f));
         noClientsLabel.setJustificationType(juce::Justification::centred);
-        noClientsLabel.setColour(juce::Label::textColourId, juce::Colour(0xff6E7681));
-        noClientsLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0D1117));
-        noClientsLabel.setColour(juce::Label::outlineColourId, juce::Colour(0xff21262D));
+        noClientsLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::muted_slate));
+        noClientsLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::terminal_bg));
+        noClientsLabel.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::terminal_border));
         addAndMakeVisible(noClientsLabel);
 
         clientsViewport.setViewedComponent(&clientsContainer, false);
@@ -172,15 +173,15 @@ namespace dsd
 
         failedAuthSectionLabel.setText("FAILED AUTHENTICATION LOG", juce::dontSendNotification);
         failedAuthSectionLabel.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-        failedAuthSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff9A3412));
+        failedAuthSectionLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::warn_rust));
         addAndMakeVisible(failedAuthSectionLabel);
 
         failedAuthLogLabel.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.5f, juce::Font::plain));
         failedAuthLogLabel.setJustificationType(juce::Justification::topLeft);
         failedAuthLogLabel.setBorderSize(juce::BorderSize<int>(6, 8, 6, 8));
-        failedAuthLogLabel.setColour(juce::Label::textColourId, juce::Colour(0xff94A3B8));
-        failedAuthLogLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0D1117));
-        failedAuthLogLabel.setColour(juce::Label::outlineColourId, juce::Colour(0xff21262D));
+        failedAuthLogLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::shell::text_secondary));
+        failedAuthLogLabel.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::terminal_bg));
+        failedAuthLogLabel.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::terminal_border));
         addAndMakeVisible(failedAuthLogLabel);
 
         updateStatusUI();
@@ -209,18 +210,18 @@ namespace dsd
         if (running)
         {
             serverStatusBadge.setText(juce::String::formatted("[ONLINE] SERVER RUNNING (PORT %d)", port), juce::dontSendNotification);
-            serverStatusBadge.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0F2D1A));
-            serverStatusBadge.setColour(juce::Label::outlineColourId, juce::Colour(0xff238636));
-            serverStatusBadge.setColour(juce::Label::textColourId, juce::Colour(0xff3FB950));
+            serverStatusBadge.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::badge_green_bg));
+            serverStatusBadge.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::badge_green_border));
+            serverStatusBadge.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::terminal_green));
             toggleServerBtn.setButtonText("STOP SERVER");
             toggleServerBtn.setToggleState(true, juce::dontSendNotification);
         }
         else
         {
             serverStatusBadge.setText("[OFFLINE] SERVER STOPPED", juce::dontSendNotification);
-            serverStatusBadge.setColour(juce::Label::backgroundColourId, juce::Colour(0xff3B1414));
-            serverStatusBadge.setColour(juce::Label::outlineColourId, juce::Colour(0xffDA3633));
-            serverStatusBadge.setColour(juce::Label::textColourId, juce::Colour(0xffF85149));
+            serverStatusBadge.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::badge_red_bg));
+            serverStatusBadge.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::badge_red_border));
+            serverStatusBadge.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::badge_red_text));
             toggleServerBtn.setButtonText("START SERVER");
             toggleServerBtn.setToggleState(false, juce::dontSendNotification);
         }
@@ -269,12 +270,12 @@ namespace dsd
         const int lockedCount = serverRef.getClientManager().getLockedOutAddressCount();
         if (failed.empty())
         {
-            failedAuthLogLabel.setColour(juce::Label::textColourId, juce::Colour(0xff94A3B8));
+            failedAuthLogLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::shell::text_secondary));
             failedAuthLogLabel.setText("No failed authentication attempts recorded.", juce::dontSendNotification);
         }
         else
         {
-            failedAuthLogLabel.setColour(juce::Label::textColourId, juce::Colour(0xffFCA5A5));
+            failedAuthLogLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::fail_log_red));
             juce::String logText = juce::String::formatted("Failed attempts: %d (locked addresses: %d)\n",
                                                            static_cast<int>(failed.size()), lockedCount);
             const size_t start = failed.size() > 3 ? failed.size() - 3 : 0;
@@ -377,12 +378,12 @@ namespace dsd
             {
                 row.nameLabel = std::make_unique<juce::Label>();
                 row.nameLabel->setFont(juce::FontOptions(12.0f, juce::Font::bold));
-                row.nameLabel->setColour(juce::Label::textColourId, juce::Colours::white);
+                row.nameLabel->setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::white));
                 clientsContainer.addAndMakeVisible(row.nameLabel.get());
 
                 row.idLabel = std::make_unique<juce::Label>();
                 row.idLabel->setFont(juce::FontOptions(10.0f));
-                row.idLabel->setColour(juce::Label::textColourId, juce::Colour(0xff8B949E));
+                row.idLabel->setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::muted_gray));
                 clientsContainer.addAndMakeVisible(row.idLabel.get());
 
                 row.statusBadge = std::make_unique<juce::Label>();
@@ -392,7 +393,7 @@ namespace dsd
 
                 row.subLabel = std::make_unique<juce::Label>();
                 row.subLabel->setFont(juce::FontOptions(10.0f));
-                row.subLabel->setColour(juce::Label::textColourId, juce::Colour(0xffA0A6B2));
+                row.subLabel->setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::muted_silver));
                 clientsContainer.addAndMakeVisible(row.subLabel.get());
             }
 
@@ -402,16 +403,16 @@ namespace dsd
             if (c->authenticated)
             {
                 row.statusBadge->setText("AUTH OK", juce::dontSendNotification);
-                row.statusBadge->setColour(juce::Label::backgroundColourId, juce::Colour(0xff0F2D1A));
-                row.statusBadge->setColour(juce::Label::outlineColourId, juce::Colour(0xff238636));
-                row.statusBadge->setColour(juce::Label::textColourId, juce::Colour(0xff3FB950));
+                row.statusBadge->setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::badge_green_bg));
+                row.statusBadge->setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::badge_green_border));
+                row.statusBadge->setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::terminal_green));
             }
             else
             {
                 row.statusBadge->setText("PENDING PIN", juce::dontSendNotification);
-                row.statusBadge->setColour(juce::Label::backgroundColourId, juce::Colour(0xff3B2E14));
-                row.statusBadge->setColour(juce::Label::outlineColourId, juce::Colour(0xffD29922));
-                row.statusBadge->setColour(juce::Label::textColourId, juce::Colour(0xffE3B341));
+                row.statusBadge->setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::badge_amber_bg));
+                row.statusBadge->setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::amber_border));
+                row.statusBadge->setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::amber_text));
             }
 
             juce::String subStr = "Events: " + juce::String(static_cast<int>(c->subscriptions.size()));
@@ -549,7 +550,7 @@ namespace dsd
         g.fillAll(DSDLookAndFeel::getConsoleDarkBg());
 
         // Inner panels / dividers
-        g.setColour(juce::Colour(0xff2A2E38));
+        g.setColour(tokens::colour(tokens::legacy::divider_steel));
         g.drawRect(bounds, 1.0f);
     }
 
