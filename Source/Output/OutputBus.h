@@ -101,7 +101,7 @@ namespace dsd
 
         juce::AudioBuffer<float> busBuffer;
         std::atomic<OutputSink*> activeSink{nullptr};
-        EpochReclaimer sinkReclaimer;
+        mutable EpochReclaimer sinkReclaimer;
         mutable std::mutex sinkControlMutex;
         mutable std::mutex deviceNameMutex;
         std::atomic<double> preparedSampleRate{DEFAULT_SAMPLE_RATE};

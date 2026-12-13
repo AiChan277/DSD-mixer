@@ -1672,18 +1672,8 @@ namespace dsd::control
         const auto& stats = engine_.getPerformanceStats();
         const auto recallStats = engine_.getSnapshotEngine().getRecallLatencySummary();
         const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
-        const auto sr = engine_.getCurrentSampleRate();
-        const int pdcSamples = engine_.getCompensatedLatencySamples();
-        const double pdcMs = (sr > 0.0) ? (static_cast<double>(pdcSamples) * 1000.0 / sr) : 0.0;
-        const double blockMs = engine_.getDspBlockMs();
-        const double outEstMs = engine_.getEstimatedOutputLatencyMs();
-
-        auto latObj = std::make_unique<juce::DynamicObject>();
-        latObj->setProperty("dspBlockMs", blockMs);
-        latObj->setProperty("outputEstimatedMs", outEstMs);
-        latObj->setProperty("pluginPdcSamples", pdcSamples);
-        latObj->setProperty("pluginPdcMs", pdcMs);
-        latObj->setProperty("totalInputToOutputMs", blockMs + outEstMs + pdcMs);
+        const double sr = engine_.getCurrentSampleRate();
+        const auto latencySummary = engine_.getConsoleLatencySummary();
 
         auto busesObj = std::make_unique<juce::DynamicObject>();
         busesObj->setProperty("channels", engine_.getChannelManager().getNumChannels());
@@ -1703,7 +1693,7 @@ namespace dsd::control
         infoObj->setProperty("xrunCount", static_cast<juce::int64>(stats.deadlineMissCount.load(std::memory_order_relaxed)));
         infoObj->setProperty("pdcEnabled", engine_.isPluginDelayCompensationEnabled());
         infoObj->setProperty("processedSamples", static_cast<juce::int64>(engine_.getProcessedSampleCount()));
-        infoObj->setProperty("latency", juce::var(latObj.release()));
+        infoObj->setProperty("latency", serialiseLatencyReportVar(latencySummary));
         infoObj->setProperty("buses", juce::var(busesObj.release()));
         infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
         infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));

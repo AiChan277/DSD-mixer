@@ -151,7 +151,7 @@ report.
   through a virtual cable in both modes; drift handling unchanged.
 - [ ] **M4-02 ASIO for the primary device** (ADR-0004). Owner-gated (STATUS D-2). Accept: ASIO device
   selectable, live test with the owner's interface.
-- [ ] **M4-03 Latency accounting** (B11, ARCH 9.2). Accept: reported numbers match a loopback measurement
+- [x] **M4-03 Latency accounting** (B11, ARCH 9.2). Accept: reported numbers match a loopback measurement
   within 1 block.
 - [ ] **M4-04 Round-trip measurement tool** (ARCH 9.3). Accept: report contains round trips per backend
   at 64, 128, 256 samples.

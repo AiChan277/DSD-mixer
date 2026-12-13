@@ -280,23 +280,14 @@ namespace dsd::control
                 const auto recallStats = engine_.getSnapshotEngine().getRecallLatencySummary();
                 const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
                 const double sr = engine_.getCurrentSampleRate();
-                const int pdcSamples = engine_.getCompensatedLatencySamples();
-                const double pdcMs = (sr > 0.0) ? (static_cast<double>(pdcSamples) * 1000.0 / sr) : 0.0;
-                const double blockMs = engine_.getDspBlockMs();
-                const double outEstMs = engine_.getEstimatedOutputLatencyMs();
-
-                auto latObj = std::make_unique<juce::DynamicObject>();
-                latObj->setProperty("dspBlockMs", blockMs);
-                latObj->setProperty("outputEstimatedMs", outEstMs);
-                latObj->setProperty("pluginPdcMs", pdcMs);
-                latObj->setProperty("totalInputToOutputMs", blockMs + outEstMs + pdcMs);
+                const auto latencySummary = engine_.getConsoleLatencySummary();
 
                 auto sysObj = std::make_unique<juce::DynamicObject>();
                 sysObj->setProperty("sampleRate", sr);
                 sysObj->setProperty("blockSize", engine_.getCurrentBlockSize());
                 sysObj->setProperty("dspLoadPercent", static_cast<double>(stats.currentLoadPercent.load(std::memory_order_relaxed)));
                 sysObj->setProperty("xrunCount", static_cast<juce::int64>(stats.deadlineMissCount.load(std::memory_order_relaxed)));
-                sysObj->setProperty("latency", juce::var(latObj.release()));
+                sysObj->setProperty("latency", serialiseLatencyReportVar(latencySummary));
                 sysObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
                 sysObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 

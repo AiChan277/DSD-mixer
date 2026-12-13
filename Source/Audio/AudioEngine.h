@@ -25,6 +25,66 @@
 
 namespace dsd
 {
+    struct PathLatencyBreakdown
+    {
+        int channelIndex{0};
+        int outputIndex{0};
+        double sampleRate{DEFAULT_SAMPLE_RATE};
+
+        int deviceInputLatencySamples{0};
+        int captureFifoSamples{0};
+        int blockSamples{0};
+        int pluginLatencySamples{0};
+        int pdcLatencySamples{0};
+        int limiterLookAheadSamples{0};
+        int outputFifoSamples{0};
+        int deviceOutputLatencySamples{0};
+        int userDelaySamples{0};
+
+        bool isRouted{false};
+        bool hasSecondaryInputBridge{false};
+        bool hasSecondaryOutputBridge{false};
+        bool hasAppCapture{false};
+
+        int totalSamples() const noexcept
+        {
+            return deviceInputLatencySamples
+                 + captureFifoSamples
+                 + blockSamples
+                 + pluginLatencySamples
+                 + pdcLatencySamples
+                 + limiterLookAheadSamples
+                 + outputFifoSamples
+                 + deviceOutputLatencySamples
+                 + userDelaySamples;
+        }
+
+        double samplesToMs(int samples) const noexcept
+        {
+            return (sampleRate > 0.0) ? (static_cast<double>(samples) * 1000.0 / sampleRate) : 0.0;
+        }
+
+        double totalMs() const noexcept { return samplesToMs(totalSamples()); }
+        double deviceInputLatencyMs() const noexcept { return samplesToMs(deviceInputLatencySamples); }
+        double captureFifoMs() const noexcept { return samplesToMs(captureFifoSamples); }
+        double blockMs() const noexcept { return samplesToMs(blockSamples); }
+        double pluginLatencyMs() const noexcept { return samplesToMs(pluginLatencySamples); }
+        double pdcLatencyMs() const noexcept { return samplesToMs(pdcLatencySamples); }
+        double limiterLookAheadMs() const noexcept { return samplesToMs(limiterLookAheadSamples); }
+        double outputFifoMs() const noexcept { return samplesToMs(outputFifoSamples); }
+        double deviceOutputLatencyMs() const noexcept { return samplesToMs(deviceOutputLatencySamples); }
+        double userDelayMs() const noexcept { return samplesToMs(userDelaySamples); }
+    };
+
+    struct ConsoleLatencySummary
+    {
+        PathLatencyBreakdown headlinePath;
+        std::vector<PathLatencyBreakdown> paths;
+        int minTotalSamples{0};
+        int maxTotalSamples{0};
+        bool hasActiveRoutes{false};
+    };
+
     class PresetManager;
 
     class AudioEngine : public juce::AudioIODeviceCallback
@@ -88,6 +148,11 @@ namespace dsd
         std::vector<CaptureDiagnostics> getActiveCaptureDiagnostics() const;
         double getEstimatedOutputLatencyMs() const noexcept;
         double getDspBlockMs() const noexcept;
+        void setPrimaryDeviceLatencies(int inputLatencySamples, int outputLatencySamples) noexcept;
+        int getPrimaryDeviceInputLatencySamples() const noexcept { return primaryDeviceInputLatencySamples.load(std::memory_order_relaxed); }
+        int getPrimaryDeviceOutputLatencySamples() const noexcept { return primaryDeviceOutputLatencySamples.load(std::memory_order_relaxed); }
+        PathLatencyBreakdown getPathLatencyBreakdown(int channelIndex, int outputIndex) const;
+        ConsoleLatencySummary getConsoleLatencySummary() const;
         double getDspExecutionTimeMs() const noexcept { return perfStats.processingTimeMs.load(std::memory_order_relaxed); }
 
         // Plugin delay compensation across all channels (off by default: it
@@ -166,6 +231,8 @@ namespace dsd
         EnginePerformanceStats perfStats;
         std::atomic<bool> pdcEnabled{false};
         std::atomic<int> pdcLatencySamples{0};
+        std::atomic<int> primaryDeviceInputLatencySamples{0};
+        std::atomic<int> primaryDeviceOutputLatencySamples{0};
 
         void updateDelayCompensation(const ExecutionPlan* plan) noexcept;
         void processAudioChunk(const float* const* inputChannelData,

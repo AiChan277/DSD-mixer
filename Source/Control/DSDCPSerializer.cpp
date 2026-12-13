@@ -1,4 +1,5 @@
 #include "Control/DSDCPSerializer.h"
+#include "Audio/AudioEngine.h"
 
 namespace dsd::control
 {
@@ -318,6 +319,56 @@ namespace dsd::control
         obj->setProperty("maxMs", summary.maxMs);
         obj->setProperty("upperEdgesMs", edgesArr);
         obj->setProperty("buckets", bucketsArr);
+        return juce::var(obj.release());
+    }
+
+    juce::var serialiseLatencyReportVar(const dsd::ConsoleLatencySummary& summary)
+    {
+        const auto& h = summary.headlinePath;
+        auto obj = std::make_unique<juce::DynamicObject>();
+        obj->setProperty("deviceInputSamples", h.deviceInputLatencySamples);
+        obj->setProperty("deviceInputMs", h.deviceInputLatencyMs());
+        obj->setProperty("captureFifoSamples", h.captureFifoSamples);
+        obj->setProperty("captureFifoMs", h.captureFifoMs());
+        obj->setProperty("dspBlockSamples", h.blockSamples);
+        obj->setProperty("dspBlockMs", h.blockMs());
+        obj->setProperty("pluginLatencySamples", h.pluginLatencySamples);
+        obj->setProperty("pluginLatencyMs", h.pluginLatencyMs());
+        obj->setProperty("pluginPdcSamples", h.pdcLatencySamples);
+        obj->setProperty("pluginPdcMs", h.pdcLatencyMs());
+        obj->setProperty("limiterLookAheadSamples", h.limiterLookAheadSamples);
+        obj->setProperty("limiterLookAheadMs", h.limiterLookAheadMs());
+        obj->setProperty("outputFifoSamples", h.outputFifoSamples);
+        obj->setProperty("outputFifoMs", h.outputFifoMs());
+        obj->setProperty("deviceOutputSamples", h.deviceOutputLatencySamples);
+        obj->setProperty("deviceOutputMs", h.deviceOutputLatencyMs());
+        obj->setProperty("userDelaySamples", h.userDelaySamples);
+        obj->setProperty("userDelayMs", h.userDelayMs());
+        obj->setProperty("outputEstimatedMs", h.totalMs());
+        obj->setProperty("totalInputToOutputSamples", h.totalSamples());
+        obj->setProperty("totalInputToOutputMs", h.totalMs());
+
+        juce::Array<juce::var> pathsArr;
+        for (const auto& p : summary.paths)
+        {
+            auto pObj = std::make_unique<juce::DynamicObject>();
+            pObj->setProperty("channel", p.channelIndex + 1);
+            pObj->setProperty("output", p.outputIndex + 1);
+            pObj->setProperty("routed", p.isRouted);
+            pObj->setProperty("deviceInputSamples", p.deviceInputLatencySamples);
+            pObj->setProperty("captureFifoSamples", p.captureFifoSamples);
+            pObj->setProperty("blockSamples", p.blockSamples);
+            pObj->setProperty("pluginSamples", p.pluginLatencySamples);
+            pObj->setProperty("pdcSamples", p.pdcLatencySamples);
+            pObj->setProperty("limiterSamples", p.limiterLookAheadSamples);
+            pObj->setProperty("outputFifoSamples", p.outputFifoSamples);
+            pObj->setProperty("deviceOutputSamples", p.deviceOutputLatencySamples);
+            pObj->setProperty("userDelaySamples", p.userDelaySamples);
+            pObj->setProperty("totalSamples", p.totalSamples());
+            pObj->setProperty("totalMs", p.totalMs());
+            pathsArr.add(juce::var(pObj.release()));
+        }
+        obj->setProperty("paths", pathsArr);
         return juce::var(obj.release());
     }
 

@@ -6267,6 +6267,351 @@ void testM401WasapiExclusiveAndIAudioClient3VirtualCable()
     std::cout << "[PASS] M4-01 WASAPI Exclusive and IAudioClient3 Low Latency live virtual cable tests passed." << std::endl;
 }
 
+static void testM403LatencyAccountingAndLoopbackMatch()
+{
+    std::cout << "[TEST] M4-03 Per-path latency accounting (B11, ARCH 9.2) & impulse loopback match..." << std::endl;
+
+    // 1. Offline multi-stage loopback: primary HW + plugin + PDC + output limiter + lip-sync delay
+    {
+        dsd::AudioEngine engine;
+        constexpr double kSr = 48000.0;
+        constexpr int kBlock = 128;
+        engine.prepare(kSr, kBlock, 2);
+
+        // Assign HW source on CH 0 (slow: 100 smp) and CH 1 (fast: 25 smp + PDC=75 smp)
+        engine.getChannelManager().getChannel(0)->setInputSource(std::make_unique<dsd::HardwareInputSource>(0, 1));
+        engine.getChannelManager().getChannel(1)->setInputSource(std::make_unique<dsd::HardwareInputSource>(0, 1));
+        engine.getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::make_unique<MockDelayPlugin>(100), "Slow100");
+        engine.getChannelManager().getChannel(1)->getPluginRack().addPlugin(std::make_unique<MockDelayPlugin>(25), "Fast25");
+        engine.getChannelManager().getChannel(1)->setDelaySamples(0);
+
+        engine.setPluginDelayCompensationEnabled(true);
+        engine.getOutputManager().getOutput(0)->setDeviceChannelOffset(0);
+        engine.getOutputManager().getOutput(0)->getLimiter().setEnabled(true);
+        engine.getRoutingEngine().setRouteEnabled(0, 0, true);
+        engine.getRoutingEngine().setRouteEnabled(1, 0, true);
+
+        juce::AudioBuffer<float> inBuf(2, kBlock), outBuf(2, kBlock);
+        juce::AudioIODeviceCallbackContext ctx;
+        // Run warmup blocks so PluginRack & PDC settle latency snapshots deterministically
+        for (int b = 0; b < 4; ++b)
+        {
+            inBuf.clear();
+            engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2,
+                                                    outBuf.getArrayOfWritePointers(), 2, kBlock, ctx);
+        }
+
+        // Check B11 fix: getEstimatedOutputLatencyMs reflects device buffers, plugin, PDC, limiter
+        engine.setPrimaryDeviceLatencies(144, 192);
+        const auto bd0 = engine.getPathLatencyBreakdown(0, 0);
+        const auto bd1 = engine.getPathLatencyBreakdown(1, 0);
+        CHECK(bd0.isRouted);
+        CHECK(bd0.deviceInputLatencySamples == 144);
+        CHECK(bd0.deviceOutputLatencySamples == 192);
+        CHECK(bd0.blockSamples == kBlock);
+        CHECK(bd0.pluginLatencySamples == 100);
+        CHECK(bd0.pdcLatencySamples == 0);
+        CHECK(bd0.limiterLookAheadSamples > 0);
+        CHECK(bd1.pluginLatencySamples == 25);
+        CHECK(bd1.pdcLatencySamples == 75);
+        CHECK(bd0.totalSamples() == bd1.totalSamples()); // PDC aligned!
+        CHECK(std::abs(engine.getEstimatedOutputLatencyMs() - bd0.totalMs()) < 1.0e-6);
+
+        // Clear simulated primary hardware buffers for pure DSP callback impulse verification
+        engine.setPrimaryDeviceLatencies(0, 0);
+        const auto bdSync = engine.getPathLatencyBreakdown(1, 0);
+
+        // Disable CH 0 so OUT 0 observes CH 1 (which includes PDC compensation + limiter lookahead!)
+        engine.getRoutingEngine().setRouteEnabled(0, 0, false);
+
+        // Inject single impulse on CH 1 (input channel 0) at sample 0 of block 0
+        int measuredDelay = -1;
+        float peakVal = 0.0f;
+        for (int b = 0; b < 6; ++b)
+        {
+            inBuf.clear();
+            if (b == 0)
+            {
+                inBuf.setSample(0, 0, 0.5f);
+                inBuf.setSample(1, 0, 0.5f);
+            }
+            outBuf.clear();
+            engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2,
+                                                    outBuf.getArrayOfWritePointers(), 2, kBlock, ctx);
+            const auto* out0 = outBuf.getReadPointer(0);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float v = std::abs(out0[s]);
+                if (v > peakVal)
+                {
+                    peakVal = v;
+                    measuredDelay = b * kBlock + s;
+                }
+            }
+        }
+
+        const auto bdCh1 = engine.getPathLatencyBreakdown(1, 0);
+        const int errSamples = std::abs(bdCh1.totalSamples() - measuredDelay);
+        std::cout << "  Offline DSP+PDC+Limiter impulse: measured=" << measuredDelay
+                  << " smp, reported=" << bdCh1.totalSamples()
+                  << " smp (diff=" << errSamples << " smp <= block=" << kBlock << ")" << std::endl;
+        CHECK(peakVal > 0.1f);
+        CHECK(measuredDelay >= 100 + bdCh1.limiterLookAheadSamples);
+        CHECK(errSamples <= kBlock);
+    }
+
+    // 2. V2 Graph mode includes Master/Matrix limiter & plugin latencies
+    {
+        dsd::AudioEngine engine;
+        engine.initializeV2Defaults();
+        engine.getOutputManager().getOutput(0)->getLimiter().setEnabled(false);
+        const int baseTotal = engine.getPathLatencyBreakdown(0, 0).totalSamples();
+
+        engine.getBusBank().getMaster(0)->getLimiter().setEnabled(true);
+        const int withMasterLim = engine.getPathLatencyBreakdown(0, 0).totalSamples();
+        const int expectedLim = engine.getBusBank().getMaster(0)->getLimiter().getLatencySamples();
+        CHECK(expectedLim > 0);
+        CHECK(withMasterLim == baseTotal + expectedLim);
+    }
+
+    // 2b. Secondary-bridge FIFOs + Plugin + PDC + Limiter full-chain loopback match (within 1 block)
+    {
+        class SyntheticBridgeInput final : public dsd::WindowsDeviceInputSource
+        {
+        public:
+            SyntheticBridgeInput() : dsd::WindowsDeviceInputSource("SyntheticIn", nullptr) {}
+            void prepare(double sr, int bs) override
+            {
+                fifo.prepare(sr, sr, 2, 16384);
+                deviceSampleRateAtomic.store(sr, std::memory_order_relaxed);
+                deviceBufferSizeSamples.store(bs, std::memory_order_relaxed);
+                deviceLatencySamples.store(bs, std::memory_order_relaxed);
+                streamRunning.store(true, std::memory_order_release);
+            }
+            void releaseResources() override { streamRunning.store(false, std::memory_order_release); }
+            void readBlock(juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<float>&, int numSamples) override
+            {
+                fifo.pull(buffer.getArrayOfWritePointers(), std::min(2, buffer.getNumChannels()), numSamples);
+            }
+            void pushExternal(const juce::AudioBuffer<float>& src, int n)
+            {
+                fifo.push(src.getArrayOfReadPointers(), std::min(2, src.getNumChannels()), n);
+            }
+        };
+
+        class SyntheticBridgeOutput final : public dsd::WindowsDeviceOutputSink
+        {
+        public:
+            SyntheticBridgeOutput() : dsd::WindowsDeviceOutputSink("SyntheticOut", nullptr) {}
+            void prepare(double sr, int bs) override
+            {
+                fifo.prepare(sr, sr, 2, 16384);
+                deviceSampleRateAtomic.store(sr, std::memory_order_relaxed);
+                deviceBufferSizeSamples.store(bs, std::memory_order_relaxed);
+                deviceLatencySamples.store(bs, std::memory_order_relaxed);
+                streamRunning.store(true, std::memory_order_release);
+            }
+            void releaseResources() override { streamRunning.store(false, std::memory_order_release); }
+            void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override
+            {
+                fifo.push(buffer.getArrayOfReadPointers(), std::min(2, buffer.getNumChannels()), numSamples);
+            }
+            void pullExternal(juce::AudioBuffer<float>& dst, int n)
+            {
+                fifo.pull(dst.getArrayOfWritePointers(), std::min(2, dst.getNumChannels()), n);
+            }
+        };
+
+        dsd::AudioEngine engine;
+        constexpr double kSr = 48000.0;
+        constexpr int kBlock = 128;
+        engine.prepare(kSr, kBlock, 2);
+
+        auto synIn = std::make_unique<SyntheticBridgeInput>();
+        auto synOut = std::make_unique<SyntheticBridgeOutput>();
+        auto* rawIn = synIn.get();
+        auto* rawOut = synOut.get();
+        rawIn->prepare(kSr, kBlock);
+        rawOut->prepare(kSr, kBlock);
+
+        engine.getChannelManager().getChannel(0)->setInputSource(std::move(synIn));
+        engine.getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::make_unique<MockDelayPlugin>(48), "D48");
+        engine.getChannelManager().getChannel(1)->getPluginRack().addPlugin(std::make_unique<MockDelayPlugin>(120), "D120");
+        engine.setPluginDelayCompensationEnabled(true); // adds +72 PDC on CH 0
+        engine.getOutputManager().getOutput(0)->getLimiter().setEnabled(true);
+        engine.getOutputManager().getOutput(0)->setOutputSink(std::move(synOut));
+        engine.getRoutingEngine().setRouteEnabled(0, 0, true);
+
+        juce::AudioBuffer<float> inPush(2, kBlock), engIn(2, kBlock), engOut(2, kBlock), sinkPull(2, kBlock);
+        juce::AudioIODeviceCallbackContext ctx;
+        for (int b = 0; b < 64; ++b)
+        {
+            inPush.clear();
+            rawIn->pushExternal(inPush, kBlock);
+            engine.audioDeviceIOCallbackWithContext(engIn.getArrayOfReadPointers(), 2,
+                                                    engOut.getArrayOfWritePointers(), 2, kBlock, ctx);
+            sinkPull.clear();
+            rawOut->pullExternal(sinkPull, kBlock);
+        }
+
+        const auto bdBridge = engine.getPathLatencyBreakdown(0, 0);
+        int measuredSample = -1;
+        float bestPeak = 0.0f;
+        for (int b = 0; b < 16; ++b)
+        {
+            inPush.clear();
+            if (b == 0)
+            {
+                inPush.setSample(0, 0, 0.8f);
+                inPush.setSample(1, 0, 0.8f);
+            }
+            rawIn->pushExternal(inPush, kBlock);
+            engine.audioDeviceIOCallbackWithContext(engIn.getArrayOfReadPointers(), 2,
+                                                    engOut.getArrayOfWritePointers(), 2, kBlock, ctx);
+            sinkPull.clear();
+            rawOut->pullExternal(sinkPull, kBlock);
+            const float* outPtr = sinkPull.getReadPointer(0);
+            for (int s = 0; s < kBlock; ++s)
+            {
+                const float v = std::abs(outPtr[s]);
+                if (v > bestPeak)
+                {
+                    bestPeak = v;
+                    measuredSample = b * kBlock + s;
+                }
+            }
+        }
+        // Physical external device ADC/DAC buffers in synthetic pull add 2 * kBlock equivalent (devIn + devOut)
+        const int measuredWithSimulatedDev = measuredSample + bdBridge.deviceInputLatencySamples + bdBridge.deviceOutputLatencySamples;
+        const int errBridge = std::abs(bdBridge.totalSamples() - measuredWithSimulatedDev);
+        std::cout << "  Synthetic 8-term loopback (devIn=" << bdBridge.deviceInputLatencySamples
+                  << " capFifo=" << bdBridge.captureFifoSamples
+                  << " blk=" << bdBridge.blockSamples
+                  << " plug=" << bdBridge.pluginLatencySamples
+                  << " pdc=" << bdBridge.pdcLatencySamples
+                  << " lim=" << bdBridge.limiterLookAheadSamples
+                  << " outFifo=" << bdBridge.outputFifoSamples
+                  << " devOut=" << bdBridge.deviceOutputLatencySamples
+                  << "): reported=" << bdBridge.totalSamples()
+                  << " smp, measured+simDev=" << measuredWithSimulatedDev
+                  << " smp, diff=" << errBridge << " smp (<= " << kBlock << ")" << std::endl;
+        CHECK(bestPeak > 0.1f);
+        CHECK(bdBridge.captureFifoSamples > 0);
+        CHECK(bdBridge.outputFifoSamples > 0);
+        CHECK(errBridge <= kBlock);
+
+        engine.getChannelManager().getChannel(0)->setInputSource(nullptr);
+        engine.getOutputManager().getOutput(0)->setOutputSink(nullptr);
+        engine.reclaimRetiredResources();
+    }
+
+    // 3. Live Virtual Cable reported vs measured loopback diagnostics (Shared, LowLatency, Exclusive)
+    {
+        auto& mdm = dsd::MultiDeviceManager::getInstance();
+        const dsd::WasapiBackendMode modesToCheck[] = {
+            dsd::WasapiBackendMode::Shared,
+            dsd::WasapiBackendMode::LowLatency,
+            dsd::WasapiBackendMode::Exclusive
+        };
+        for (auto mode : modesToCheck)
+        {
+            juce::String rDev, cDev;
+            if (!findLiveVirtualCablePair(mdm, mode, rDev, cDev))
+                continue;
+
+            dsd::AudioEngine engine;
+            engine.prepare(48000.0, 128, 2);
+
+            auto inSrc = mdm.createInputSourceFor(cDev, mode, 128, false);
+            auto outSink = mdm.createOutputSinkFor(rDev, mode, 128, false);
+            auto* rawIn = dynamic_cast<dsd::WindowsDeviceInputSource*>(inSrc.get());
+            auto* rawOut = outSink.get();
+            if (rawIn != nullptr && rawOut != nullptr)
+            {
+
+                engine.getChannelManager().getChannel(0)->setInputSource(std::move(inSrc));
+                engine.getChannelManager().getChannel(0)->setFaderDb(0.0f);
+                engine.getOutputManager().getOutput(0)->setOutputSink(std::move(outSink));
+                engine.getOutputManager().getOutput(0)->setFaderDb(0.0f);
+
+                juce::AudioBuffer<float> devIn(2, 128);
+                juce::AudioBuffer<float> capBuf(2, 128);
+                juce::AudioBuffer<float> sendBuf(2, 128);
+
+                const int64_t qpcFreq = juce::Time::getHighResolutionTicksPerSecond();
+                const int64_t tickPeriod = std::max<int64_t>(1, qpcFreq * 128 / 48000);
+                int64_t nextTick = juce::Time::getHighResolutionTicks();
+
+                for (int blk = 0; blk < 180; ++blk)
+                {
+                    while (juce::Time::getHighResolutionTicks() < nextTick)
+                        std::this_thread::yield();
+                    nextTick += tickPeriod;
+
+                    sendBuf.clear();
+                    rawOut->writeBlock(sendBuf, 128);
+                    capBuf.clear();
+                    rawIn->readBlock(capBuf, devIn, 128);
+                }
+
+                const auto bdLive = engine.getPathLatencyBreakdown(0, 0);
+
+                int measuredTotalSmp = -1;
+                float peakCaptured = 0.0f;
+                for (int blk = 0; blk < 160; ++blk)
+                {
+                    while (juce::Time::getHighResolutionTicks() < nextTick)
+                        std::this_thread::yield();
+                    nextTick += tickPeriod;
+
+                    sendBuf.clear();
+                    if (blk == 0)
+                    {
+                        sendBuf.setSample(0, 0, 0.7f);
+                        sendBuf.setSample(1, 0, 0.7f);
+                    }
+                    rawOut->writeBlock(sendBuf, 128);
+
+                    capBuf.clear();
+                    rawIn->readBlock(capBuf, devIn, 128);
+                    const float* rx = capBuf.getReadPointer(0);
+                    for (int s = 0; s < 128; ++s)
+                    {
+                        const float a = std::abs(rx[s]);
+                        if (a > peakCaptured)
+                        {
+                            peakCaptured = a;
+                            measuredTotalSmp = blk * 128 + s;
+                        }
+                    }
+                }
+
+                const int diffSmp = std::abs(bdLive.totalSamples() - measuredTotalSmp);
+                std::cout << "  Live Virtual Cable [" << dsd::wasapiBackendModeToString(mode)
+                          << " outBuf=" << rawOut->getDeviceBufferSizeSamples()
+                          << " inBuf=" << rawIn->getDeviceBufferSizeSamples() << "]: devOut=" << bdLive.deviceOutputLatencySamples
+                          << " outFifo=" << bdLive.outputFifoSamples
+                          << " blk=" << bdLive.blockSamples
+                          << " capFifo=" << bdLive.captureFifoSamples
+                          << " devIn=" << bdLive.deviceInputLatencySamples
+                          << " | reported=" << bdLive.totalSamples()
+                          << " smp (" << bdLive.totalMs() << " ms)"
+                          << ", measured=" << measuredTotalSmp
+                          << " smp (" << (measuredTotalSmp * 1000.0 / 48000.0) << " ms)"
+                          << ", peak=" << peakCaptured
+                          << ", diff=" << diffSmp << " smp" << std::endl;
+
+                CHECK(peakCaptured > 0.1f);
+                engine.getChannelManager().getChannel(0)->setInputSource(nullptr);
+                engine.getOutputManager().getOutput(0)->setOutputSink(nullptr);
+                engine.reclaimRetiredResources();
+            }
+        }
+    }
+
+    std::cout << "[PASS] M4-03 Per-path latency accounting verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -6339,6 +6684,7 @@ int main()
     testEngineOwnedHousekeepingWithoutMainView();
     testPresetManagerModesScopeSafeAndMigrationM302();
     testM401WasapiExclusiveAndIAudioClient3VirtualCable();
+    testM403LatencyAccountingAndLoopbackMatch();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

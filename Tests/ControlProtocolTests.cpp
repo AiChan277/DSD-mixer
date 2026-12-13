@@ -4332,6 +4332,142 @@ static void testRemoteOnlyEngineProcessM311()
     std::cout << "[PASS] M3-11 Remote-only process ran DSDCP v2 + OSC recall/fader & exited cleanly via --quit-after." << std::endl;
 }
 
+void testLatencyBreakdownTelemetryM403()
+{
+    std::cout << "[TEST] M4-03 DSDCP v2 system.info & system event per-path latency breakdown..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->setPrimaryDeviceLatencies(96, 144);
+    engine->getChannelManager().getChannel(0)->setInputSource(std::make_unique<dsd::HardwareInputSource>(0, 1));
+    auto eqPlug = dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kEqId);
+    CHECK(eqPlug != nullptr);
+    engine->getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::move(eqPlug), "EQ");
+    engine->getOutputManager().getOutput(0)->setDeviceChannelOffset(0);
+    engine->getOutputManager().getOutput(0)->getLimiter().setEnabled(true);
+    engine->getRoutingEngine().setRouteEnabled(0, 0, true);
+
+    ControlServer server(*engine, 9203);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(9203));
+
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9203");
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> open{false};
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            open = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    ws.start();
+
+    for (int i = 0; i < 60 && !open; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(open.load());
+
+    ws.sendText(R"({"type":"hello","protocol":"DSDCP","version":2,"client":{"name":"M403Tel","type":"control_surface"},"auth":{"pin":"842719"}})");
+    for (int attempt = 0; attempt < 100; ++attempt)
+    {
+        bool gotWelcome = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (msgs.size() >= 2)
+            {
+                for (const auto& s : msgs)
+                    if (s.find("welcome") != std::string::npos)
+                        gotWelcome = true;
+                if (gotWelcome)
+                    msgs.clear();
+            }
+        }
+        if (gotWelcome) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+
+    auto popSeqResponse = [&](int seq) -> DSDCPResponse
+    {
+        DSDCPResponse out;
+        for (int attempt = 0; attempt < 80; ++attempt)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (auto it = msgs.begin(); it != msgs.end(); ++it)
+                {
+                    juce::var parsed = juce::JSON::parse(juce::String(*it));
+                    if (auto* o = parsed.getDynamicObject())
+                    {
+                        if (o->getProperty("type").toString() == "response"
+                            && static_cast<int>(o->getProperty("seq")) == seq)
+                        {
+                            out.success = static_cast<bool>(o->getProperty("ok"));
+                            out.data = o->getProperty("result");
+                            msgs.erase(it);
+                            return out;
+                        }
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        return out;
+    };
+
+    ws.sendText(R"({"type":"command","seq":1,"method":"system.info","params":{}})");
+    const auto sysResp = popSeqResponse(1);
+    CHECK(sysResp.success);
+    const auto lat = sysResp.data["latency"];
+    CHECK(static_cast<int>(lat["deviceInputSamples"]) == 96);
+    CHECK(static_cast<int>(lat["deviceOutputSamples"]) == 144);
+    CHECK(static_cast<int>(lat["dspBlockSamples"]) == 128);
+    const int limSmp = engine->getOutputManager().getOutput(0)->getLimiter().getLatencySamples();
+    CHECK(limSmp > 0);
+    CHECK(static_cast<int>(lat["limiterLookAheadSamples"]) == limSmp);
+    CHECK(static_cast<int>(lat["totalInputToOutputSamples"]) == 96 + 128 + limSmp + 144);
+    CHECK(lat["paths"].isArray() && lat["paths"].size() >= 1);
+
+    // Subscribe to "system" 1 Hz event and verify identical M4-03 keys arrive in event frame
+    ws.sendText(R"({"type":"subscribe","topics":["system"]})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    server.getStateObserver().pollV2Events(true);
+
+    bool gotSystemEvent = false;
+    for (int attempt = 0; attempt < 100 && !gotSystemEvent; ++attempt)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& s : msgs)
+            {
+                juce::var parsed = juce::JSON::parse(juce::String(s));
+                if (auto* o = parsed.getDynamicObject())
+                {
+                    if (o->getProperty("type").toString() == "event"
+                        && o->getProperty("event").toString() == "system")
+                    {
+                        const auto evLat = o->getProperty("latency");
+                        CHECK(static_cast<int>(evLat["deviceInputSamples"]) == 96);
+                        CHECK(static_cast<int>(evLat["deviceOutputSamples"]) == 144);
+                        CHECK(static_cast<int>(evLat["limiterLookAheadSamples"]) == limSmp);
+                        CHECK(evLat.hasProperty("paths"));
+                        gotSystemEvent = true;
+                        break;
+                    }
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    CHECK(gotSystemEvent);
+    ws.stop();
+
+    std::cout << "[PASS] M4-03 DSDCP v2 system telemetry latency fields verified." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -4413,6 +4549,7 @@ int main()
     testParserFuzzing1MillionM308();
     testRecallAndCommandTimingM309();
     testRemoteOnlyEngineProcessM311();
+    testLatencyBreakdownTelemetryM403();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

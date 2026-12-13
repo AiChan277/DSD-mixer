@@ -439,7 +439,9 @@ namespace dsd
         auto diags = audioEngineRef.getActiveCaptureDiagnostics();
         const double dspExecMs = audioEngineRef.getDspExecutionTimeMs();
         const int outBlockFrames = audioEngineRef.getCurrentBlockSize();
-        const double outBufferMs = audioEngineRef.getEstimatedOutputLatencyMs();
+        const double outBlockMs = audioEngineRef.getDspBlockMs();
+        const auto latSummary = audioEngineRef.getConsoleLatencySummary();
+        const auto& hp = latSummary.headlinePath;
 
         struct ActiveSourceEntry
         {
@@ -487,7 +489,7 @@ namespace dsd
                     if (!hasDeviceBridge)
                     {
                         hasDeviceBridge = true;
-                        firstDeviceFifoMs = wdi->getFifo().getAverageFillMs();
+                        firstDeviceFifoMs = wdi->getFifo().getLatencyMs();
                         firstDeviceDriftPpm = wdi->getFifo().getCorrectionPpm();
                     }
 
@@ -554,79 +556,76 @@ namespace dsd
             sourceInfoLabel.setText(summary, juce::dontSendNotification);
         }
 
+        const juce::String chainLine = juce::String::formatted(
+            "DSP: %.2f ms  |  Block: %d smp (%.2f ms)  |  VST/PDC: %d/%d smp  |  Lim: %d smp  |  OutFIFO/Dev: %d/%d smp",
+            dspExecMs, outBlockFrames, outBlockMs,
+            hp.pluginLatencySamples, hp.pdcLatencySamples,
+            hp.limiterLookAheadSamples, hp.outputFifoSamples, hp.deviceOutputLatencySamples);
+
         if (!diags.empty())
         {
             const auto& d = diags.front();
             const double hwAgeMs = (d.hardwarePacketAgeMs > 0.1) ? d.hardwarePacketAgeMs : d.wasapiBufferMs;
 
-            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: %.1f ms [MEASURED: WASAPI QPC Packet Age]  |  FIFO Cushion: %.1f ms (%d / %d fr) [MEASURED]",
+            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: %.1f ms [WASAPI QPC Age]  |  FIFO Cushion: %.1f ms (%d / %d fr)",
                                                                 hwAgeMs, d.ringBufferOccupancyMs, d.ringBufferOccupancy, d.targetOccupancy),
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
-                                        juce::dontSendNotification);
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
 
-            const double totalMeasured = hwAgeMs + d.ringBufferOccupancyMs + dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency: ~%.1f ms [ESTIMATED: Measured Delivery + Configured Output]  |  Drift: %+.1f PPM [MEASURED]",
-                                                              totalMeasured, d.clockDriftPpm),
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Drift: %+.1f PPM",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs(), d.clockDriftPpm),
                                       juce::dontSendNotification);
         }
         else if (hasDeviceBridge)
         {
-            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: Async WASAPI Device Callback  |  FIFO Cushion: %.1f ms [MEASURED]",
-                                                                firstDeviceFifoMs),
+            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: Async WASAPI (%d smp / %.2f ms)  |  FIFO Cushion: %.1f ms",
+                                                                hp.deviceInputLatencySamples, hp.deviceInputLatencyMs(), firstDeviceFifoMs),
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED: AudioDeviceManager]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
-                                        juce::dontSendNotification);
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
 
-            const double totalEst = firstDeviceFifoMs + dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Estimated Path Latency: ~%.2f ms [ESTIMATED: FIFO Cushion + DSP + Output Buffer]  |  Drift: %+.1f PPM [MEASURED]",
-                                                              totalEst, firstDeviceDriftPpm),
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Drift: %+.1f PPM",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs(), firstDeviceDriftPpm),
                                       juce::dontSendNotification);
         }
         else if (hasHardwareSource)
         {
-            pathBreakdownLabel1.setText("Capture Delivery: N/A (Direct Hardware)  |  FIFO Cushion: 0 ms (Direct Pass-through)",
+            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: Direct Hardware (%d smp / %.2f ms)  |  FIFO Cushion: 0 smp",
+                                                                hp.deviceInputLatencySamples, hp.deviceInputLatencyMs()),
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED: AudioDeviceManager]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
-                                        juce::dontSendNotification);
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
 
-            const double totalEst = dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Estimated Path Latency: ~%.2f ms [ESTIMATED: DSP Processing + Output Buffer]  |  Drift: Not measured",
-                                                              totalEst),
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Sync: Host Clock",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs()),
                                       juce::dontSendNotification);
         }
         else if (!activeSources.empty())
         {
-            pathBreakdownLabel1.setText("Capture Delivery: Internal Generator (Zero Capture Delay)  |  FIFO Cushion: 0 ms (Direct Pass-through)",
+            pathBreakdownLabel1.setText("Capture Delivery: Internal Generator (0 smp)  |  FIFO Cushion: 0 smp (Direct)",
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED: AudioDeviceManager]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
-                                        juce::dontSendNotification);
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
 
-            const double totalEst = dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Estimated Path Latency: ~%.2f ms [ESTIMATED: DSP Processing + Output Buffer]  |  Drift: Synchronized (Host Clock)",
-                                                              totalEst),
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Sync: Host Clock",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs()),
                                       juce::dontSendNotification);
         }
         else
         {
-            pathBreakdownLabel1.setText("Capture Delivery: N/A (Idle)  |  FIFO Cushion: 0 ms (No active capture)",
+            pathBreakdownLabel1.setText("Capture Delivery: N/A (Idle)  |  FIFO Cushion: 0 smp (No active capture)",
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED: AudioDeviceManager]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
-                                        juce::dontSendNotification);
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
 
-            const double totalEst = dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Estimated Path Latency: ~%.2f ms [ESTIMATED: DSP Processing + Output Buffer]  |  Drift: Not measured",
-                                                              totalEst),
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Drift: Not measured",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs()),
                                       juce::dontSendNotification);
         }
     }

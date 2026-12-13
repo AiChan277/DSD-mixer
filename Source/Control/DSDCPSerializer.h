@@ -14,6 +14,11 @@
 #include "Params/SnapshotEngine.h"
 #include <juce_core/juce_core.h>
 
+namespace dsd
+{
+    struct ConsoleLatencySummary;
+}
+
 namespace dsd::control
 {
     // =========================================================================
@@ -73,5 +78,8 @@ namespace dsd::control
 
     // Serialise recall or command latency histogram telemetry (ARCH 7 step 5, CTRL 4.6).
     juce::var serialiseLatencyHistogramVar(const dsd::SnapshotEngine::RecallLatencySummary& summary);
+
+    // Serialise console per-path latency breakdown telemetry (ARCH 9.2, CTRL 4.6).
+    juce::var serialiseLatencyReportVar(const dsd::ConsoleLatencySummary& summary);
 
 } // namespace dsd::control

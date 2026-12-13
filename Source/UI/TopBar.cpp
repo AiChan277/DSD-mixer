@@ -749,8 +749,24 @@ namespace dsd
 
         const double sr = deviceManagerRef.getCurrentSampleRate();
         const int bs = deviceManagerRef.getCurrentBufferSize();
+        const auto latSummary = audioEngineRef.getConsoleLatencySummary();
+        const int totalLatSmp = latSummary.headlinePath.totalSamples();
+        const double totalLatMs = latSummary.headlinePath.totalMs();
         sampleRateLabel.setText(juce::String::formatted("%.0f Hz", sr), juce::dontSendNotification);
-        bufferSizeLabel.setText(juce::String::formatted("%d smp (%.2f ms)", bs, (bs / sr) * 1000.0), juce::dontSendNotification);
+        if (totalLatSmp > 0 && totalLatSmp != bs)
+            bufferSizeLabel.setText(juce::String::formatted("%d smp | %.1f ms", bs, totalLatMs), juce::dontSendNotification);
+        else
+            bufferSizeLabel.setText(juce::String::formatted("%d smp (%.2f ms)", bs, (sr > 0.0) ? ((bs / sr) * 1000.0) : 0.0), juce::dontSendNotification);
+
+        const auto& h = latSummary.headlinePath;
+        bufferSizeLabel.setTooltip(juce::String::formatted(
+            "DSP Block: %d smp (%.2f ms) | Total Path (CH %d -> OUT %d): %d smp (%.2f ms)\n"
+            "DevIn %d + CapFIFO %d + Blk %d + VST %d + PDC %d + Lim %d + OutFIFO %d + DevOut %d smp",
+            bs, (sr > 0.0) ? (bs * 1000.0 / sr) : 0.0,
+            h.channelIndex + 1, h.outputIndex + 1, h.totalSamples(), h.totalMs(),
+            h.deviceInputLatencySamples, h.captureFifoSamples, h.blockSamples,
+            h.pluginLatencySamples, h.pdcLatencySamples, h.limiterLookAheadSamples,
+            h.outputFifoSamples, h.deviceOutputLatencySamples));
 
         if (controlServerRef != nullptr)
         {

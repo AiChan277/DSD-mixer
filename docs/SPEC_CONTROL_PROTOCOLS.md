@@ -105,10 +105,21 @@ change so a client can ignore its own echoes.
 
 ### 4.6 System telemetry
 
-`system` events every second: sample rate, block size, DSP load, xrun count, latency per path, recall
-and command latency histograms (`recallHistogram`, `commandHistogram`, each carrying `count`, `p50Ms`,
-`p99Ms`, `maxMs`, `upperEdgesMs` in milliseconds, and `buckets` counts since start), connected
-clients, server states.
+`system` events every second and `system.info` responses include: sample rate, block size, DSP load, xrun count, latency per path (`latency`), recall and command latency histograms (`recallHistogram`, `commandHistogram`, each carrying `count`, `p50Ms`, `p99Ms`, `maxMs`, `upperEdgesMs` in milliseconds, and `buckets` counts since start), connected clients, and server states.
+
+Per ARCHITECTURE section 9.2, the `latency` object reports both in samples and ms for the active headline path plus an array `paths` of active signal paths:
+- `deviceInputSamples` / `deviceInputMs`: primary or secondary capture device buffer/stream latency
+- `captureFifoSamples` / `captureFifoMs`: secondary-device adaptive FIFO or app-capture ring fill
+- `dspBlockSamples` / `dspBlockMs`: engine processing block size
+- `pluginLatencySamples` / `pluginLatencyMs`: channel insert plugin chain latency
+- `pluginPdcSamples` / `pluginPdcMs`: applied plugin delay compensation
+- `limiterLookAheadSamples` / `limiterLookAheadMs`: bus/output true-peak limiter look-ahead
+- `outputFifoSamples` / `outputFifoMs`: secondary-device output FIFO fill
+- `deviceOutputSamples` / `deviceOutputMs`: primary or secondary output device latency
+- `userDelaySamples` / `userDelayMs`: per-channel lip-sync delay when non-zero
+- `outputEstimatedMs`: total estimated path latency in ms (representative worst-case active path, fixing v1.2 B11)
+- `totalInputToOutputSamples` / `totalInputToOutputMs`: sum of the path stages above
+- `paths`: array of per-path objects (`channel`, `output`, `totalSamples`, `totalMs`, and the per-stage sample counts)
 
 ### 4.7 Local UI link (ADR-0010)
 

@@ -1,7 +1,11 @@
 #include "Audio/AudioEngine.h"
+#include "Audio/MultiDeviceManager.h"
 #include "Params/EngineParamRegistry.h"
 #include "Session/PresetManager.h"
 #include <juce_core/juce_core.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace dsd
 {
@@ -191,12 +195,16 @@ namespace dsd
         const int bs = device->getCurrentBufferSizeSamples();
         const int numIn = device->getActiveInputChannels().countNumberOfSetBits();
         prepare(sr, bs, numIn);
+        primaryDeviceInputLatencySamples.store(std::max(0, device->getInputLatencyInSamples()), std::memory_order_relaxed);
+        primaryDeviceOutputLatencySamples.store(std::max(0, device->getOutputLatencyInSamples()), std::memory_order_relaxed);
         audioCallbackActive.store(true, std::memory_order_release);
     }
 
     void AudioEngine::audioDeviceStopped()
     {
         audioCallbackActive.store(false, std::memory_order_release);
+        primaryDeviceInputLatencySamples.store(0, std::memory_order_relaxed);
+        primaryDeviceOutputLatencySamples.store(0, std::memory_order_relaxed);
         channelManager.releaseResources();
         routingEngine.releaseResources();
         busBank.releaseResources();
@@ -569,9 +577,279 @@ namespace dsd
         return diags;
     }
 
+    void AudioEngine::setPrimaryDeviceLatencies(int inputLatencySamples, int outputLatencySamples) noexcept
+    {
+        primaryDeviceInputLatencySamples.store(std::max(0, inputLatencySamples), std::memory_order_relaxed);
+        primaryDeviceOutputLatencySamples.store(std::max(0, outputLatencySamples), std::memory_order_relaxed);
+    }
+
+    PathLatencyBreakdown AudioEngine::getPathLatencyBreakdown(int channelIndex, int outputIndex) const
+    {
+        PathLatencyBreakdown bd;
+        bd.channelIndex = channelIndex;
+        bd.outputIndex = outputIndex;
+        const double sr = (currentSampleRate > 0.0) ? currentSampleRate : DEFAULT_SAMPLE_RATE;
+        const int bs = (currentBlockSize > 0) ? currentBlockSize : DEFAULT_BUFFER_SIZE;
+        bd.sampleRate = sr;
+        bd.blockSamples = bs;
+
+        const int primaryInLat = std::max(0, primaryDeviceInputLatencySamples.load(std::memory_order_relaxed));
+        const int primaryOutLat = std::max(0, primaryDeviceOutputLatencySamples.load(std::memory_order_relaxed));
+
+        bool usesExtended = false;
+        withActiveExecutionPlan([&](const ExecutionPlan* plan)
+        {
+            usesExtended = (plan != nullptr && plan->usesExtendedBuses);
+        });
+
+        const auto* ch = channelManager.getChannel(channelIndex);
+        if (ch != nullptr)
+        {
+            bd.pluginLatencySamples = std::max(0, ch->getPluginRack().getProcessingLatencySamples());
+            bd.pdcLatencySamples = pdcEnabled.load(std::memory_order_relaxed)
+                ? std::max(0, ch->getCompensationDelaySamples())
+                : 0;
+            bd.userDelaySamples = std::max(0, ch->getDelaySamples());
+
+            ch->withInputSource([&](const AudioInputSource* src)
+            {
+                if (src == nullptr)
+                    return;
+
+                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                {
+                    bd.hasAppCapture = true;
+                    const auto diag = wac->getDiagnostics();
+                    const double hwMs = (diag.hardwarePacketAgeMs > 0.1) ? diag.hardwarePacketAgeMs : diag.wasapiPeriodMs;
+                    bd.deviceInputLatencySamples = std::max(0, static_cast<int>(std::llround(hwMs * sr * 0.001)));
+                    const int ringFrames = (diag.ringBufferOccupancy > 0) ? diag.ringBufferOccupancy : diag.targetOccupancy;
+                    bd.captureFifoSamples = std::max(0, ringFrames);
+                }
+                else if (const auto* wdi = dynamic_cast<const WindowsDeviceInputSource*>(src))
+                {
+                    bd.hasSecondaryInputBridge = true;
+                    const double devRate = std::max(1000.0, wdi->getBridgeDeviceSampleRate());
+                    const int devLatSamples = std::max(0, wdi->getDeviceLatencySamples());
+                    bd.deviceInputLatencySamples = std::max(0, static_cast<int>(std::llround(static_cast<double>(devLatSamples) * sr / devRate)));
+
+                    double fillMs = wdi->getFifo().getLatencyMs();
+                    if (fillMs <= 0.0)
+                    {
+                        const double targetMinusPush = std::max(0.0, wdi->getFifo().getTargetFillFrames()
+                                                                    - static_cast<double>(wdi->getDeviceBufferSizeSamples()));
+                        fillMs = targetMinusPush * 1000.0 / devRate;
+                    }
+                    bd.captureFifoSamples = std::max(0, static_cast<int>(std::llround(fillMs * sr * 0.001)));
+                }
+                else if (dynamic_cast<const HardwareInputSource*>(src) != nullptr)
+                {
+                    bd.deviceInputLatencySamples = primaryInLat;
+                }
+            });
+        }
+
+        const auto* outBus = outputManager.getOutput(outputIndex);
+        if (outBus != nullptr)
+        {
+            bd.limiterLookAheadSamples = std::max(0, outBus->getLimiter().getLatencySamples());
+            outBus->withOutputSink([&](const OutputSink* sink)
+            {
+                if (const auto* wdo = dynamic_cast<const WindowsDeviceOutputSink*>(sink))
+                {
+                    bd.hasSecondaryOutputBridge = true;
+                    const double devRate = std::max(1000.0, wdo->getBridgeDeviceSampleRate());
+                    double fillMs = wdo->getFifo().getLatencyMs();
+                    if (fillMs <= 0.0)
+                    {
+                        const double targetMinusPush = std::max(0.0, wdo->getFifo().getTargetFillFrames()
+                                                                    - static_cast<double>(wdo->getDeviceBufferSizeSamples()));
+                        fillMs = targetMinusPush * 1000.0 / devRate;
+                    }
+                    bd.outputFifoSamples = std::max(0, static_cast<int>(std::llround(fillMs * sr * 0.001)));
+
+                    const int devOutSamples = std::max(0, wdo->getDeviceLatencySamples());
+                    bd.deviceOutputLatencySamples = std::max(0, static_cast<int>(std::llround(static_cast<double>(devOutSamples) * sr / devRate)));
+                }
+                else if (outBus->getDeviceChannelOffset() >= 0)
+                {
+                    bd.deviceOutputLatencySamples = primaryOutLat;
+                }
+            });
+        }
+
+        bool routed = false;
+        int extraBusPluginSamples = 0;
+        int extraBusLimiterSamples = 0;
+
+        if (!usesExtended)
+        {
+            routed = routingEngine.isRouteEnabled(channelIndex, outputIndex);
+        }
+        else if (ch != nullptr && outBus != nullptr)
+        {
+            auto busPluginLat = [](const MixBusNode* bus) -> int
+            {
+                return (bus != nullptr) ? std::max(0, bus->getPluginRack().getProcessingLatencySamples()) : 0;
+            };
+            auto busLimiterLat = [](const MixBusNode* bus) -> int
+            {
+                return (bus != nullptr) ? std::max(0, bus->getLimiter().getLatencySamples()) : 0;
+            };
+
+            const auto* masterBus = busBank.getMaster(0);
+            const bool chToMaster = busBank.isChannelToMaster(channelIndex);
+            const int numMtx = busBank.getNumMatrices();
+            const int numGrp = busBank.getNumGroups();
+            const int numAux = busBank.getNumAux();
+
+            for (int m = 0; m < numMtx; ++m)
+            {
+                if (busBank.getMatrixOutputIndex(m) != outputIndex)
+                    continue;
+
+                const auto* mtxBus = busBank.getMatrix(m);
+                const auto* mSend = busBank.getMasterMatrixSend(m);
+                if (chToMaster && mSend != nullptr && mSend->enabled.load(std::memory_order_relaxed))
+                {
+                    routed = true;
+                    extraBusPluginSamples = std::max(extraBusPluginSamples, busPluginLat(masterBus) + busPluginLat(mtxBus));
+                    extraBusLimiterSamples = std::max(extraBusLimiterSamples, busLimiterLat(masterBus) + busLimiterLat(mtxBus));
+                }
+
+                for (int g = 0; g < numGrp; ++g)
+                {
+                    if (!busBank.isChannelInGroup(channelIndex, g))
+                        continue;
+                    const auto* grpBus = busBank.getGroup(g);
+                    if (busBank.isGroupToMaster(g) && mSend != nullptr && mSend->enabled.load(std::memory_order_relaxed))
+                    {
+                        routed = true;
+                        extraBusPluginSamples = std::max(extraBusPluginSamples, busPluginLat(grpBus) + busPluginLat(masterBus) + busPluginLat(mtxBus));
+                        extraBusLimiterSamples = std::max(extraBusLimiterSamples, busLimiterLat(grpBus) + busLimiterLat(masterBus) + busLimiterLat(mtxBus));
+                    }
+                    if (const auto* gMtx = busBank.getGroupMatrixSend(g, m); gMtx != nullptr && gMtx->enabled.load(std::memory_order_relaxed))
+                    {
+                        routed = true;
+                        extraBusPluginSamples = std::max(extraBusPluginSamples, busPluginLat(grpBus) + busPluginLat(mtxBus));
+                        extraBusLimiterSamples = std::max(extraBusLimiterSamples, busLimiterLat(grpBus) + busLimiterLat(mtxBus));
+                    }
+                }
+
+                for (int a = 0; a < numAux; ++a)
+                {
+                    const auto* chAux = busBank.getChannelAuxSend(channelIndex, a);
+                    const auto* aMtx = busBank.getAuxMatrixSend(a, m);
+                    if (chAux != nullptr && chAux->enabled.load(std::memory_order_relaxed)
+                        && aMtx != nullptr && aMtx->enabled.load(std::memory_order_relaxed))
+                    {
+                        const auto* auxBus = busBank.getAux(a);
+                        routed = true;
+                        extraBusPluginSamples = std::max(extraBusPluginSamples, busPluginLat(auxBus) + busPluginLat(mtxBus));
+                        extraBusLimiterSamples = std::max(extraBusLimiterSamples, busLimiterLat(auxBus) + busLimiterLat(mtxBus));
+                    }
+                }
+            }
+
+            if (routingEngine.isRouteEnabled(channelIndex, outputIndex))
+                routed = true;
+        }
+
+        bd.pluginLatencySamples += extraBusPluginSamples;
+        bd.limiterLookAheadSamples += extraBusLimiterSamples;
+        bd.isRouted = routed;
+        return bd;
+    }
+
+    ConsoleLatencySummary AudioEngine::getConsoleLatencySummary() const
+    {
+        ConsoleLatencySummary summary;
+        const int numCh = channelManager.getNumChannels();
+        const int numOut = outputManager.getNumOutputs();
+        if (numCh <= 0 || numOut <= 0)
+        {
+            summary.headlinePath = getPathLatencyBreakdown(0, 0);
+            return summary;
+        }
+
+        bool foundRoute = false;
+        int minTotal = std::numeric_limits<int>::max();
+        int maxTotal = 0;
+        size_t headlineIdx = 0;
+
+        for (int c = 0; c < numCh; ++c)
+        {
+            for (int o = 0; o < numOut; ++o)
+            {
+                auto bd = getPathLatencyBreakdown(c, o);
+                if (!bd.isRouted)
+                    continue;
+
+                const int tot = bd.totalSamples();
+                if (!foundRoute || tot > maxTotal)
+                {
+                    maxTotal = tot;
+                    headlineIdx = summary.paths.size();
+                }
+                minTotal = std::min(minTotal, tot);
+                foundRoute = true;
+                summary.paths.push_back(std::move(bd));
+            }
+        }
+
+        if (foundRoute)
+        {
+            summary.hasActiveRoutes = true;
+            summary.headlinePath = summary.paths[headlineIdx];
+            summary.minTotalSamples = minTotal;
+            summary.maxTotalSamples = maxTotal;
+            return summary;
+        }
+
+        // No explicit routes active yet: inspect default output (OUT 1) across channels with non-null sources,
+        // or fallback to CH 1 -> OUT 1 so limiter / PDC / device buffer changes are always reflected.
+        int fallbackMax = -1;
+        for (int c = 0; c < numCh; ++c)
+        {
+            const auto* ch = channelManager.getChannel(c);
+            if (ch == nullptr)
+                continue;
+            bool hasRealSource = false;
+            ch->withInputSource([&](const AudioInputSource* src)
+            {
+                hasRealSource = (src != nullptr && dynamic_cast<const NullInputSource*>(src) == nullptr);
+            });
+            if (!hasRealSource && c > 0)
+                continue;
+
+            auto bd = getPathLatencyBreakdown(c, 0);
+            const int tot = bd.totalSamples();
+            if (fallbackMax < 0 || tot > fallbackMax)
+            {
+                fallbackMax = tot;
+                summary.headlinePath = bd;
+            }
+            if (hasRealSource)
+                summary.paths.push_back(std::move(bd));
+        }
+
+        if (fallbackMax < 0)
+            summary.headlinePath = getPathLatencyBreakdown(0, 0);
+        if (summary.paths.empty())
+            summary.paths.push_back(summary.headlinePath);
+
+        summary.minTotalSamples = summary.headlinePath.totalSamples();
+        summary.maxTotalSamples = summary.headlinePath.totalSamples();
+        for (const auto& p : summary.paths)
+        {
+            summary.minTotalSamples = std::min(summary.minTotalSamples, p.totalSamples());
+            summary.maxTotalSamples = std::max(summary.maxTotalSamples, p.totalSamples());
+        }
+        return summary;
+    }
+
     double AudioEngine::getEstimatedOutputLatencyMs() const noexcept
     {
-        return (currentSampleRate > 0.0) ? (static_cast<double>(currentBlockSize) / currentSampleRate * 1000.0) : 0.0;
+        return getConsoleLatencySummary().headlinePath.totalMs();
     }
 
     double AudioEngine::getDspBlockMs() const noexcept
