@@ -4712,6 +4712,117 @@ void testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor()
     std::cout << "[PASS] M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes and 2-hop PDC verified." << std::endl;
 }
 
+void testVariableHpfButterworth4Slopes5Freqs()
+{
+    std::cout << "[TEST] M2-05 Variable HPF (20..400 Hz; 6, 12, 18, 24 dB/oct Butterworth within 0.1 dB)..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kSettleSamples = 48000; // 1.0 s -> transient decayed cleanly even at 20 Hz
+    constexpr int kMeasSamples   = 9600;  // 0.2 s -> integer cycles for every multiple of 5 Hz
+    constexpr double kPi = 3.14159265358979323846;
+
+    const std::array<int, 4> slopes { 6, 12, 18, 24 };
+    const std::array<double, 5> cutoffs { 20.0, 40.0, 80.0, 200.0, 400.0 };
+
+    double worstErrDb = 0.0;
+    std::vector<float> bufL(static_cast<size_t>(kSettleSamples + kMeasSamples), 0.0f);
+    std::vector<float> bufR(static_cast<size_t>(kSettleSamples + kMeasSamples), 0.0f);
+
+    for (int slope : slopes)
+    {
+        const int order = slope / 6;
+        for (double fc : cutoffs)
+        {
+            const std::array<double, 3> probeFreqs { 0.5 * fc, fc, 4.0 * fc };
+            for (double fp : probeFreqs)
+            {
+                dsd::BiquadFilter hpf;
+                hpf.prepare(kSampleRate);
+                hpf.setSlopeDbPerOct(slope);
+                hpf.setCutoffHz(fc);
+                hpf.setBypassed(false);
+
+                const int total = kSettleSamples + kMeasSamples;
+                const double omega = 2.0 * kPi * fp / kSampleRate;
+                for (int i = 0; i < total; ++i)
+                {
+                    const float x = static_cast<float>(0.5 * std::sin(omega * static_cast<double>(i)));
+                    bufL[static_cast<size_t>(i)] = x;
+                    bufR[static_cast<size_t>(i)] = x;
+                }
+
+                hpf.processBlock(bufL.data(), bufR.data(), total);
+
+                double sumSqL = 0.0;
+                double sumSqR = 0.0;
+                for (int i = kSettleSamples; i < total; ++i)
+                {
+                    const double yL = static_cast<double>(bufL[static_cast<size_t>(i)]);
+                    const double yR = static_cast<double>(bufR[static_cast<size_t>(i)]);
+                    sumSqL += yL * yL;
+                    sumSqR += yR * yR;
+                }
+
+                // Input RMS of amplitude 0.5 sine is 0.5 / sqrt(2) -> mean square = 0.125
+                const double rmsInSq = 0.125;
+                const double gainDbL = 10.0 * std::log10((sumSqL / static_cast<double>(kMeasSamples)) / rmsInSq);
+                const double gainDbR = 10.0 * std::log10((sumSqR / static_cast<double>(kMeasSamples)) / rmsInSq);
+
+                const double refMagSq = 1.0 / (1.0 + std::pow(fc / fp, 2 * order));
+                const double refDb = 10.0 * std::log10(refMagSq);
+
+                const double errL = std::abs(gainDbL - refDb);
+                const double errR = std::abs(gainDbR - refDb);
+                worstErrDb = std::max(worstErrDb, std::max(errL, errR));
+                CHECK(errL < 0.1);
+                CHECK(errR < 0.1);
+            }
+        }
+    }
+
+    // Verify ParamStore + AudioChannel + SessionManager integration
+    dsd::AudioEngine engine;
+    auto& params = engine.getParamStore();
+    auto& chMgr = engine.getChannelManager();
+    auto* ch0 = chMgr.getChannel(0);
+
+    auto s = std::make_unique<dsd::SineGeneratorSource>(50.0f, 0.5f);
+    s->setEnabled(true);
+    ch0->setInputSource(std::move(s));
+
+    CHECK(params.setBoolById("ch.1.hpf.on", true, dsd::ParamWriteSource::Network));
+    CHECK(params.setFloatById("ch.1.hpf.freq", 200.0f, dsd::ParamWriteSource::Network));
+    CHECK(params.setInt(params.findIndex("ch.1.hpf.slope").value(), 24, dsd::ParamWriteSource::Network));
+    CHECK(ch0->getHpfEnabled());
+    CHECK(std::abs(ch0->getHpfFrequencyHz() - 200.0f) < 1.0e-4f);
+    CHECK(ch0->getHpfSlopeDbPerOct() == 24);
+
+    // At 50 Hz (2 octaves below 200 Hz) at 24 dB/oct, attenuation should be ~48 dB
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+    for (int b = 0; b < 40; ++b)
+        chMgr.processChannels(devIn, 128);
+    const float outPeak24 = ch0->getPflBuffer().getMagnitude(0, 0, 128);
+    CHECK(outPeak24 < 0.005f); // 0.5 * 10^(-48/20) = 0.00199
+
+    // Session save/load preserves frequency and slope
+    dsd::AudioDeviceManager devMgr;
+    const auto tempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("dsd_m205_hpf_test.dsd");
+    CHECK(dsd::SessionManager::saveSessionToFile(tempFile, engine, devMgr));
+
+    dsd::AudioEngine loadedEngine;
+    CHECK(dsd::SessionManager::loadSessionFromFile(tempFile, loadedEngine, devMgr));
+    const auto* loadedCh0 = loadedEngine.getChannelManager().getChannel(0);
+    CHECK(loadedCh0->getHpfEnabled());
+    CHECK(std::abs(loadedCh0->getHpfFrequencyHz() - 200.0f) < 1.0e-4f);
+    CHECK(loadedCh0->getHpfSlopeDbPerOct() == 24);
+    tempFile.deleteFile();
+
+    std::cout << "[PASS] M2-05 Variable HPF verified (4 slopes x 5 freqs, max error="
+              << worstErrDb << " dB < 0.1 dB)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -4773,6 +4884,7 @@ int main()
     testParamStoreIdsTaperListenersAndBuiltIns();
     testAuxAndRouteSendPanLaw();
     testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor();
+    testVariableHpfButterworth4Slopes5Freqs();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

@@ -75,6 +75,12 @@ namespace dsd
         void setHpfEnabled(bool enable) noexcept;
         bool getHpfEnabled() const noexcept { return hpfEnabled.load(std::memory_order_relaxed); }
 
+        void setHpfFrequencyHz(float hz) noexcept;
+        float getHpfFrequencyHz() const noexcept { return hpfFreqHz.load(std::memory_order_relaxed); }
+
+        void setHpfSlopeDbPerOct(int slopeDbPerOct) noexcept;
+        int getHpfSlopeDbPerOct() const noexcept { return hpfSlopeDbPerOct.load(std::memory_order_relaxed); }
+
         void setPadEnabled(bool enable) noexcept { padEnabled.store(enable, std::memory_order_relaxed); }
         bool getPadEnabled() const noexcept { return padEnabled.load(std::memory_order_relaxed); }
 
@@ -200,6 +206,8 @@ namespace dsd
         std::atomic<bool> phaseInvert{false};
         std::atomic<bool> forceMono{false};
         std::atomic<bool> hpfEnabled{false};
+        std::atomic<float> hpfFreqHz{80.0f};
+        std::atomic<int> hpfSlopeDbPerOct{12};
         std::atomic<bool> padEnabled{false};
 
         GainProcessor gainProcessor;

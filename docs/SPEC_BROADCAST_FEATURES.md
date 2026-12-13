@@ -75,7 +75,10 @@ TPmax`) at 1 Hz in the session folder.
 
 ### 4.1 HPF
 
-Variable 20 to 400 Hz, slopes 12, 18, 24 dB/oct (Butterworth), on/off crossfaded (fixes D7, B4).
+Variable 20 to 400 Hz (default 80 Hz), slopes 6, 12, 18, 24 dB/oct (Butterworth 1st through 4th order,
+default 12 dB/oct), on/off crossfaded over 3 ms (fixes D7, B4). Exposed in the parameter store as
+`ch.<n>.hpf.on` (bool), `ch.<n>.hpf.freq` (20..400 Hz, LogFreq), and `ch.<n>.hpf.slope`
+(6, 12, 18, or 24 dB/oct).
 
 ### 4.2 Fader and gain
 

@@ -68,7 +68,8 @@ namespace dsd
         panProcessor.snapToTarget();
 
         hpfFilter.prepare(safeRate);
-        hpfFilter.setCutoffHz(80.0);
+        hpfFilter.setCutoffHz(static_cast<double>(hpfFreqHz.load(std::memory_order_relaxed)));
+        hpfFilter.setSlopeDbPerOct(hpfSlopeDbPerOct.load(std::memory_order_relaxed));
         hpfFilter.setBypassed(false);
         hpfFilter.reset();
 
@@ -156,6 +157,16 @@ namespace dsd
     void AudioChannel::setHpfEnabled(bool enable) noexcept
     {
         hpfEnabled.store(enable, std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setHpfFrequencyHz(float hz) noexcept
+    {
+        hpfFreqHz.store(std::clamp(hz, 20.0f, 400.0f), std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setHpfSlopeDbPerOct(int slope) noexcept
+    {
+        hpfSlopeDbPerOct.store(BiquadFilter::snapSlopeDbPerOct(slope), std::memory_order_relaxed);
     }
 
     void AudioChannel::setInputSource(std::unique_ptr<AudioInputSource> source)
@@ -348,7 +359,7 @@ namespace dsd
                                        numSamples,
                                        meterPostGainValues);
 
-        // 6. High-Pass Filter (80 Hz 2nd-order Butterworth), dry/wet crossfaded over 3 ms (ARCH RT-3)
+        // 6. Variable Butterworth High-Pass Filter (20..400 Hz; 6/12/18/24 dB/oct), dry/wet crossfaded over 3 ms (ARCH RT-3 / BCAST 4.1)
         const bool wantHpf = hpfEnabled.load(std::memory_order_relaxed);
         const bool hpfWasSettledOff = !hpfMixRamp.isRamping() && hpfMixRamp.getCurrent() <= 0.0f;
         if (hpfWasSettledOff && wantHpf)
@@ -357,6 +368,9 @@ namespace dsd
 
         if (hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() > 0.0f)
         {
+            hpfFilter.setCutoffHz(static_cast<double>(hpfFreqHz.load(std::memory_order_relaxed)));
+            hpfFilter.setSlopeDbPerOct(hpfSlopeDbPerOct.load(std::memory_order_relaxed));
+
             const bool needDryCrossfade = hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() < 1.0f;
             if (needDryCrossfade)
             {

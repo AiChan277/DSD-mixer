@@ -26,6 +26,8 @@ namespace dsd
         void applyChPhase(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setPhaseInvert(v >= 0.5f); }
         void applyChMono(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setForceMono(v >= 0.5f); }
         void applyChHpf(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setHpfEnabled(v >= 0.5f); }
+        void applyChHpfFreq(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setHpfFrequencyHz(v); }
+        void applyChHpfSlope(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setHpfSlopeDbPerOct(static_cast<int>(std::llround(v))); }
         void applyChPad(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setPadEnabled(v >= 0.5f); }
         void applyChName(void* p, const std::string& v) { static_cast<AudioChannel*>(p)->setName(v); }
 
@@ -209,8 +211,10 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "on",     ParamType::Bool, 0.0f, 1.0f, 1.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,        ch, &applyChOn));
             store.registerParam(makeDesc(prefix + "phase",  ParamType::Bool, 0.0f, 1.0f, 0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Processing, ch, &applyChPhase));
             store.registerParam(makeDesc(prefix + "mono",   ParamType::Bool, 0.0f, 1.0f, 0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Processing, ch, &applyChMono));
-            store.registerParam(makeDesc(prefix + "hpf.on", ParamType::Bool, 0.0f, 1.0f, 0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Processing, ch, &applyChHpf));
-            store.registerParam(makeDesc(prefix + "pad",    ParamType::Bool, 0.0f, 1.0f, 0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Processing, ch, &applyChPad));
+            store.registerParam(makeDesc(prefix + "hpf.on",    ParamType::Bool,  0.0f,  1.0f,   0.0f,  "bool",   ParamTaper::Linear,  3.0f, RecallClass::Processing, ch, &applyChHpf));
+            store.registerParam(makeDesc(prefix + "hpf.freq",  ParamType::Float, 20.0f, 400.0f, 80.0f, "Hz",     ParamTaper::LogFreq, 5.0f, RecallClass::Processing, ch, &applyChHpfFreq));
+            store.registerParam(makeDesc(prefix + "hpf.slope", ParamType::Int,   6.0f,  24.0f,  12.0f, "dB/oct", ParamTaper::Linear,  0.0f, RecallClass::Processing, ch, &applyChHpfSlope));
+            store.registerParam(makeDesc(prefix + "pad",       ParamType::Bool,  0.0f,  1.0f,   0.0f,  "bool",   ParamTaper::Linear,  3.0f, RecallClass::Processing, ch, &applyChPad));
             store.registerStringParam(prefix + "name", RecallClass::System, ch ? ch->getName() : "", ch, &applyChName);
 
             // Built-in Gate / EQ / Compressor parameters (ARCH 6 P-5)
@@ -381,8 +385,10 @@ namespace dsd
             syncNum(prefix + "on",     ch->getDisableOutput() ? 0.0f : 1.0f);
             syncNum(prefix + "phase",  ch->getPhaseInvert() ? 1.0f : 0.0f);
             syncNum(prefix + "mono",   ch->getForceMono() ? 1.0f : 0.0f);
-            syncNum(prefix + "hpf.on", ch->getHpfEnabled() ? 1.0f : 0.0f);
-            syncNum(prefix + "pad",    ch->getPadEnabled() ? 1.0f : 0.0f);
+            syncNum(prefix + "hpf.on",    ch->getHpfEnabled() ? 1.0f : 0.0f);
+            syncNum(prefix + "hpf.freq",  ch->getHpfFrequencyHz());
+            syncNum(prefix + "hpf.slope", static_cast<float>(ch->getHpfSlopeDbPerOct()));
+            syncNum(prefix + "pad",       ch->getPadEnabled() ? 1.0f : 0.0f);
             store.syncStringWithoutApply(prefix + "name", ch->getName(), ParamWriteSource::Session);
         }
 
