@@ -98,6 +98,8 @@ impl LiveBridgeHandle {
                     let peak_db = in_db_l.max(in_db_r);
                     let peak_l = db_to_meter_norm(in_db_l);
                     let peak_r = db_to_meter_norm(in_db_r);
+                    let rms_l = db_to_meter_norm(linear_amp_to_db(in_slot.rmsL));
+                    let rms_r = db_to_meter_norm(linear_amp_to_db(in_slot.rmsR));
                     let hold_l = db_to_meter_norm(linear_amp_to_db(in_slot.peakHoldL)).max(peak_l);
                     let hold_r = db_to_meter_norm(linear_amp_to_db(in_slot.peakHoldR)).max(peak_r);
                     let clipped = ((in_slot.clipFlags | post_slot.clipFlags)
@@ -105,12 +107,15 @@ impl LiveBridgeHandle {
                         != 0;
                     if (strip.meter.peak_l - peak_l).abs() > 0.004
                         || (strip.meter.peak_r - peak_r).abs() > 0.004
+                        || (strip.meter.rms_l - rms_l).abs() > 0.004
                         || (strip.pre_gain_dbfs - peak_db).abs() > 0.2
                         || strip.clipped != clipped
                     {
                         strip.meter = MeterState {
                             peak_l,
                             peak_r,
+                            rms_l,
+                            rms_r,
                             hold_l,
                             hold_r,
                             peak_db: peak_db.clamp(-60.0, 0.0),
@@ -131,16 +136,21 @@ impl LiveBridgeHandle {
                     let peak_db = pk_l.max(pk_r);
                     let nl = db_to_meter_norm(pk_l);
                     let nr = db_to_meter_norm(pk_r);
+                    let rl = db_to_meter_norm(linear_amp_to_db(oslot.rmsL));
+                    let rr = db_to_meter_norm(linear_amp_to_db(oslot.rmsR));
                     let hl = db_to_meter_norm(linear_amp_to_db(oslot.peakHoldL)).max(nl);
                     let hr = db_to_meter_norm(linear_amp_to_db(oslot.peakHoldR)).max(nr);
                     let gr = oslot.gainReductionDb.abs();
                     if (out.meter.peak_l - nl).abs() > 0.004
                         || (out.meter.peak_r - nr).abs() > 0.004
+                        || (out.meter.rms_l - rl).abs() > 0.004
                         || (out.limiter_gr_db - gr).abs() > 0.05
                     {
                         out.meter = MeterState {
                             peak_l: nl,
                             peak_r: nr,
+                            rms_l: rl,
+                            rms_r: rr,
                             hold_l: hl,
                             hold_r: hr,
                             peak_db: peak_db.clamp(-60.0, 0.0),
@@ -158,8 +168,11 @@ impl LiveBridgeHandle {
                 let master_slot = snap.block.buses[12];
                 let m_peak_l = db_to_meter_norm(linear_amp_to_db(master_slot.peakL));
                 let m_peak_r = db_to_meter_norm(linear_amp_to_db(master_slot.peakR));
+                let m_rms_l = db_to_meter_norm(linear_amp_to_db(master_slot.rmsL));
+                let m_rms_r = db_to_meter_norm(linear_amp_to_db(master_slot.rmsR));
                 if (state.master_meter.peak_l - m_peak_l).abs() > 0.004
                     || (state.master_meter.peak_r - m_peak_r).abs() > 0.004
+                    || (state.master_meter.rms_l - m_rms_l).abs() > 0.004
                 {
                     let m_hold_l =
                         db_to_meter_norm(linear_amp_to_db(master_slot.peakHoldL)).max(m_peak_l);
@@ -171,6 +184,8 @@ impl LiveBridgeHandle {
                     state.master_meter = MeterState {
                         peak_l: m_peak_l,
                         peak_r: m_peak_r,
+                        rms_l: m_rms_l,
+                        rms_r: m_rms_r,
                         hold_l: m_hold_l,
                         hold_r: m_hold_r,
                         peak_db: linear_amp_to_db(master_slot.peakL.max(master_slot.peakR))
@@ -432,6 +447,26 @@ fn handle_outgoing_command(
                 }
             }
         }
+        ShellCommand::SetMeterMode(display_mode) => {
+            use dsd_widgets::shell_state::{BroadcastMeterMode, MeterDisplayMode};
+            let target_mode = match display_mode {
+                MeterDisplayMode::Peak => BroadcastMeterMode::SamplePeak,
+                MeterDisplayMode::Broadcast => BroadcastMeterMode::PpmEbu,
+            };
+            let _ = client.send_command(
+                "meter.mode.set",
+                json!({ "target": "global", "mode": target_mode.as_engine_method_name() }),
+                timeout,
+            );
+        }
+        ShellCommand::SetBroadcastMeterMode { target, mode } => {
+            let tgt = target.as_deref().unwrap_or("global");
+            let _ = client.send_command(
+                "meter.mode.set",
+                json!({ "target": tgt, "mode": mode.as_engine_method_name() }),
+                timeout,
+            );
+        }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
         | ShellCommand::Undo
@@ -442,8 +477,7 @@ fn handle_outgoing_command(
         | ShellCommand::ExportEventLogCsv
         | ShellCommand::TogglePanel(_)
         | ShellCommand::SetSidePanelDetached(_)
-        | ShellCommand::SetMixFocus(_)
-        | ShellCommand::SetMeterMode(_) => {}
+        | ShellCommand::SetMixFocus(_) => {}
     }
 }
 

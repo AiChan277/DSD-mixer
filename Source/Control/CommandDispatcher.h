@@ -83,6 +83,7 @@ namespace dsd::control
         DSDCPResponse doLoudnessTarget (const DSDCPCommand& cmd);
         DSDCPResponse doLoudnessControl(const DSDCPCommand& cmd);
         DSDCPResponse doLimiterSet     (const DSDCPCommand& cmd);
+        DSDCPResponse doMeterModeSet   (const DSDCPCommand& cmd);
         DSDCPResponse doDuckRuleSet   (const DSDCPCommand& cmd);
         DSDCPResponse doSystemInfo    (const DSDCPCommand& cmd);
         DSDCPResponse doNotImplemented(const DSDCPCommand& cmd, const char* owningTask);

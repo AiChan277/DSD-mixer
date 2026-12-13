@@ -99,6 +99,16 @@ namespace dsd
         {
             static_cast<AudioEngine*>(p)->setPluginDelayCompensationEnabled(v >= 0.5f);
         }
+        void applySysMeterMode(void* p, float v) noexcept
+        {
+            const int idx = std::clamp(static_cast<int>(std::lround(v)), kMinMeterModeInt, kMaxMeterModeInt);
+            static_cast<AudioEngine*>(p)->setGlobalMeterMode(static_cast<MeterMode>(idx));
+        }
+        void applySysMeterVuRef(void* p, float v) noexcept { static_cast<AudioEngine*>(p)->setVuReferenceDb(v); }
+        void applyChMeterMode(void* p, float v) noexcept  { static_cast<AudioChannel*>(p)->setMeterModeOverride(static_cast<int>(std::lround(v))); }
+        void applyOutMeterMode(void* p, float v) noexcept { static_cast<OutputBus*>(p)->setMeterModeOverride(static_cast<int>(std::lround(v))); }
+        void applyBusMeterMode(void* p, float v) noexcept { static_cast<MixBusNode*>(p)->setMeterModeOverride(static_cast<int>(std::lround(v))); }
+        void applyMonMeterMode(void* p, float v) noexcept { static_cast<MonitorBusNode*>(p)->setMeterModeOverride(static_cast<int>(std::lround(v))); }
 
         enum class BuiltInParamKind
         {
@@ -265,6 +275,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "comp.release",   ParamType::Float, 10.0f,  2000.0f, 150.0f, "ms", ParamTaper::Linear, 5.0f, RecallClass::Processing, ch, &applyBuiltIn<BuiltInParamKind::CompRelease>));
             store.registerParam(makeDesc(prefix + "comp.knee",      ParamType::Float, 0.0f,   12.0f,   6.0f,   "dB", ParamTaper::Linear, 5.0f, RecallClass::Processing, ch, &applyBuiltIn<BuiltInParamKind::CompKnee>));
             store.registerParam(makeDesc(prefix + "comp.makeup",    ParamType::Float, 0.0f,   24.0f,   0.0f,   "dB", ParamTaper::Linear, 5.0f, RecallClass::Processing, ch, &applyBuiltIn<BuiltInParamKind::CompMakeup>));
+            store.registerParam(makeDesc(prefix + "meter.mode",     ParamType::Int,  -1.0f,   static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, ch, &applyChMeterMode));
         }
 
         for (int o = 0; o < numOut; ++o)
@@ -279,6 +290,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f, "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, bus, &applyOutLimiterCeil));
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, bus, &applyOutLimiterRel));
             store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     bus, &applyOutLoudTarget));
+            store.registerParam(makeDesc(prefix + "meter.mode",      ParamType::Int,   -1.0f,        static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, bus, &applyOutMeterMode));
             store.registerStringParam(prefix + "name", RecallClass::System, bus ? bus->getName() : "", bus, &applyOutName);
 
             for (int c = 0; c < numCh; ++c)
@@ -300,8 +312,9 @@ namespace dsd
         {
             MixBusNode* grp = busBank.getGroup(g);
             const std::string prefix = "grp." + std::to_string(g + 1) + ".";
-            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    grp, &applyBusFader, &applyBusFaderRamp));
-            store.registerParam(makeDesc(prefix + "mute",  ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,    grp, &applyBusMute));
+            store.registerParam(makeDesc(prefix + "fader",      ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    grp, &applyBusFader, &applyBusFaderRamp));
+            store.registerParam(makeDesc(prefix + "mute",       ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,    grp, &applyBusMute));
+            store.registerParam(makeDesc(prefix + "meter.mode", ParamType::Int,  -1.0f,         static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, grp, &applyBusMeterMode));
             store.registerStringParam(prefix + "name", RecallClass::System, grp ? grp->getName() : "", grp, &applyBusName);
         }
 
@@ -318,8 +331,9 @@ namespace dsd
         {
             MixBusNode* aux = busBank.getAux(a);
             const std::string prefix = "aux." + std::to_string(a + 1) + ".";
-            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    aux, &applyBusFader, &applyBusFaderRamp));
-            store.registerParam(makeDesc(prefix + "mute",  ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,    aux, &applyBusMute));
+            store.registerParam(makeDesc(prefix + "fader",      ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    aux, &applyBusFader, &applyBusFaderRamp));
+            store.registerParam(makeDesc(prefix + "mute",       ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,    aux, &applyBusMute));
+            store.registerParam(makeDesc(prefix + "meter.mode", ParamType::Int,  -1.0f,         static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, aux, &applyBusMeterMode));
             store.registerStringParam(prefix + "name", RecallClass::System, aux ? aux->getName() : "", aux, &applyBusName);
         }
 
@@ -332,6 +346,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f,  "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mst, &applyBusLimiterCeil));
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, mst, &applyBusLimiterRel));
             store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     mst, &applyBusLoudTarget));
+            store.registerParam(makeDesc(prefix + "meter.mode",      ParamType::Int,   -1.0f,        static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, mst, &applyBusMeterMode));
             store.registerStringParam(prefix + "name", RecallClass::System, mst->getName(), mst, &applyBusName);
         }
 
@@ -345,6 +360,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f,  "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mtx, &applyBusLimiterCeil));
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, mtx, &applyBusLimiterRel));
             store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     mtx, &applyBusLoudTarget));
+            store.registerParam(makeDesc(prefix + "meter.mode",      ParamType::Int,   -1.0f,        static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, mtx, &applyBusMeterMode));
             store.registerStringParam(prefix + "name", RecallClass::System, mtx ? mtx->getName() : "", mtx, &applyBusName);
         }
 
@@ -360,6 +376,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "pfl_level",    ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,     mon, &applyMonPflLevel));
             store.registerParam(makeDesc(prefix + "source_kind",  ParamType::Int,   0.0f,         2.0f,         0.0f,  "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, mon, &applyMonSrcKind));
             store.registerParam(makeDesc(prefix + "source_index", ParamType::Int,   0.0f,         15.0f,        0.0f,  "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, mon, &applyMonSrcIdx));
+            store.registerParam(makeDesc(prefix + "meter.mode",   ParamType::Int,  -1.0f,         static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, mon, &applyMonMeterMode));
         }
 
         for (int r = 0; r < AutoDucker::kMaxRules; ++r)
@@ -377,7 +394,9 @@ namespace dsd
             store.registerParam(makeDesc(dPrefix + "release",     ParamType::Float, 20.0f,   3000.0f,   500.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, rule, &applyDuckRelease));
         }
 
-        store.registerParam(makeDesc("sys.pdc.enabled", ParamType::Bool, 0.0f, 1.0f, 0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysPdcEn));
+        store.registerParam(makeDesc("sys.pdc.enabled",  ParamType::Bool,  0.0f, 1.0f,  0.0f,   "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysPdcEn));
+        store.registerParam(makeDesc("sys.meter.mode",   ParamType::Int,   0.0f, static_cast<float>(kMaxMeterModeInt), 0.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysMeterMode));
+        store.registerParam(makeDesc("sys.meter.vu_ref", ParamType::Float, -24.0f, -12.0f, -18.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysMeterVuRef));
     }
 
     void syncParamStoreFromEngine(ParamStore& store, const AudioEngine& engine)
@@ -416,6 +435,7 @@ namespace dsd
             syncNum(prefix + "pad",       ch->getPadEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "loudness.enabled", ch->isLoudnessEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "loudness.target",  ch->getLoudnessTargetLufs());
+            syncNum(prefix + "meter.mode",       static_cast<float>(ch->getMeterModeOverride()));
             store.syncStringWithoutApply(prefix + "name", ch->getName(), ParamWriteSource::Session);
         }
 
@@ -428,6 +448,7 @@ namespace dsd
             syncNum(prefix + "fader",           bus->getFaderDb());
             syncNum(prefix + "mute",            bus->getMute() ? 1.0f : 0.0f);
             syncNum(prefix + "monitor",         bus->getMonitor() ? 1.0f : 0.0f);
+            syncNum(prefix + "meter.mode",      static_cast<float>(bus->getMeterModeOverride()));
             syncNum(prefix + "limiter.enabled", bus->getLimiter().isEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "limiter.ceiling", bus->getLimiter().getCeilingDb());
             syncNum(prefix + "limiter.release", bus->getLimiter().getReleaseMs());
@@ -452,8 +473,9 @@ namespace dsd
             if (const auto* grp = busBank.getGroup(g))
             {
                 const std::string prefix = "grp." + std::to_string(g + 1) + ".";
-                syncNum(prefix + "fader", grp->getFaderDb());
-                syncNum(prefix + "mute",  grp->getMute() ? 1.0f : 0.0f);
+                syncNum(prefix + "fader",      grp->getFaderDb());
+                syncNum(prefix + "mute",       grp->getMute() ? 1.0f : 0.0f);
+                syncNum(prefix + "meter.mode", static_cast<float>(grp->getMeterModeOverride()));
                 store.syncStringWithoutApply(prefix + "name", grp->getName(), ParamWriteSource::Session);
             }
         }
@@ -472,8 +494,9 @@ namespace dsd
             if (const auto* aux = busBank.getAux(a))
             {
                 const std::string prefix = "aux." + std::to_string(a + 1) + ".";
-                syncNum(prefix + "fader", aux->getFaderDb());
-                syncNum(prefix + "mute",  aux->getMute() ? 1.0f : 0.0f);
+                syncNum(prefix + "fader",      aux->getFaderDb());
+                syncNum(prefix + "mute",       aux->getMute() ? 1.0f : 0.0f);
+                syncNum(prefix + "meter.mode", static_cast<float>(aux->getMeterModeOverride()));
                 store.syncStringWithoutApply(prefix + "name", aux->getName(), ParamWriteSource::Session);
             }
         }
@@ -485,6 +508,7 @@ namespace dsd
             syncNum("master.limiter.ceiling", mst->getLimiter().getCeilingDb());
             syncNum("master.limiter.release", mst->getLimiter().getReleaseMs());
             syncNum("master.loudness.target", mst->getLoudnessTargetLufs());
+            syncNum("master.meter.mode",      static_cast<float>(mst->getMeterModeOverride()));
             store.syncStringWithoutApply("master.name", mst->getName(), ParamWriteSource::Session);
         }
         for (int x = 0; x < busBank.getNumMatrices(); ++x)
@@ -498,6 +522,7 @@ namespace dsd
                 syncNum(prefix + "limiter.ceiling", mtx->getLimiter().getCeilingDb());
                 syncNum(prefix + "limiter.release", mtx->getLimiter().getReleaseMs());
                 syncNum(prefix + "loudness.target", mtx->getLoudnessTargetLufs());
+                syncNum(prefix + "meter.mode",      static_cast<float>(mtx->getMeterModeOverride()));
                 store.syncStringWithoutApply(prefix + "name", mtx->getName(), ParamWriteSource::Session);
             }
         }
@@ -512,6 +537,7 @@ namespace dsd
             syncNum("mon.pfl_level",    mon->getPflLevelDb());
             syncNum("mon.source_kind",  static_cast<float>(mon->getSourceKind()));
             syncNum("mon.source_index", static_cast<float>(mon->getSourceIndex()));
+            syncNum("mon.meter.mode",   static_cast<float>(mon->getMeterModeOverride()));
         }
 
         for (int r = 0; r < AutoDucker::kMaxRules; ++r)
@@ -528,7 +554,9 @@ namespace dsd
             syncNum(dPrefix + "release",     rule.releaseMs.load(std::memory_order_relaxed));
         }
 
-        syncNum("sys.pdc.enabled", engine.isPluginDelayCompensationEnabled() ? 1.0f : 0.0f);
+        syncNum("sys.pdc.enabled",  engine.isPluginDelayCompensationEnabled() ? 1.0f : 0.0f);
+        syncNum("sys.meter.mode",   static_cast<float>(engine.getGlobalMeterModeInt()));
+        syncNum("sys.meter.vu_ref", engine.getVuReferenceDb());
     }
 
     std::optional<std::string> paramIdForV1Command(dsd::control::CommandMethod method,

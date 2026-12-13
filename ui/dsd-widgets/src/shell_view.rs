@@ -3,8 +3,8 @@ use crate::meter::draw_stereo_meter;
 use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
     build_command_registry, calc_snapped_strip_bay_layout, dispatch_keyboard_shortcut,
-    filter_palette_actions, find_first_overlap, ActiveSurfaceView, BankTab, DesktopShellState,
-    ErrorKind, LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback,
+    filter_palette_actions, find_first_overlap, ActiveSurfaceView, BankTab, BroadcastMeterMode,
+    DesktopShellState, ErrorKind, LabeledRect, MixFocus, ShellCommand, ShellCommandCallback,
     ShortcutKey, ShortcutModifiers, SidePanelId, WIZARD_LOUDNESS_OPTIONS,
 };
 use crate::side_panel::{build_side_panel_host, sync_side_panel_host_ui, SidePanelHostTarget};
@@ -23,13 +23,68 @@ use vizia::vg::{Canvas, Contains, Paint, PaintStyle, Point, RRect, Rect};
 
 struct SurroundMixBarView {
     state: Rc<RefCell<DesktopShellState>>,
+    on_cmd: Option<ShellCommandCallback>,
 }
 
 impl SurroundMixBarView {
-    fn new(cx: &mut Context, state: Rc<RefCell<DesktopShellState>>) -> Handle<'_, Self> {
-        Self { state }
+    fn new(
+        cx: &mut Context,
+        state: Rc<RefCell<DesktopShellState>>,
+        on_cmd: Option<ShellCommandCallback>,
+    ) -> Handle<'_, Self> {
+        Self { state, on_cmd }
             .build(cx, |_| {})
             .background_color(to_vizia_color(shell::BG_PANEL))
+    }
+
+    fn compute_chips(
+        b: BoundingBox,
+        scale: f32,
+        st: &DesktopShellState,
+    ) -> (Vec<(MixFocus, Rect, bool)>, Rect, Rect) {
+        let tf = embedded_typefaces();
+        let font_sm = make_font(&tf.inter_semibold, 11.0 * scale);
+        let tp = Paint::default();
+        let btn_h = 24.0 * scale;
+        let btn_y = b.y + (b.h - btn_h) * 0.5;
+        let mut x = b.x + 86.0 * scale;
+        let g = 4.0 * scale;
+
+        let mix_defs: [(&str, MixFocus, bool); 6] = [
+            ("MAIN", MixFocus::Main, true),
+            ("OUT 1", MixFocus::Output(0), true),
+            ("OUT 2", MixFocus::Output(1), true),
+            ("OUT 3", MixFocus::Output(2), true),
+            ("OUT 4", MixFocus::Output(3), true),
+            ("AUX (OPEN-Q)", MixFocus::Main, false),
+        ];
+        let mut mix_rects = Vec::with_capacity(mix_defs.len());
+        for &(lbl, ref focus, enabled) in &mix_defs {
+            let (_, mb) = font_sm.measure_str(lbl, Some(&tp));
+            let w = mb.width() + 16.0 * scale;
+            let r = Rect::from_xywh(x, btn_y, w, btn_h);
+            x = r.right + g;
+            mix_rects.push((focus.clone(), r, enabled));
+        }
+
+        let mut rx = b.x + b.w - 12.0 * scale;
+        let broadcast_lbl = if st.broadcast_meter_mode == BroadcastMeterMode::SamplePeak {
+            "BROADCAST".to_string()
+        } else {
+            format!("METER: {}", st.broadcast_meter_mode.short_tag())
+        };
+        let (_, bb) = font_sm.measure_str(&broadcast_lbl, Some(&tp));
+        let bw = bb.width() + 16.0 * scale;
+        rx -= bw;
+        let broadcast_r = Rect::from_xywh(rx, btn_y, bw, btn_h);
+
+        rx -= g;
+        let peak_lbl = "PEAK";
+        let (_, pb) = font_sm.measure_str(peak_lbl, Some(&tp));
+        let pw = pb.width() + 16.0 * scale;
+        rx -= pw;
+        let peak_r = Rect::from_xywh(rx, btn_y, pw, btn_h);
+        (mix_rects, peak_r, broadcast_r)
     }
 }
 
@@ -68,70 +123,90 @@ impl View for SurroundMixBarView {
             &tp,
         );
 
-        let btn_h = 24.0 * scale;
-        let btn_y = b.y + (b.h - btn_h) * 0.5;
-        let mut x = b.x + 86.0 * scale;
-        let g = 4.0 * scale;
-
-        let mix_chips: [(&str, bool, bool); 6] = [
-            ("MAIN", st.mix_focus == MixFocus::Main, true),
-            ("OUT 1", st.mix_focus == MixFocus::Output(0), true),
-            ("OUT 2", st.mix_focus == MixFocus::Output(1), true),
-            ("OUT 3", st.mix_focus == MixFocus::Output(2), true),
-            ("OUT 4", st.mix_focus == MixFocus::Output(3), true),
-            ("AUX (OPEN-Q)", false, false),
-        ];
-
-        for &(lbl, active, enabled) in &mix_chips {
-            let (_, mb) = font_sm.measure_str(lbl, Some(&tp));
-            let w = mb.width() + 16.0 * scale;
-            let r = Rect::from_xywh(x, btn_y, w, btn_h);
-            draw_chip(canvas, r, lbl, active, enabled, scale, &font_sm);
-            x = r.right + g;
+        let (mix_rects, peak_r, broadcast_r) = Self::compute_chips(b, scale, &st);
+        let mix_labels = ["MAIN", "OUT 1", "OUT 2", "OUT 3", "OUT 4", "AUX (OPEN-Q)"];
+        for ((focus, r, enabled), lbl) in mix_rects.iter().zip(mix_labels.iter()) {
+            let active = *enabled && st.mix_focus == *focus;
+            draw_chip(canvas, *r, lbl, active, *enabled, scale, &font_sm);
         }
 
-        // Right-aligned meter mode switch + loudness target
-        let mut rx = b.x + b.w - 12.0 * scale;
-        let broadcast_lbl = "BROADCAST (M6-02)";
-        let (_, bb) = font_sm.measure_str(broadcast_lbl, Some(&tp));
-        let bw = bb.width() + 16.0 * scale;
-        rx -= bw;
-        draw_chip(
-            canvas,
-            Rect::from_xywh(rx, btn_y, bw, btn_h),
-            broadcast_lbl,
-            st.meter_mode == MeterDisplayMode::BroadcastStub,
-            true,
-            scale,
-            &font_sm,
-        );
+        let is_peak = st.broadcast_meter_mode == BroadcastMeterMode::SamplePeak;
+        let broadcast_lbl = if is_peak {
+            "BROADCAST".to_string()
+        } else {
+            format!("METER: {}", st.broadcast_meter_mode.short_tag())
+        };
+        draw_chip(canvas, broadcast_r, &broadcast_lbl, !is_peak, true, scale, &font_sm);
+        draw_chip(canvas, peak_r, "PEAK", is_peak, true, scale, &font_sm);
 
-        rx -= g;
-        let peak_lbl = "PEAK";
-        let (_, pb) = font_sm.measure_str(peak_lbl, Some(&tp));
-        let pw = pb.width() + 16.0 * scale;
-        rx -= pw;
-        draw_chip(
-            canvas,
-            Rect::from_xywh(rx, btn_y, pw, btn_h),
-            peak_lbl,
-            st.meter_mode == MeterDisplayMode::Peak,
-            true,
-            scale,
-            &font_sm,
-        );
-
-        rx -= 12.0 * scale;
+        let rx = peak_r.left - 12.0 * scale;
         let loud_str = format!("STREAM LUFS {:.1}", st.master_lufs_m);
         let (_, lmb) = font_mono.measure_str(&loud_str, Some(&tp));
-        rx -= lmb.width();
         tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
         canvas.draw_str(
             &loud_str,
-            Point::new(rx, b.y + b.h * 0.5 + 4.0 * scale),
+            Point::new(rx - lmb.width(), b.y + b.h * 0.5 + 4.0 * scale),
             &font_mono,
             &tp,
         );
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|win_ev, _| {
+            if !matches!(win_ev, WindowEvent::MouseDown(MouseButton::Left)) {
+                return;
+            }
+            let b = cx.bounds();
+            let scale = cx.scale_factor().max(1.0);
+            let pt = Point::new(cx.mouse().cursor_x, cx.mouse().cursor_y);
+            let (mix_rects, peak_r, broadcast_r) = {
+                let st = self.state.borrow();
+                Self::compute_chips(b, scale, &st)
+            };
+
+            if peak_r.contains(pt) {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.apply_global_meter_mode(BroadcastMeterMode::SamplePeak);
+                }
+                if let Some(ref cb) = self.on_cmd {
+                    cb(ShellCommand::SetBroadcastMeterMode {
+                        target: None,
+                        mode: BroadcastMeterMode::SamplePeak,
+                    });
+                }
+                cx.needs_redraw();
+                return;
+            }
+
+            if broadcast_r.contains(pt) {
+                let next = {
+                    let mut st = self.state.borrow_mut();
+                    let next = st.broadcast_meter_mode.next_broadcast();
+                    st.apply_global_meter_mode(next);
+                    next
+                };
+                if let Some(ref cb) = self.on_cmd {
+                    cb(ShellCommand::SetBroadcastMeterMode {
+                        target: None,
+                        mode: next,
+                    });
+                }
+                cx.needs_redraw();
+                return;
+            }
+
+            for (focus, r, enabled) in mix_rects {
+                if enabled && r.contains(pt) {
+                    self.state.borrow_mut().mix_focus = focus.clone();
+                    if let Some(ref cb) = self.on_cmd {
+                        cb(ShellCommand::SetMixFocus(focus));
+                    }
+                    cx.needs_redraw();
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -2678,7 +2753,7 @@ pub fn build_live_desktop_shell_with_handles(
                 .width(Percentage(100.0))
                 .height(Pixels(top_h));
 
-            SurroundMixBarView::new(cx, state.clone())
+            SurroundMixBarView::new(cx, state.clone(), on_cmd.clone())
                 .width(Percentage(100.0))
                 .height(Pixels(34.0));
 

@@ -220,7 +220,7 @@ the UI killed every 5 minutes: zero xruns caused by UI restarts; owner review of
 
 - [x] **M6-01 Loudness to BS.1770-5 with LRA and EBU Mode states** (B12, H7, BCAST 3). Accept: EBU Tech
   3341 and 3342 test vectors pass.
-- [ ] **M6-02 Meter modes** (BCAST 4.3). Accept: ballistics tests per mode.
+- [x] **M6-02 Meter modes** (BCAST 4.3). Accept: ballistics tests per mode.
 - [ ] **M6-03 Mix-minus** (BCAST 5). Accept: rejection > 90 dB.
 - [ ] **M6-04 Monitor section, talkback, oscillator, solo rework** (D5, D6, BCAST 6).
 - [ ] **M6-05 Broadcast delay with dump and catch-up** (BCAST 7).

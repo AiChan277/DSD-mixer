@@ -109,6 +109,12 @@ All ballistics are defined in time, not per block (fixes B8; ARCHITECTURE RT-4).
 v1 keeps its look (AGENTS R-07) but follows the selected ballistics; a clip anywhere in the channel
 (stages A to D) lights the strip's existing clip indication (fixes H4, task M1-11).
 
+Engine parameters control the global selection (`sys.meter.mode`: `0`..`8` for `sample_peak`,
+`true_peak`, `ppm_ebu`, `ppm_nordic`, `ppm_bbc`, `vu`, `k_12`, `k_14`, `k_20`, plus `sys.meter.vu_ref`
+in `[-24, -12]` dBFS defaulting to `-18.0`) and per-channel / per-bus overrides (`ch.<N>.meter.mode`,
+`out.<M>.meter.mode`, `master.meter.mode`, `grp.<G>.meter.mode`, `aux.<A>.meter.mode`,
+`mtx.<X>.meter.mode`, `mon.meter.mode`; `-1` inherits global).
+
 ## 5. Mix-minus (N-1)
 
 - Any channel can be marked "Guest" (Discord call, phone, co-host). The engine creates a MixMinus node

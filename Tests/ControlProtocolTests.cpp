@@ -5658,6 +5658,78 @@ void testLoudnessControlLraAndGateStateM601()
     std::cout << "[PASS] M6-01 loudness.control, EBU Mode telemetry, and channel/matrix loudness passed." << std::endl;
 }
 
+void testMeterModeSetAndParamRegistryM602()
+{
+    std::cout << "[TEST] M6-02 meter.mode.set global + per-bus override + VU reference..." << std::endl;
+
+    auto engine = makeTestEngine();
+    CommandDispatcher dispatcher(*engine);
+    juce::int64 nextSeq = 1;
+    auto runCmd = [&](const char* method, const char* paramsJson)
+    {
+        DSDCPCommand cmd;
+        cmd.seq = nextSeq++;
+        cmd.protocolVersion = DSDCP_VERSION_V2;
+        cmd.method = commandMethodFromString(method);
+        cmd.params = juce::JSON::parse(paramsJson);
+        return dispatcher.execute(cmd, 1, static_cast<uint64_t>(*cmd.seq), false);
+    };
+
+    auto rGlob = runCmd("meter.mode.set", "{\"mode\":\"ppm_ebu\",\"vuRefDbfs\":-14.0}");
+    CHECK(rGlob.success);
+    CHECK(rGlob.data["target"].toString() == "global");
+    CHECK(rGlob.data["effectiveMode"].toString() == "ppm_ebu");
+    CHECK(std::abs(static_cast<double>(rGlob.data["vuRefDbfs"]) - (-14.0)) < 0.01);
+    CHECK(engine->getGlobalMeterMode() == MeterMode::PpmEbu);
+    CHECK(engine->getOutputManager().getOutput(0)->getEffectiveMeterMode() == MeterMode::PpmEbu);
+    CHECK(engine->getChannelManager().getChannel(0)->getEffectiveMeterMode() == MeterMode::PpmEbu);
+
+    auto rOut1 = runCmd("meter.mode.set", "{\"target\":\"out.1\",\"mode\":\"ppm_bbc\"}");
+    CHECK(rOut1.success && rOut1.data["effectiveMode"].toString() == "ppm_bbc");
+    CHECK(engine->getOutputManager().getOutput(0)->getEffectiveMeterMode() == MeterMode::PpmBbc);
+    CHECK(engine->getOutputManager().getOutput(1)->getEffectiveMeterMode() == MeterMode::PpmEbu);
+
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"ch.2\",\"mode\":\"k_14\"}").success);
+    CHECK(engine->getChannelManager().getChannel(1)->getEffectiveMeterMode() == MeterMode::KMeter14);
+
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"master\",\"mode\":\"true_peak\"}").success);
+    CHECK(engine->getBusBank().getMaster(0)->getEffectiveMeterMode() == MeterMode::TruePeak);
+
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"grp.1\",\"mode\":\"ppm_nordic\"}").success);
+    CHECK(engine->getBusBank().getGroup(0)->getEffectiveMeterMode() == MeterMode::PpmNordic);
+
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"aux.1\",\"mode\":\"k_20\"}").success);
+    CHECK(engine->getBusBank().getAux(0)->getEffectiveMeterMode() == MeterMode::KMeter20);
+
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"mtx.1\",\"mode\":\"k_12\"}").success);
+    CHECK(engine->getBusBank().getMatrix(0)->getEffectiveMeterMode() == MeterMode::KMeter12);
+
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"mon\",\"mode\":\"vu\"}").success);
+    CHECK(engine->getBusBank().getMonitor(0)->getEffectiveMeterMode() == MeterMode::Vu);
+
+    // Changing global moves non-overridden targets to true_peak, while out.1 stays ppm_bbc until inherit
+    CHECK(runCmd("meter.mode.set", "{\"target\":\"global\",\"mode\":\"true_peak\"}").success);
+    CHECK(engine->getOutputManager().getOutput(0)->getEffectiveMeterMode() == MeterMode::PpmBbc);
+    CHECK(engine->getOutputManager().getOutput(1)->getEffectiveMeterMode() == MeterMode::TruePeak);
+
+    auto rInh = runCmd("meter.mode.set", "{\"target\":\"out.1\",\"mode\":\"inherit\"}");
+    CHECK(rInh.success && rInh.data["mode"].toString() == "inherit");
+    CHECK(rInh.data["effectiveMode"].toString() == "true_peak");
+    CHECK(engine->getOutputManager().getOutput(0)->getEffectiveMeterMode() == MeterMode::TruePeak);
+
+    // ParamStore numeric sync round-trip
+    CHECK(runCmd("param.set", "{\"id\":\"sys.meter.mode\",\"value\":5}").success);
+    CHECK(engine->getGlobalMeterMode() == MeterMode::Vu);
+
+    // Validation errors
+    CHECK(!runCmd("meter.mode.set", "{}").success);
+    CHECK(!runCmd("meter.mode.set", "{\"target\":\"global\",\"mode\":\"inherit\"}").success);
+    CHECK(!runCmd("meter.mode.set", "{\"target\":\"global\",\"mode\":\"invalid_mode\"}").success);
+    CHECK(!runCmd("meter.mode.set", "{\"target\":\"unknown.99\",\"mode\":\"vu\"}").success);
+
+    std::cout << "[PASS] M6-02 meter.mode.set and ParamStore inheritance passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -5772,6 +5844,7 @@ static void runTests(const std::string& filter)
     maybeRun("testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504", 120, testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504);
     maybeRun("testPluginEditorOwnedAndDisconnectCleanupM511", 30, testPluginEditorOwnedAndDisconnectCleanupM511);
     maybeRun("testLoudnessControlLraAndGateStateM601", 20, testLoudnessControlLraAndGateStateM601);
+    maybeRun("testMeterModeSetAndParamRegistryM602", 20, testMeterModeSetAndParamRegistryM602);
 }
 
 int main(int argc, char* argv[])

@@ -161,6 +161,27 @@ namespace dsd
         bool isPluginDelayCompensationEnabled() const noexcept { return pdcEnabled.load(std::memory_order_relaxed); }
         int getCompensatedLatencySamples() const noexcept { return pdcLatencySamples.load(std::memory_order_relaxed); }
 
+        // Global meter ballistics mode & 0 VU reference (BCAST 4.3).
+        void setGlobalMeterMode(MeterMode mode) noexcept
+        {
+            globalMeterModeInt.store(std::clamp(static_cast<int>(mode), kMinMeterModeInt, kMaxMeterModeInt),
+                                     std::memory_order_relaxed);
+            forEachMeterTarget([mode](auto* target) { target->setGlobalMeterMode(mode); });
+        }
+        MeterMode getGlobalMeterMode() const noexcept
+        {
+            return static_cast<MeterMode>(std::clamp(globalMeterModeInt.load(std::memory_order_relaxed),
+                                                     kMinMeterModeInt, kMaxMeterModeInt));
+        }
+        int getGlobalMeterModeInt() const noexcept { return globalMeterModeInt.load(std::memory_order_relaxed); }
+        void setVuReferenceDb(float refDbfs) noexcept
+        {
+            const float clamped = std::clamp(refDbfs, -24.0f, -12.0f);
+            vuReferenceDbfs.store(clamped, std::memory_order_relaxed);
+            forEachMeterTarget([clamped](auto* target) { target->setVuReferenceDb(clamped); });
+        }
+        float getVuReferenceDb() const noexcept { return vuReferenceDbfs.load(std::memory_order_relaxed); }
+
         // Signal graph compilation & RCU plan publishing (ARCH 5.2, RT-2)
         GraphCompileResult publishSignalGraph(const SignalGraph& graph);
         bool rebuildAndPublishMixerGraph();
@@ -245,6 +266,25 @@ namespace dsd
         std::atomic<int> pdcLatencySamples{0};
         std::atomic<int> primaryDeviceInputLatencySamples{0};
         std::atomic<int> primaryDeviceOutputLatencySamples{0};
+        std::atomic<int> globalMeterModeInt{0};
+        std::atomic<float> vuReferenceDbfs{-18.0f};
+
+        template <typename Fn>
+        void forEachMeterTarget(Fn&& fn) noexcept
+        {
+            for (int c = 0; c < channelManager.getNumChannels(); ++c)
+                if (auto* ch = channelManager.getChannel(c)) fn(ch);
+            for (int o = 0; o < outputManager.getNumOutputs(); ++o)
+                if (auto* out = outputManager.getOutput(o)) fn(out);
+            for (int g = 0; g < busBank.getNumGroups(); ++g)
+                if (auto* grp = busBank.getGroup(g)) fn(grp);
+            for (int a = 0; a < busBank.getNumAux(); ++a)
+                if (auto* aux = busBank.getAux(a)) fn(aux);
+            for (int x = 0; x < busBank.getNumMatrices(); ++x)
+                if (auto* mtx = busBank.getMatrix(x)) fn(mtx);
+            if (auto* mst = busBank.getMaster(0)) fn(mst);
+            if (auto* mon = busBank.getMonitor(0)) fn(mon);
+        }
 
         void updateDelayCompensation(const ExecutionPlan* plan) noexcept;
         void processAudioChunk(const float* const* inputChannelData,

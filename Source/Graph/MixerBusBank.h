@@ -88,6 +88,13 @@ namespace dsd
         float getLoudnessTargetLufs() const noexcept { return loudnessTargetLufs.load(std::memory_order_relaxed); }
         MeterValues& getMeterValues() noexcept { return meterValues; }
         const MeterValues& getMeterValues() const noexcept { return meterValues; }
+        MeterProcessor& getMeterProcessor() noexcept { return meterProcessor; }
+        const MeterProcessor& getMeterProcessor() const noexcept { return meterProcessor; }
+        void setGlobalMeterMode(MeterMode mode) noexcept { meterProcessor.setGlobalMode(mode); }
+        void setMeterModeOverride(int modeOrInherit) noexcept { meterProcessor.setModeOverride(modeOrInherit); }
+        int getMeterModeOverride() const noexcept { return meterProcessor.getModeOverride(); }
+        MeterMode getEffectiveMeterMode() const noexcept { return meterProcessor.getEffectiveMode(); }
+        void setVuReferenceDb(float refDbfs) noexcept { meterProcessor.setVuReferenceDb(refDbfs); }
 
         bool hasPluginRackEnabled() const noexcept { return useRack; }
         bool hasLimiterEnabled() const noexcept { return useLimiter; }
@@ -220,6 +227,13 @@ namespace dsd
         juce::AudioBuffer<float>& getBuffer() noexcept { return busBuffer; }
         const MeterValues& getMeterValues() const noexcept { return meterValues; }
         MeterValues& getMeterValues() noexcept { return meterValues; }
+        MeterProcessor& getMeterProcessor() noexcept { return meterProcessor; }
+        const MeterProcessor& getMeterProcessor() const noexcept { return meterProcessor; }
+        void setGlobalMeterMode(MeterMode mode) noexcept { meterProcessor.setGlobalMode(mode); }
+        void setMeterModeOverride(int modeOrInherit) noexcept { meterProcessor.setModeOverride(modeOrInherit); }
+        int getMeterModeOverride() const noexcept { return meterProcessor.getModeOverride(); }
+        MeterMode getEffectiveMeterMode() const noexcept { return meterProcessor.getEffectiveMode(); }
+        void setVuReferenceDb(float refDbfs) noexcept { meterProcessor.setVuReferenceDb(refDbfs); }
 
     private:
         int index{0};

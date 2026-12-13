@@ -182,6 +182,31 @@ namespace dsd
         void setLoudnessTargetLufs(float targetLufs) noexcept { loudnessTargetLufs.store(std::clamp(targetLufs, -36.0f, -6.0f), std::memory_order_relaxed); }
         float getLoudnessTargetLufs() const noexcept { return loudnessTargetLufs.load(std::memory_order_relaxed); }
 
+        // Meter ballistics mode (global + per-channel override, BCAST 4.3).
+        void setGlobalMeterMode(MeterMode mode) noexcept
+        {
+            meterInputProc.setGlobalMode(mode);
+            meterPostGainProc.setGlobalMode(mode);
+            meterPostVSTProc.setGlobalMode(mode);
+            meterProcessor.setGlobalMode(mode);
+        }
+        void setMeterModeOverride(int modeOrInherit) noexcept
+        {
+            meterInputProc.setModeOverride(modeOrInherit);
+            meterPostGainProc.setModeOverride(modeOrInherit);
+            meterPostVSTProc.setModeOverride(modeOrInherit);
+            meterProcessor.setModeOverride(modeOrInherit);
+        }
+        int getMeterModeOverride() const noexcept { return meterInputProc.getModeOverride(); }
+        MeterMode getEffectiveMeterMode() const noexcept { return meterInputProc.getEffectiveMode(); }
+        void setVuReferenceDb(float refDbfs) noexcept
+        {
+            meterInputProc.setVuReferenceDb(refDbfs);
+            meterPostGainProc.setVuReferenceDb(refDbfs);
+            meterPostVSTProc.setVuReferenceDb(refDbfs);
+            meterProcessor.setVuReferenceDb(refDbfs);
+        }
+
         // Returns true if any channel metering stage (A..D) has latched a clip.
         bool hasAnyStageClipped() const noexcept
         {

@@ -6897,6 +6897,252 @@ void testM601LoudnessBS1770_5AndEbuVectors()
     std::cout << "[PASS] M6-01 BS.1770-5, EBU Tech 3342 LRA, EBU Mode states, and per-channel loudness passed." << std::endl;
 }
 
+void testM602MeterModesBallisticsAtFourBlockSizes()
+{
+    std::cout << "[TEST] M6-02 Meter modes (SamplePeak, TruePeak, PPM EBU/Nordic/BBC, VU, K-12/14/20) & 4 block sizes..." << std::endl;
+
+    constexpr double kSr = 48000.0;
+    auto toDb = [](double lin) -> double
+    {
+        return 20.0 * std::log10(std::max(lin, 1.0e-12));
+    };
+
+    // 1. Block-size invariance across {64, 128, 256, 512} samples for ALL 9 MeterModes (SPEC_BROADCAST 13)
+    {
+        constexpr int kTotalSamples = 512 * 190; // divisible by 64, 128, 256, 512 (~2.03 s)
+        std::vector<float> sig(kTotalSamples);
+        double phase = 0.0;
+        const double inc = 2.0 * 3.14159265358979323846 * 1000.0 / kSr;
+        const float amp = std::pow(10.0f, -12.0f / 20.0f);
+        for (int i = 0; i < kTotalSamples; ++i)
+        {
+            sig[static_cast<size_t>(i)] = amp * static_cast<float>(std::sin(phase));
+            phase += inc;
+        }
+
+        const dsd::MeterMode allModes[] = {
+            dsd::MeterMode::SamplePeak, dsd::MeterMode::TruePeak, dsd::MeterMode::PpmEbu,
+            dsd::MeterMode::PpmNordic,  dsd::MeterMode::PpmBbc,   dsd::MeterMode::Vu,
+            dsd::MeterMode::KMeter12,   dsd::MeterMode::KMeter14, dsd::MeterMode::KMeter20
+        };
+        const int blockSizes[] = { 64, 128, 256, 512 };
+
+        for (dsd::MeterMode mode : allModes)
+        {
+            double refPeakDb = 0.0, refRmsDb = 0.0, refHoldDb = 0.0;
+            bool haveRef = false;
+            for (int bs : blockSizes)
+            {
+                dsd::MeterProcessor meter;
+                meter.prepare(kSr);
+                meter.setMode(mode);
+                dsd::MeterValues mv;
+                for (int off = 0; off < kTotalSamples; off += bs)
+                    meter.processBlock(sig.data() + off, sig.data() + off, bs, mv);
+
+                const double pDb = toDb(mv.peakL.load());
+                const double rDb = toDb(mv.rmsL.load());
+                const double hDb = toDb(mv.peakHoldL.load());
+                if (!haveRef)
+                {
+                    refPeakDb = pDb;
+                    refRmsDb = rDb;
+                    refHoldDb = hDb;
+                    haveRef = true;
+                }
+                else
+                {
+                    CHECK(std::abs(pDb - refPeakDb) <= 0.05);
+                    CHECK(std::abs(rDb - refRmsDb)  <= 0.05);
+                    CHECK(std::abs(hDb - refHoldDb) <= 0.05);
+                }
+            }
+        }
+    }
+
+    // 2. TruePeak (BS.1770-5 4x) catches inter-sample +3.01 dB peak at fs/4 pi/4 shift
+    {
+        std::vector<float> buf(512);
+        constexpr double twoPi = 6.28318530717958647692;
+        for (int i = 0; i < 512; ++i)
+            buf[static_cast<size_t>(i)] = static_cast<float>(std::sin(twoPi * 0.25 * static_cast<double>(i) + 0.7853981633974483));
+
+        dsd::MeterProcessor sp, tp;
+        sp.prepare(kSr);
+        sp.setMode(dsd::MeterMode::SamplePeak);
+        tp.prepare(kSr);
+        tp.setMode(dsd::MeterMode::TruePeak);
+        dsd::MeterValues mvSp, mvTp;
+        sp.processBlock(buf.data(), buf.data(), 512, mvSp);
+        tp.processBlock(buf.data(), buf.data(), 512, mvTp);
+        CHECK(std::abs(toDb(mvSp.peakL.load()) - (-3.0103)) < 0.05);
+        CHECK(std::abs(toDb(mvTp.peakL.load()) - 0.0) < 0.12);
+    }
+
+    // 3. PPM EBU / BBC (10 ms integration, 24 dB / 2.8 s fall, BBC 1..7) vs PPM Nordic (5 ms, 20 dB / 1.7 s)
+    {
+        auto makeSine = [&](int nSamples, float amp)
+        {
+            std::vector<float> out(static_cast<size_t>(nSamples));
+            const double inc = 2.0 * 3.14159265358979323846 * 1000.0 / kSr;
+            for (int i = 0; i < nSamples; ++i)
+                out[static_cast<size_t>(i)] = amp * static_cast<float>(std::sin(inc * static_cast<double>(i)));
+            return out;
+        };
+
+        const auto burst1ms  = makeSine(48, 1.0f);
+        const auto burst5ms  = makeSine(240, 1.0f);
+        const auto burst10ms = makeSine(480, 1.0f);
+        const auto steady100ms = makeSine(4800, 1.0f);
+        const std::vector<float> silence1s(4800, 0.0f);
+
+        dsd::MeterProcessor ebu, nordic, bbc;
+        ebu.prepare(kSr);    ebu.setMode(dsd::MeterMode::PpmEbu);
+        nordic.prepare(kSr); nordic.setMode(dsd::MeterMode::PpmNordic);
+        bbc.prepare(kSr);    bbc.setMode(dsd::MeterMode::PpmBbc);
+        dsd::MeterValues mv;
+
+        // 10 ms integration (-1.0 dB target) & shorter 1 ms transient attenuation
+        ebu.processBlock(burst1ms.data(), burst1ms.data(), 48, mv);
+        CHECK(toDb(mv.peakL.load()) < -4.0);
+        ebu.reset();
+        ebu.processBlock(burst10ms.data(), burst10ms.data(), 480, mv);
+        const double ebu10msDb = toDb(mv.peakL.load());
+        CHECK(ebu10msDb >= -1.45 && ebu10msDb <= -0.60);
+
+        // 5 ms burst rises faster on Nordic (5 ms integration) than EBU (10 ms integration)
+        ebu.reset();
+        ebu.processBlock(burst5ms.data(), burst5ms.data(), 240, mv);
+        const double ebu5msDb = toDb(mv.peakL.load());
+        nordic.processBlock(burst5ms.data(), burst5ms.data(), 240, mv);
+        const double nordic5msDb = toDb(mv.peakL.load());
+        CHECK(nordic5msDb >= -1.45 && nordic5msDb <= -0.55);
+        CHECK(nordic5msDb > ebu5msDb + 1.5);
+
+        // Steady-state & fall rate: EBU/BBC 24 dB in 2.8 s, Nordic 20 dB in 1.7 s
+        ebu.reset();
+        bbc.reset();
+        nordic.reset();
+        for (int i = 0; i < 4; ++i)
+        {
+            ebu.processBlock(steady100ms.data(), steady100ms.data(), 4800, mv);
+            bbc.processBlock(steady100ms.data(), steady100ms.data(), 4800, mv);
+            nordic.processBlock(steady100ms.data(), steady100ms.data(), 4800, mv);
+        }
+        const double ebuStartDb = toDb(mv.peakL.load());
+        CHECK(std::abs(ebuStartDb) < 0.05);
+
+        // Fall 2.8 s on EBU & BBC
+        const int blocks28s = static_cast<int>(std::lround(2.8 * kSr / 4800.0));
+        for (int i = 0; i < blocks28s; ++i)
+        {
+            ebu.processBlock(silence1s.data(), silence1s.data(), 4800, mv);
+        }
+        const double ebuAfter28s = toDb(mv.peakL.load());
+        CHECK(std::abs((ebuStartDb - ebuAfter28s) - 24.0) < 0.25);
+
+        for (int i = 0; i < blocks28s; ++i)
+            bbc.processBlock(silence1s.data(), silence1s.data(), 4800, mv);
+        CHECK(std::abs(toDb(mv.peakL.load()) - ebuAfter28s) < 0.05);
+
+        // Fall 1.7 s on Nordic
+        nordic.processBlock(steady100ms.data(), steady100ms.data(), 4800, mv);
+        const double nrdStartDb = toDb(mv.peakL.load());
+        const int blocks17s = static_cast<int>(std::lround(1.7 * kSr / 4800.0));
+        for (int i = 0; i < blocks17s; ++i)
+            nordic.processBlock(silence1s.data(), silence1s.data(), 4800, mv);
+        CHECK(std::abs((nrdStartDb - toDb(mv.peakL.load())) - 20.0) < 0.25);
+
+        // BBC PPM 1..7 scale helper
+        CHECK(std::abs(dsd::dbfsToBbcPpmScale(-30.0f) - 1.0f) < 0.01f);
+        CHECK(std::abs(dsd::dbfsToBbcPpmScale(-18.0f) - 4.0f) < 0.01f);
+        CHECK(std::abs(dsd::dbfsToBbcPpmScale(-10.0f) - 6.0f) < 0.01f);
+        CHECK(std::abs(dsd::dbfsToBbcPpmScale(-6.0f)  - 7.0f) < 0.01f);
+    }
+
+    // 4. VU (IEC 60268-17): symmetric 300 ms rise & fall, 0 VU = -18 dBFS (adjustable)
+    {
+        const float ampM18 = std::pow(10.0f, -18.0f / 20.0f);
+        const int samples300ms = static_cast<int>(std::lround(0.300 * kSr));
+        std::vector<float> tone300ms(static_cast<size_t>(samples300ms));
+        const double inc = 2.0 * 3.14159265358979323846 * 1000.0 / kSr;
+        for (int i = 0; i < samples300ms; ++i)
+            tone300ms[static_cast<size_t>(i)] = ampM18 * static_cast<float>(std::sin(inc * static_cast<double>(i)));
+        const std::vector<float> sil300ms(static_cast<size_t>(samples300ms), 0.0f);
+
+        dsd::MeterProcessor vu;
+        vu.prepare(kSr);
+        vu.setMode(dsd::MeterMode::Vu);
+        dsd::MeterValues mv;
+        vu.processBlock(tone300ms.data(), tone300ms.data(), samples300ms, mv);
+        const double riseFrac = mv.peakL.load() / ampM18;
+        CHECK(std::abs(riseFrac - (1.0 - std::exp(-1.0))) < 0.02);
+
+        for (int k = 0; k < 12; ++k)
+            vu.processBlock(tone300ms.data(), tone300ms.data(), samples300ms, mv);
+        const double steadyDb = toDb(mv.peakL.load());
+        CHECK(std::abs(steadyDb - (-18.0)) < 0.08);
+        CHECK(std::abs(dsd::dbfsToVu(static_cast<float>(steadyDb), vu.getVuReferenceDb()) - 0.0f) < 0.08f);
+        vu.setVuReferenceDb(-14.0f);
+        CHECK(std::abs(dsd::dbfsToVu(static_cast<float>(steadyDb), vu.getVuReferenceDb()) - (-4.0f)) < 0.08f);
+
+        vu.processBlock(sil300ms.data(), sil300ms.data(), samples300ms, mv);
+        const double fallFrac = mv.peakL.load() / ampM18;
+        CHECK(std::abs(fallFrac - std::exp(-1.0)) < 0.02);
+        CHECK(std::abs((riseFrac + fallFrac) - 1.0) < 0.015);
+    }
+
+    // 5. K-meter (K-12, K-14, K-20): 600 ms RMS + Sample Peak overlay
+    {
+        CHECK(dsd::kMeterReferenceOffsetDb(dsd::MeterMode::KMeter12) == 12.0f);
+        CHECK(dsd::kMeterReferenceOffsetDb(dsd::MeterMode::KMeter14) == 14.0f);
+        CHECK(dsd::kMeterReferenceOffsetDb(dsd::MeterMode::KMeter20) == 20.0f);
+
+        const float ampM14 = std::pow(10.0f, -14.0f / 20.0f);
+        const int samples600ms = static_cast<int>(std::lround(0.600 * kSr));
+        std::vector<float> tone600ms(static_cast<size_t>(samples600ms));
+        const double inc = 2.0 * 3.14159265358979323846 * 1000.0 / kSr;
+        for (int i = 0; i < samples600ms; ++i)
+            tone600ms[static_cast<size_t>(i)] = ampM14 * static_cast<float>(std::sin(inc * static_cast<double>(i)));
+
+        dsd::MeterProcessor km;
+        km.prepare(kSr);
+        km.setMode(dsd::MeterMode::KMeter14);
+        dsd::MeterValues mv;
+        km.processBlock(tone600ms.data(), tone600ms.data(), samples600ms, mv);
+        CHECK(std::abs(toDb(mv.peakL.load()) - (-14.0)) < 0.08); // Instant sample-peak overlay
+        const double expected600msRms = ampM14 * std::sqrt(1.0 - std::exp(-1.0));
+        CHECK(std::abs(toDb(mv.rmsL.load()) - toDb(expected600msRms)) < 0.15);
+
+        for (int k = 0; k < 8; ++k)
+            km.processBlock(tone600ms.data(), tone600ms.data(), samples600ms, mv);
+        CHECK(std::abs(toDb(mv.rmsL.load()) - (-14.0)) < 0.08);
+    }
+
+    // 6. AudioEngine global meter mode + per-bus override inheritance (BCAST 4.3)
+    {
+        dsd::AudioEngine engine;
+        engine.prepare(kSr, 128);
+        engine.setGlobalMeterMode(dsd::MeterMode::PpmEbu);
+        auto* ch1 = engine.getChannelManager().getChannel(0);
+        auto* out1 = engine.getOutputManager().getOutput(0);
+        auto* mst = engine.getBusBank().getMaster(0);
+        CHECK(ch1->getEffectiveMeterMode() == dsd::MeterMode::PpmEbu);
+        CHECK(out1->getEffectiveMeterMode() == dsd::MeterMode::PpmEbu);
+        CHECK(mst->getEffectiveMeterMode() == dsd::MeterMode::PpmEbu);
+
+        out1->setMeterModeOverride(static_cast<int>(dsd::MeterMode::KMeter14));
+        engine.setGlobalMeterMode(dsd::MeterMode::TruePeak);
+        CHECK(ch1->getEffectiveMeterMode() == dsd::MeterMode::TruePeak);
+        CHECK(mst->getEffectiveMeterMode() == dsd::MeterMode::TruePeak);
+        CHECK(out1->getEffectiveMeterMode() == dsd::MeterMode::KMeter14);
+        out1->setMeterModeOverride(-1);
+        CHECK(out1->getEffectiveMeterMode() == dsd::MeterMode::TruePeak);
+    }
+
+    std::cout << "[PASS] M6-02 all broadcast meter modes and 4-block-size ballistics passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -6989,6 +7235,7 @@ int main(int argc, char* argv[])
     maybeRun("testM404RoundTripMeasurementTool", testM404RoundTripMeasurementTool);
     maybeRun("testDeviceDeduplicationH12", testDeviceDeduplicationH12);
     maybeRun("testM601LoudnessBS1770_5AndEbuVectors", testM601LoudnessBS1770_5AndEbuVectors);
+    maybeRun("testM602MeterModesBallisticsAtFourBlockSizes", testM602MeterModesBallisticsAtFourBlockSizes);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

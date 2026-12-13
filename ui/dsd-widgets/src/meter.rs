@@ -12,6 +12,8 @@ use vizia::vg::{
 pub struct MeterState {
     pub peak_l: f32,
     pub peak_r: f32,
+    pub rms_l: f32,
+    pub rms_r: f32,
     pub hold_l: f32,
     pub hold_r: f32,
     pub peak_db: f32,
@@ -23,6 +25,8 @@ impl Default for MeterState {
         Self {
             peak_l: 0.0,
             peak_r: 0.0,
+            rms_l: 0.0,
+            rms_r: 0.0,
             hold_l: 0.0,
             hold_r: 0.0,
             peak_db: -60.0,
@@ -39,6 +43,8 @@ impl MeterState {
         Self {
             peak_l: norm_l,
             peak_r: norm_r,
+            rms_l: norm_l,
+            rms_r: norm_r,
             hold_l: norm_l,
             hold_r: norm_r,
             peak_db: max_db,

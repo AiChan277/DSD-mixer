@@ -10,7 +10,7 @@ pub enum MixFocus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MeterDisplayMode {
     Peak,
-    BroadcastStub,
+    Broadcast,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,6 +235,10 @@ pub enum ShellCommand {
     SetSidePanelDetached(bool),
     SetMixFocus(MixFocus),
     SetMeterMode(MeterDisplayMode),
+    SetBroadcastMeterMode {
+        target: Option<String>,
+        mode: BroadcastMeterMode,
+    },
     SessionSave,
     SessionOpen,
     Undo,
@@ -1041,19 +1045,80 @@ pub enum BroadcastMeterMode {
     TruePeak,
     PpmEbu,
     PpmNordic,
+    PpmBbc,
     Vu,
-    KMeter,
+    KMeter12,
+    KMeter14,
+    KMeter20,
 }
 
 impl BroadcastMeterMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::SamplePeak,
         Self::TruePeak,
         Self::PpmEbu,
         Self::PpmNordic,
+        Self::PpmBbc,
         Self::Vu,
-        Self::KMeter,
+        Self::KMeter12,
+        Self::KMeter14,
+        Self::KMeter20,
     ];
+
+    pub fn as_engine_mode_id(self) -> i32 {
+        match self {
+            Self::SamplePeak => 0,
+            Self::TruePeak => 1,
+            Self::PpmEbu => 2,
+            Self::PpmNordic => 3,
+            Self::PpmBbc => 4,
+            Self::Vu => 5,
+            Self::KMeter12 => 6,
+            Self::KMeter14 => 7,
+            Self::KMeter20 => 8,
+        }
+    }
+
+    pub fn from_engine_mode_id(id: i32) -> Self {
+        match id {
+            1 => Self::TruePeak,
+            2 => Self::PpmEbu,
+            3 => Self::PpmNordic,
+            4 => Self::PpmBbc,
+            5 => Self::Vu,
+            6 => Self::KMeter12,
+            7 => Self::KMeter14,
+            8 => Self::KMeter20,
+            _ => Self::SamplePeak,
+        }
+    }
+
+    pub fn as_engine_method_name(self) -> &'static str {
+        match self {
+            Self::SamplePeak => "sample_peak",
+            Self::TruePeak => "true_peak",
+            Self::PpmEbu => "ppm_ebu",
+            Self::PpmNordic => "ppm_nordic",
+            Self::PpmBbc => "ppm_bbc",
+            Self::Vu => "vu",
+            Self::KMeter12 => "k_12",
+            Self::KMeter14 => "k_14",
+            Self::KMeter20 => "k_20",
+        }
+    }
+
+    pub fn is_k_meter(self) -> bool {
+        matches!(self, Self::KMeter12 | Self::KMeter14 | Self::KMeter20)
+    }
+
+    pub fn k_offset_db(self) -> f32 {
+        match self {
+            Self::KMeter12 => 12.0,
+            Self::KMeter14 => 14.0,
+            Self::KMeter20 => 20.0,
+            _ => 0.0,
+        }
+    }
 
     pub fn short_tag(self) -> &'static str {
         match self {
@@ -1061,8 +1126,11 @@ impl BroadcastMeterMode {
             Self::TruePeak => "TP",
             Self::PpmEbu => "PPM",
             Self::PpmNordic => "NRD",
+            Self::PpmBbc => "BBC",
             Self::Vu => "VU",
-            Self::KMeter => "K14",
+            Self::KMeter12 => "K12",
+            Self::KMeter14 => "K14",
+            Self::KMeter20 => "K20",
         }
     }
 
@@ -1072,14 +1140,31 @@ impl BroadcastMeterMode {
             Self::TruePeak => "True Peak (BS.1770)",
             Self::PpmEbu => "PPM EBU IIa",
             Self::PpmNordic => "PPM Nordic",
+            Self::PpmBbc => "PPM BBC (1-7)",
             Self::Vu => "VU (-18)",
-            Self::KMeter => "K-14",
+            Self::KMeter12 => "K-12",
+            Self::KMeter14 => "K-14",
+            Self::KMeter20 => "K-20",
         }
     }
 
     pub fn next(self) -> Self {
         let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
         Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn next_broadcast(self) -> Self {
+        match self {
+            Self::SamplePeak => Self::TruePeak,
+            other => {
+                let n = other.next();
+                if n == Self::SamplePeak {
+                    Self::TruePeak
+                } else {
+                    n
+                }
+            }
+        }
     }
 }
 
@@ -1101,6 +1186,7 @@ pub struct OutputStripState {
     pub peak_dbfs: f32,
     pub meter: MeterState,
     pub meter_mode: BroadcastMeterMode,
+    pub meter_mode_overridden: bool,
     pub active_device_menu_open: bool,
 }
 
@@ -1908,6 +1994,7 @@ pub struct DesktopShellState {
     pub mix_focus: MixFocus,
     pub meter_mode: MeterDisplayMode,
     pub broadcast_meter_mode: BroadcastMeterMode,
+    pub vu_ref_dbfs: f32,
     pub selected_bank: BankTab,
     pub strip_scroll_offset: usize,
     pub output_scroll_offset: usize,
@@ -2064,6 +2151,7 @@ impl Default for DesktopShellState {
             mix_focus: MixFocus::Main,
             meter_mode: MeterDisplayMode::Peak,
             broadcast_meter_mode: BroadcastMeterMode::SamplePeak,
+            vu_ref_dbfs: -18.0,
             selected_bank: BankTab::Ch1_8,
             strip_scroll_offset: 0,
             output_scroll_offset: 0,
@@ -2095,6 +2183,7 @@ impl Default for DesktopShellState {
                     peak_dbfs: -7.5,
                     meter: MeterState::from_db(-7.5, -8.1),
                     meter_mode: BroadcastMeterMode::SamplePeak,
+                    meter_mode_overridden: false,
                     active_device_menu_open: false,
                 },
                 OutputStripState {
@@ -2114,6 +2203,7 @@ impl Default for DesktopShellState {
                     peak_dbfs: -11.2,
                     meter: MeterState::from_db(-11.2, -11.6),
                     meter_mode: BroadcastMeterMode::SamplePeak,
+                    meter_mode_overridden: false,
                     active_device_menu_open: false,
                 },
                 OutputStripState {
@@ -2133,6 +2223,7 @@ impl Default for DesktopShellState {
                     peak_dbfs: -12.8,
                     meter: MeterState::from_db(-12.8, -13.1),
                     meter_mode: BroadcastMeterMode::SamplePeak,
+                    meter_mode_overridden: false,
                     active_device_menu_open: false,
                 },
                 OutputStripState {
@@ -2152,6 +2243,7 @@ impl Default for DesktopShellState {
                     peak_dbfs: -16.4,
                     meter: MeterState::from_db(-16.4, -16.9),
                     meter_mode: BroadcastMeterMode::SamplePeak,
+                    meter_mode_overridden: false,
                     active_device_menu_open: false,
                 },
             ],
@@ -2413,8 +2505,28 @@ impl DesktopShellState {
 
     pub fn set_all_output_meter_modes(&mut self, mode: BroadcastMeterMode) {
         self.broadcast_meter_mode = mode;
+        self.meter_mode = if mode == BroadcastMeterMode::SamplePeak {
+            MeterDisplayMode::Peak
+        } else {
+            MeterDisplayMode::Broadcast
+        };
         for out in &mut self.outputs {
             out.meter_mode = mode;
+            out.meter_mode_overridden = false;
+        }
+    }
+
+    pub fn apply_global_meter_mode(&mut self, mode: BroadcastMeterMode) {
+        self.broadcast_meter_mode = mode;
+        self.meter_mode = if mode == BroadcastMeterMode::SamplePeak {
+            MeterDisplayMode::Peak
+        } else {
+            MeterDisplayMode::Broadcast
+        };
+        for out in &mut self.outputs {
+            if !out.meter_mode_overridden {
+                out.meter_mode = mode;
+            }
         }
     }
 
@@ -2574,11 +2686,15 @@ impl DesktopShellState {
             }
             PaletteActionId::CycleMeterMode => {
                 let next = self.broadcast_meter_mode.next();
-                self.set_all_output_meter_modes(next);
+                self.apply_global_meter_mode(next);
                 self.log_event(
                     EventCategory::System,
                     format!("Meter mode: {}", next.label()),
                 );
+                out.commands.push(ShellCommand::SetBroadcastMeterMode {
+                    target: None,
+                    mode: next,
+                });
             }
             PaletteActionId::ExportEventLogObs => {
                 let text = export_event_log_obs_chapters(&self.event_log);
@@ -3155,6 +3271,28 @@ mod tests {
             })
         ));
         assert!(errs.error_banners.is_empty());
+    }
+
+    #[test]
+    fn broadcast_meter_mode_enum_covers_all_9_modes_m602() {
+        assert_eq!(BroadcastMeterMode::ALL.len(), 9);
+        for &m in &BroadcastMeterMode::ALL {
+            assert_eq!(BroadcastMeterMode::from_engine_mode_id(m.as_engine_mode_id()), m);
+            assert!(!m.short_tag().is_empty());
+            assert!(!m.label().is_empty());
+            assert!(!m.as_engine_method_name().is_empty());
+        }
+        assert!(BroadcastMeterMode::KMeter12.is_k_meter());
+        assert!(BroadcastMeterMode::KMeter14.is_k_meter());
+        assert!(BroadcastMeterMode::KMeter20.is_k_meter());
+        assert_eq!(BroadcastMeterMode::KMeter14.k_offset_db(), 14.0);
+
+        let mut st = DesktopShellState::default();
+        st.outputs[0].meter_mode = BroadcastMeterMode::PpmBbc;
+        st.outputs[0].meter_mode_overridden = true;
+        st.apply_global_meter_mode(BroadcastMeterMode::Vu);
+        assert_eq!(st.outputs[0].meter_mode, BroadcastMeterMode::PpmBbc);
+        assert_eq!(st.outputs[1].meter_mode, BroadcastMeterMode::Vu);
     }
 }
 

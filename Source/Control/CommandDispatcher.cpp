@@ -338,8 +338,9 @@ namespace dsd::control
             case CommandMethod::LoudnessReset:   resp = doLoudnessReset  (command); break;
             case CommandMethod::LoudnessTarget:  resp = doLoudnessTarget (command); break;
             case CommandMethod::LoudnessControl: resp = doLoudnessControl(command); break;
-            case CommandMethod::LimiterSet:     resp = doLimiterSet    (command); break;
-            case CommandMethod::DuckRuleSet:    resp = doDuckRuleSet   (command); break;
+            case CommandMethod::LimiterSet:      resp = doLimiterSet     (command); break;
+            case CommandMethod::MeterModeSet:    resp = doMeterModeSet   (command); break;
+            case CommandMethod::DuckRuleSet:     resp = doDuckRuleSet    (command); break;
             case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
             case CommandMethod::RecStop:        resp = doNotImplemented(command, "M6-07"); break;
             case CommandMethod::RecMarker:      resp = doNotImplemented(command, "M6-07"); break;
@@ -1703,6 +1704,134 @@ namespace dsd::control
         if (channel != nullptr)
             resObj->setProperty("enabled", hasEnabled ? static_cast<bool>(cmd.params["enabled"]) : channel->isLoudnessEnabled());
 
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())), ackToken);
+    }
+
+    DSDCPResponse CommandDispatcher::doMeterModeSet(const DSDCPCommand& cmd)
+    {
+        const bool hasMode  = cmd.params.hasProperty("mode");
+        const bool hasVuRef = cmd.params.hasProperty("vuRefDbfs");
+        if (!hasMode && !hasVuRef)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "At least one of mode or vuRefDbfs is required");
+
+        std::string targetKey = "global";
+        std::string paramId = "sys.meter.mode";
+        bool isGlobalTarget = true;
+
+        if (cmd.params.hasProperty("target"))
+        {
+            if (!cmd.params["target"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'target' expects a string");
+            const std::string raw = toLowerTrimmed(cmd.params["target"].toString().toStdString());
+            if (raw == "global" || raw == "all" || raw == "system")
+            {
+                targetKey = "global";
+                paramId = "sys.meter.mode";
+                isGlobalTarget = true;
+            }
+            else if (raw == "mon" || raw == "monitor")
+            {
+                targetKey = "mon";
+                paramId = "mon.meter.mode";
+                isGlobalTarget = false;
+            }
+            else if (const auto busPfx = resolveBusParamPrefix(engine_, cmd.params["target"], nullptr, nullptr, nullptr, true); busPfx.has_value())
+            {
+                targetKey = *busPfx;
+                paramId = *busPfx + ".meter.mode";
+                isGlobalTarget = false;
+            }
+            else
+            {
+                auto& bank = engine_.getBusBank();
+                int idx1 = 0;
+                if (parseOneBasedTargetIndex(cmd.params["target"], "grp", idx1) && idx1 >= 1 && idx1 <= bank.getNumGroups())
+                {
+                    targetKey = "grp." + std::to_string(idx1);
+                    paramId = targetKey + ".meter.mode";
+                    isGlobalTarget = false;
+                }
+                else if (parseOneBasedTargetIndex(cmd.params["target"], "aux", idx1) && idx1 >= 1 && idx1 <= bank.getNumAux())
+                {
+                    targetKey = "aux." + std::to_string(idx1);
+                    paramId = targetKey + ".meter.mode";
+                    isGlobalTarget = false;
+                }
+                else
+                {
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown meter target");
+                }
+            }
+        }
+
+        uint64_t ackToken = 0;
+        int storedModeInt = engine_.getGlobalMeterModeInt();
+        bool inherited = false;
+
+        if (hasMode)
+        {
+            const auto& modeVar = cmd.params["mode"];
+            int parsedModeInt = 0;
+            if (modeVar.isString())
+            {
+                const std::string ms = toLowerTrimmed(modeVar.toString().toStdString());
+                if (ms == "inherit" || ms == "default" || ms == "global")
+                {
+                    if (isGlobalTarget)
+                        return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Global meter mode cannot be 'inherit'");
+                    parsedModeInt = -1;
+                    inherited = true;
+                }
+                else if (const auto parsed = parseMeterMode(ms); parsed.has_value())
+                {
+                    parsedModeInt = static_cast<int>(*parsed);
+                }
+                else
+                {
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown meter mode");
+                }
+            }
+            else if (modeVar.isInt() || modeVar.isInt64())
+            {
+                parsedModeInt = static_cast<int>(modeVar);
+                const int minAllowed = isGlobalTarget ? kMinMeterModeInt : -1;
+                if (parsedModeInt < minAllowed || parsedModeInt > kMaxMeterModeInt)
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Meter mode index out of range");
+                inherited = (parsedModeInt < 0);
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'mode' expects a string or integer");
+            }
+
+            storedModeInt = parsedModeInt;
+            writeNumericParam(paramId, static_cast<float>(parsedModeInt), activeClientId_, activeSequence_, -1.0f, &ackToken);
+        }
+
+        if (hasVuRef)
+        {
+            const auto idxOpt = engine_.getParamStore().findIndex("sys.meter.vu_ref");
+            const auto descOpt = idxOpt.has_value() ? engine_.getParamStore().getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "sys.meter.vu_ref parameter not registered");
+
+            float vuRef = -18.0f;
+            ErrorCode errCode = ErrorCode::InvalidParameterType;
+            juce::String errMsg;
+            if (!parseEngineeringFloat(*descOpt, cmd.params["vuRefDbfs"], vuRef, errCode, errMsg))
+                return DSDCPResponse::forCommandFail(cmd, errCode, errMsg);
+            writeNumericParam("sys.meter.vu_ref", vuRef, activeClientId_, activeSequence_, -1.0f, &ackToken);
+        }
+
+        const MeterMode effectiveMode = (storedModeInt >= 0)
+            ? static_cast<MeterMode>(std::clamp(storedModeInt, kMinMeterModeInt, kMaxMeterModeInt))
+            : engine_.getGlobalMeterMode();
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("target", juce::String(targetKey));
+        resObj->setProperty("mode", inherited ? juce::String("inherit") : juce::String(toString(effectiveMode)));
+        resObj->setProperty("effectiveMode", juce::String(toString(effectiveMode)));
+        resObj->setProperty("vuRefDbfs", engine_.getVuReferenceDb());
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())), ackToken);
     }
 

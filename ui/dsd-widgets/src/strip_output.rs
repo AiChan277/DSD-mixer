@@ -233,8 +233,8 @@ fn draw_output_meter_with_scale_and_gr(
         scale,
     );
 
-    // dB scale ticks (0, -6, -12, -20, -40, -60) along the left gutter
-    let db_ticks: [(f32, &str); 6] = [
+    // Mode-specific scale ticks along the left gutter (IEC 60268 / BBC 1..7 / VU / K-12/14/20)
+    let ticks_default: [(f32, &str); 6] = [
         (0.0, "0"),
         (-6.0, "-6"),
         (-12.0, "-12"),
@@ -242,12 +242,78 @@ fn draw_output_meter_with_scale_and_gr(
         (-40.0, "-40"),
         (-60.0, "-60"),
     ];
+    let ticks_ppm_ebu: [(f32, &str); 6] = [
+        (-9.0, "+9"),
+        (-12.0, "+6"),
+        (-18.0, "0"),
+        (-24.0, "-6"),
+        (-30.0, "-12"),
+        (-42.0, "-24"),
+    ];
+    let ticks_ppm_nordic: [(f32, &str); 6] = [
+        (-9.0, "+6"),
+        (-15.0, "0"),
+        (-21.0, "-6"),
+        (-27.0, "-12"),
+        (-39.0, "-24"),
+        (-57.0, "-42"),
+    ];
+    let ticks_ppm_bbc: [(f32, &str); 6] = [
+        (-6.0, "7"),
+        (-10.0, "6"),
+        (-14.0, "5"),
+        (-18.0, "4"),
+        (-22.0, "3"),
+        (-26.0, "2"),
+    ];
+    let ticks_vu: [(f32, &str); 6] = [
+        (-15.0, "+3"),
+        (-18.0, "0"),
+        (-21.0, "-3"),
+        (-25.0, "-7"),
+        (-28.0, "-10"),
+        (-38.0, "-20"),
+    ];
+    let ticks_k12: [(f32, &str); 6] = [
+        (-4.0, "+8"),
+        (-8.0, "+4"),
+        (-12.0, "0"),
+        (-18.0, "-6"),
+        (-32.0, "-20"),
+        (-52.0, "-40"),
+    ];
+    let ticks_k14: [(f32, &str); 6] = [
+        (-6.0, "+8"),
+        (-10.0, "+4"),
+        (-14.0, "0"),
+        (-20.0, "-6"),
+        (-34.0, "-20"),
+        (-54.0, "-40"),
+    ];
+    let ticks_k20: [(f32, &str); 6] = [
+        (-8.0, "+12"),
+        (-14.0, "+6"),
+        (-20.0, "0"),
+        (-26.0, "-6"),
+        (-40.0, "-20"),
+        (-56.0, "-36"),
+    ];
+    let db_ticks: &[(f32, &str); 6] = match mode {
+        BroadcastMeterMode::PpmEbu => &ticks_ppm_ebu,
+        BroadcastMeterMode::PpmNordic => &ticks_ppm_nordic,
+        BroadcastMeterMode::PpmBbc => &ticks_ppm_bbc,
+        BroadcastMeterMode::Vu => &ticks_vu,
+        BroadcastMeterMode::KMeter12 => &ticks_k12,
+        BroadcastMeterMode::KMeter14 => &ticks_k14,
+        BroadcastMeterMode::KMeter20 => &ticks_k20,
+        BroadcastMeterMode::SamplePeak | BroadcastMeterMode::TruePeak => &ticks_default,
+    };
     tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
     let mut tick_stroke = Paint::default();
     tick_stroke.set_anti_alias(false);
     tick_stroke.set_color(to_skia_color(shell::LINE));
     tick_stroke.set_stroke_width(1.0 * scale);
-    for (db, lbl) in db_ticks {
+    for &(db, lbl) in db_ticks {
         let norm = db_to_meter_norm(db);
         let y = bars_bot - norm * bars_h;
         canvas.draw_line(
@@ -270,8 +336,8 @@ fn draw_output_meter_with_scale_and_gr(
     canvas.draw_rect(r_rect, &fill);
     canvas.draw_rect(gr_rect, &fill);
 
-    let mut draw_bar = |bar: Rect, level: f32, hold: f32| {
-        let lv = level.clamp(0.0, 1.0);
+    let mut draw_bar = |bar: Rect, body_level: f32, overlay_level: Option<f32>, hold: f32| {
+        let lv = body_level.clamp(0.0, 1.0);
         let yellow_t = 0.70_f32;
         let red_t = 0.90_f32;
         if lv > 0.002 {
@@ -303,6 +369,17 @@ fn draw_output_meter_with_scale_and_gr(
                 );
             }
         }
+        if let Some(ov) = overlay_level {
+            let ov_c = ov.clamp(0.0, 1.0);
+            if ov_c > 0.01 {
+                let oy = bar.bottom - ov_c * bar.height();
+                fill.set_color(to_skia_color(shell::STATE_INFO));
+                canvas.draw_rect(
+                    Rect::from_xywh(bar.left, oy - 1.5 * scale, bar.width(), 1.5 * scale),
+                    &fill,
+                );
+            }
+        }
         let h_clamped = hold.clamp(0.0, 1.0);
         if h_clamped > 0.01 {
             let hy = bar.bottom - h_clamped * bar.height();
@@ -320,8 +397,13 @@ fn draw_output_meter_with_scale_and_gr(
         }
     };
 
-    draw_bar(l_rect, meter.peak_l, meter.hold_l);
-    draw_bar(r_rect, meter.peak_r, meter.hold_r);
+    if mode.is_k_meter() {
+        draw_bar(l_rect, meter.rms_l, Some(meter.peak_l), meter.hold_l);
+        draw_bar(r_rect, meter.rms_r, Some(meter.peak_r), meter.hold_r);
+    } else {
+        draw_bar(l_rect, meter.peak_l, None, meter.hold_l);
+        draw_bar(r_rect, meter.peak_r, None, meter.hold_r);
+    }
 
     // Horizontal segments over L and R
     let seg_count = 20_usize;
@@ -577,17 +659,23 @@ impl View for OutputBayStripView {
                 }
                 WindowEvent::MouseDown(MouseButton::Left) => {
                     if zones.mode_badge.contains(pt) {
-                        let next_mode = {
-                            let st = self.state.borrow();
+                        let (out_num, next_mode) = {
+                            let mut st = self.state.borrow_mut();
                             let eff = self.effective_idx(&st);
-                            st.outputs
-                                .get(eff)
-                                .map(|o| o.meter_mode.next())
-                                .unwrap_or(BroadcastMeterMode::SamplePeak)
+                            let Some(o) = st.outputs.get_mut(eff) else {
+                                return;
+                            };
+                            let next = o.meter_mode.next();
+                            o.meter_mode = next;
+                            o.meter_mode_overridden = true;
+                            (o.output_number, next)
                         };
-                        self.state
-                            .borrow_mut()
-                            .set_all_output_meter_modes(next_mode);
+                        if let Some(ref cb) = self.on_cmd {
+                            cb(ShellCommand::SetBroadcastMeterMode {
+                                target: Some(format!("out.{out_num}")),
+                                mode: next_mode,
+                            });
+                        }
                         cx.needs_redraw();
                         return;
                     }
