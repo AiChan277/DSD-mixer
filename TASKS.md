@@ -53,7 +53,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 
 ## M1 Defect fixes (COMPAT 1 and 2)
 
-- [ ] **M1-01 Output sink swap race** (B1, ARCH RT-2). Publish sinks by atomic pointer, retire through
+- [x] **M1-01 Output sink swap race** (B1, ARCH RT-2). Publish sinks by atomic pointer, retire through
   the epoch reclaimer. Accept: stress test swaps the output device 1000 times while rendering, no crash,
   clean under `/fsanitize=address`.
 - [ ] **M1-02 Muted output starves its sink** (B2, ARCH RT-5). Muted outputs write silence. Accept: test

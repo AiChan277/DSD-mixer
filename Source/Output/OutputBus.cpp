@@ -8,40 +8,90 @@ namespace dsd
     {
     }
 
-    OutputBus::~OutputBus() = default;
+    OutputBus::~OutputBus()
+    {
+        std::lock_guard<std::mutex> lock(sinkControlMutex);
+        OutputSink* const tail = activeSink.exchange(nullptr, std::memory_order_seq_cst);
+        if (tail != nullptr)
+            sinkReclaimer.retire(std::unique_ptr<OutputSink>(tail));
+        sinkReclaimer.drainAll();
+    }
+
+    std::string OutputBus::getOutputDeviceName() const
+    {
+        std::lock_guard<std::mutex> lock(deviceNameMutex);
+        return outputDeviceName;
+    }
 
     void OutputBus::setOutputDeviceName(const std::string& name)
     {
-        outputDeviceName = name;
-        if (deviceChannelOffset >= 0 || name == "Default Master Out" || name == "None" || name.empty())
+        std::unique_ptr<OutputSink> nextSink;
+        if (deviceChannelOffset.load(std::memory_order_relaxed) < 0
+            && name != "Default Master Out"
+            && name != "None"
+            && !name.empty())
         {
-            outputSink.reset();
+            nextSink = MultiDeviceManager::getInstance().createOutputSinkFor(name);
         }
-        else
+
         {
-            outputSink = MultiDeviceManager::getInstance().createOutputSinkFor(name);
+            std::lock_guard<std::mutex> lock(deviceNameMutex);
+            outputDeviceName = name;
         }
+
+        setOutputSink(std::move(nextSink));
+    }
+
+    void OutputBus::setOutputSink(std::unique_ptr<OutputSink> newSink)
+    {
+        std::lock_guard<std::mutex> lock(sinkControlMutex);
+        if (newSink != nullptr)
+        {
+            newSink->prepare(preparedSampleRate.load(std::memory_order_relaxed),
+                             preparedBlockSize.load(std::memory_order_relaxed));
+        }
+
+        OutputSink* const rawNew = newSink.release();
+        OutputSink* const oldSink = activeSink.exchange(rawNew, std::memory_order_seq_cst);
+        if (oldSink != nullptr)
+            sinkReclaimer.retire(std::unique_ptr<OutputSink>(oldSink));
+    }
+
+    void OutputBus::reclaimRetiredSinks()
+    {
+        sinkReclaimer.reclaimReady();
+    }
+
+    size_t OutputBus::getRetiredSinkCount() const
+    {
+        return sinkReclaimer.getRetiredCount();
     }
 
     bool OutputBus::hasDedicatedSink() const noexcept
     {
-        return outputSink != nullptr;
+        return activeSink.load(std::memory_order_acquire) != nullptr;
     }
 
     void OutputBus::prepare(double sampleRate, int maxBlockSize)
     {
-        busBuffer.setSize(2, maxBlockSize, false, true, true);
+        const double safeRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
+        const int safeBlock = (maxBlockSize > 0) ? maxBlockSize : DEFAULT_BUFFER_SIZE;
+        preparedSampleRate.store(safeRate, std::memory_order_relaxed);
+        preparedBlockSize.store(safeBlock, std::memory_order_relaxed);
+
+        busBuffer.setSize(2, safeBlock, false, true, true);
         busBuffer.clear();
 
-        faderProcessor.prepare(sampleRate);
+        faderProcessor.prepare(safeRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load()));
 
-        meterProcessor.prepare(sampleRate);
-        limiter.prepare(sampleRate);
-        loudness.prepare(sampleRate);
+        meterProcessor.prepare(safeRate);
+        limiter.prepare(safeRate);
+        loudness.prepare(safeRate);
 
-        if (outputSink != nullptr)
-            outputSink->prepare(sampleRate, maxBlockSize);
+        std::lock_guard<std::mutex> lock(sinkControlMutex);
+        if (OutputSink* const sink = activeSink.load(std::memory_order_acquire))
+            sink->prepare(safeRate, safeBlock);
     }
 
     void OutputBus::releaseResources()
@@ -49,8 +99,10 @@ namespace dsd
         busBuffer.setSize(0, 0);
         meterProcessor.reset();
 
-        if (outputSink != nullptr)
-            outputSink->releaseResources();
+        std::lock_guard<std::mutex> lock(sinkControlMutex);
+        if (OutputSink* const sink = activeSink.load(std::memory_order_acquire))
+            sink->releaseResources();
+        sinkReclaimer.reclaimReady();
     }
 
     void OutputBus::setFaderDb(float db) noexcept
@@ -77,10 +129,12 @@ namespace dsd
                                     numSamples,
                                     meterValues);
 
-        // Render to dedicated Windows audio device if active
-        if (outputSink != nullptr && !isMuted)
+        // Render to dedicated output sink via RCU atomic load guarded by epoch
+        EpochReclaimer::ReaderGuard readerGuard(sinkReclaimer);
+        if (OutputSink* const sink = activeSink.load(std::memory_order_seq_cst))
         {
-            outputSink->writeBlock(busBuffer, numSamples);
+            if (!isMuted)
+                sink->writeBlock(busBuffer, numSamples);
         }
     }
 } // namespace dsd

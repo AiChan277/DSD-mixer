@@ -59,6 +59,15 @@ namespace dsd
         }
     }
 
+    void OutputManager::reclaimRetiredSinks()
+    {
+        for (auto& out : outputs)
+        {
+            if (out != nullptr)
+                out->reclaimRetiredSinks();
+        }
+    }
+
     void OutputManager::writeToDeviceOutputs(float* const* outputChannelData, int numOutputChannels, int numSamples)
     {
         if (outputChannelData == nullptr || numOutputChannels <= 0)

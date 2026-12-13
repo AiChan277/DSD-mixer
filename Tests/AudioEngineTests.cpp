@@ -2522,6 +2522,144 @@ static void testMultiDeviceSineFrequency()
     std::cout << "[PASS] MultiDeviceManager \"Sine Wave (1 kHz)\" produces 1000 Hz at -12 dBFS." << std::endl;
 }
 
+static void testEpochReclaimerAndOutputSinkSwapRace()
+{
+    std::cout << "[TEST] M1-01 EpochReclaimer and 1000+ concurrent OutputSink swaps..." << std::endl;
+
+    // 1. EpochReclaimer defers deletion while reader guard is held, then frees once exited
+    {
+        dsd::EpochReclaimer reclaimer;
+        std::atomic<int> aliveCount{0};
+
+        struct Probe
+        {
+            std::atomic<int>& alive;
+            explicit Probe(std::atomic<int>& a) : alive(a) { alive.fetch_add(1, std::memory_order_relaxed); }
+            ~Probe() { alive.fetch_sub(1, std::memory_order_relaxed); }
+        };
+
+        auto p1 = std::make_unique<Probe>(aliveCount);
+        CHECK(aliveCount.load() == 1);
+
+        {
+            dsd::EpochReclaimer::ReaderGuard guard(reclaimer);
+            reclaimer.retire(std::move(p1));
+            CHECK(aliveCount.load() == 1); // pinned while reader active
+            CHECK(reclaimer.reclaimReady() == 0);
+            CHECK(aliveCount.load() == 1);
+        }
+
+        CHECK(reclaimer.reclaimReady() == 1);
+        CHECK(aliveCount.load() == 0);
+        CHECK(reclaimer.getRetiredCount() == 0);
+    }
+
+    // 2. OutputBus stress test: swap sink 1200 times while audio thread renders continuously
+    {
+        std::atomic<int> aliveSinks{0};
+        std::atomic<int> destroyedReads{0};
+        std::atomic<uint64_t> totalWrites{0};
+
+        struct StressOutputSink final : public dsd::OutputSink
+        {
+            std::atomic<int>& aliveRef;
+            std::atomic<int>& errRef;
+            std::atomic<uint64_t>& writesRef;
+            std::atomic<uint32_t> magic{0x5A5A5A5Au};
+            std::atomic<bool> prepared{false};
+
+            StressOutputSink(std::atomic<int>& alive, std::atomic<int>& err, std::atomic<uint64_t>& writes)
+                : aliveRef(alive), errRef(err), writesRef(writes)
+            {
+                aliveRef.fetch_add(1, std::memory_order_relaxed);
+            }
+
+            ~StressOutputSink() override
+            {
+                magic.store(0xDEADDEADu, std::memory_order_release);
+                aliveRef.fetch_sub(1, std::memory_order_relaxed);
+            }
+
+            void prepare(double /*sampleRate*/, int /*maxBlockSize*/) override
+            {
+                prepared.store(true, std::memory_order_release);
+            }
+
+            void releaseResources() override
+            {
+                prepared.store(false, std::memory_order_release);
+            }
+
+            void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override
+            {
+                if (magic.load(std::memory_order_acquire) != 0x5A5A5A5Au || !prepared.load(std::memory_order_acquire))
+                    errRef.fetch_add(1, std::memory_order_relaxed);
+                volatile float sum = 0.0f;
+                if (numSamples > 0 && buffer.getNumChannels() > 0)
+                    sum = buffer.getSample(0, 0);
+                (void)sum;
+                writesRef.fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+
+        {
+            dsd::OutputBus bus(2, "HEADPHONES", -1);
+            bus.prepare(48000.0, 128);
+            bus.getBuffer().clear();
+
+            bus.setOutputSink(std::make_unique<StressOutputSink>(aliveSinks, destroyedReads, totalWrites));
+
+            std::atomic<bool> stopRender{false};
+            std::thread renderThread([&]()
+            {
+                while (!stopRender.load(std::memory_order_acquire))
+                {
+                    bus.processBlock(128);
+                }
+            });
+
+            // Wait until the render thread is actively calling sink->writeBlock before racing swaps.
+            while (totalWrites.load(std::memory_order_acquire) < 10)
+                std::this_thread::yield();
+
+            constexpr int kNumSwaps = 1200;
+            for (int i = 0; i < kNumSwaps; ++i)
+            {
+                if ((i % 10) == 9)
+                    bus.setOutputSink(nullptr);
+                else
+                    bus.setOutputSink(std::make_unique<StressOutputSink>(aliveSinks, destroyedReads, totalWrites));
+
+                if ((i % 25) == 0)
+                    bus.reclaimRetiredSinks();
+                if ((i % 4) == 0)
+                {
+                    const uint64_t before = totalWrites.load(std::memory_order_acquire);
+                    for (int spins = 0; spins < 50 && totalWrites.load(std::memory_order_acquire) == before; ++spins)
+                        std::this_thread::yield();
+                }
+            }
+
+            bus.setOutputSink(std::make_unique<StressOutputSink>(aliveSinks, destroyedReads, totalWrites));
+            const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (totalWrites.load(std::memory_order_acquire) < 200 && std::chrono::steady_clock::now() < waitDeadline)
+                std::this_thread::yield();
+
+            stopRender.store(true, std::memory_order_release);
+            renderThread.join();
+            bus.reclaimRetiredSinks();
+            CHECK(destroyedReads.load() == 0);
+            CHECK(totalWrites.load() > 0);
+        }
+
+        CHECK(aliveSinks.load() == 0);
+        std::cout << "  Completed 1200 concurrent OutputSink swaps, " << totalWrites.load()
+                  << " sink writeBlock calls, 0 invalid accesses, 0 leaks." << std::endl;
+    }
+
+    std::cout << "[PASS] M1-01 EpochReclaimer and OutputSink concurrent swap stress test passed." << std::endl;
+}
+
 static void testDefaultBlockSizeSelection()
 {
     std::cout << "[TEST] M0-08 Default block size selection and saved-setting preservation..." << std::endl;
@@ -2570,6 +2708,8 @@ static void testDefaultBlockSizeSelection()
 
 int main()
 {
+    juce::ScopedJuceInitialiser_GUI juceGui;
+
     std::cout << "=================================================" << std::endl;
     std::cout << " DSD Mixer Level 1 - Complete Core Verification  " << std::endl;
     std::cout << "=================================================" << std::endl;
@@ -2611,6 +2751,9 @@ int main()
     testPhaseAndMono();
     testMultiDeviceSineFrequency();
     testDefaultBlockSizeSelection();
+    testEpochReclaimerAndOutputSinkSwapRace();
+
+    dsd::MultiDeviceManager::getInstance().shutdown();
 
     std::cout << "=================================================" << std::endl;
     std::cout << " All Level 1 Engine Tests Successfully Passed!   " << std::endl;

@@ -45,6 +45,7 @@ juce_add_gui_app(DSDMixer
 
 set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioTypes.h
+    Source/Audio/EpochReclaimer.h
     Source/Audio/ProcessCpuTracker.h
     Source/Audio/ProcessCpuTracker.cpp
     Source/Audio/AudioInputSource.h
@@ -74,6 +75,7 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Bus/AudioBus.cpp
     Source/Bus/BusManager.h
     Source/Bus/BusManager.cpp
+    Source/Output/OutputSink.h
     Source/Output/OutputBus.h
     Source/Output/OutputBus.cpp
     Source/Output/OutputManager.h

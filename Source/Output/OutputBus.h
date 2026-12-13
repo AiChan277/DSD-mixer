@@ -2,18 +2,19 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
+#include "Audio/EpochReclaimer.h"
+#include "Output/OutputSink.h"
 #include "DSP/GainProcessor.h"
 #include "DSP/MeterProcessor.h"
 #include "DSP/TruePeakLimiter.h"
 #include "DSP/LoudnessMeter.h"
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <memory>
 
 namespace dsd
 {
-    class WindowsDeviceOutputSink;
-
     class OutputBus
     {
     public:
@@ -30,8 +31,16 @@ namespace dsd
         std::string getName() const { return name; }
         void setName(const std::string& newName) { name = newName; }
 
-        std::string getOutputDeviceName() const { return outputDeviceName; }
+        std::string getOutputDeviceName() const;
         void setOutputDeviceName(const std::string& name);
+
+        /** Atomically publishes a new output sink for the audio thread and retires any
+            previous sink through EpochReclaimer (control/UI threads only). */
+        void setOutputSink(std::unique_ptr<OutputSink> newSink);
+
+        /** Reclaims previously retired sinks once the audio thread has passed their epochs. */
+        void reclaimRetiredSinks();
+        size_t getRetiredSinkCount() const;
 
         int getDeviceChannelOffset() const noexcept { return deviceChannelOffset.load(std::memory_order_relaxed); }
         void setDeviceChannelOffset(int offset) noexcept { deviceChannelOffset.store(offset, std::memory_order_relaxed); }
@@ -76,6 +85,11 @@ namespace dsd
         LoudnessMeter loudness;
 
         juce::AudioBuffer<float> busBuffer;
-        std::unique_ptr<WindowsDeviceOutputSink> outputSink;
+        std::atomic<OutputSink*> activeSink{nullptr};
+        EpochReclaimer sinkReclaimer;
+        mutable std::mutex sinkControlMutex;
+        mutable std::mutex deviceNameMutex;
+        std::atomic<double> preparedSampleRate{DEFAULT_SAMPLE_RATE};
+        std::atomic<int> preparedBlockSize{DEFAULT_BUFFER_SIZE};
     };
 } // namespace dsd

@@ -83,6 +83,11 @@ namespace dsd
             blockTimingHistogram.reset();
         }
 
+        void reclaimRetiredResources()
+        {
+            outputManager.reclaimRetiredSinks();
+        }
+
     private:
         ChannelManager channelManager;
         DSPScheduler   dspScheduler;

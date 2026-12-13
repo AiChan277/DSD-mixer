@@ -5,6 +5,7 @@
 #include "Audio/AudioTypes.h"
 #include "Audio/AudioInputSource.h"
 #include "Audio/AdaptiveResamplingFifo.h"
+#include "Output/OutputSink.h"
 
 #include <memory>
 #include <string>
@@ -112,16 +113,17 @@ namespace dsd
     };
 
     // Dedicated output sink rendering to a specific Windows audio device
-    class WindowsDeviceOutputSink : public juce::AudioIODeviceCallback,
+    class WindowsDeviceOutputSink : public OutputSink,
+                                    public juce::AudioIODeviceCallback,
                                     public DeviceBridgeBase
     {
     public:
         WindowsDeviceOutputSink(const juce::String& deviceName, juce::AudioIODeviceType* deviceType);
         ~WindowsDeviceOutputSink() override;
 
-        void prepare(double sampleRate, int maxBlockSize);
-        void releaseResources();
-        void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples);
+        void prepare(double sampleRate, int maxBlockSize) override;
+        void releaseResources() override;
+        void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override;
 
         void audioDeviceAboutToStart(juce::AudioIODevice* device) override;
         void audioDeviceStopped() override;
