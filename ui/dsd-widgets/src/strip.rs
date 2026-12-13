@@ -516,7 +516,7 @@ pub fn draw_console_strip_logical(
             (layout.input_selector.w - 30.0).max(10.0),
             (layout.input_selector.h - 2.0).max(8.0),
         );
-        let combo_font = make_font(&tf.system_regular, juce_font_px(16.0));
+        let combo_font = make_font(&tf.inter_regular, juce_font_px(14.0));
         text_paint.set_color(to_skia_color(metal::TEXT_ON_OLED));
         canvas.save();
         canvas.clip_rect(text_area.to_skia(), None, true);

@@ -30,6 +30,7 @@ namespace dsd
                           juce::ComboBox& box) override;
 
         juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+        juce::Font getComboBoxFont(juce::ComboBox& box) override;
 
         // dhd.audio Broadcast Console Palette (Light Grey Chassis)
         static juce::Colour getConsoleDarkBg()   noexcept { return juce::Colour(0xffC5C8CE); }
@@ -68,5 +69,8 @@ namespace dsd
         static juce::Colour getShellStateWarn()     noexcept { return tokens::colour(tokens::shell::state_warn); }
         static juce::Colour getShellStateAlarm()    noexcept { return tokens::colour(tokens::shell::state_alarm); }
         static juce::Colour getShellStateInfo()     noexcept { return tokens::colour(tokens::shell::state_info); }
+
+    private:
+        juce::Typeface::Ptr shellSansRegularTypeface;
     };
 } // namespace dsd

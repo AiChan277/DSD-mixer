@@ -16,7 +16,7 @@
 | M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
 | M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
 | M4 Audio backends and latency | M4-01, M4-03, M4-04 complete (`M4-02` blocked on `D-2` ASIO SDK) | [M4-report.md](phases/M4-report.md) |
-| M5 Rust UI process (ADR-0010) | in progress (`M5-01..M5-04, M5-06..M5-13, M5-15` done; `D-10` Option A locked; `M5-17` & `M5-05` implemented and G-UI-4 passing, awaiting owner snapshot approval in M5 PR; continuing `M5-14, M5-16`) | |
+| M5 Rust UI process (ADR-0010) | in progress (`M5-01..M5-04, M5-06..M5-13, M5-15` done; `D-10` Option A locked; `M5-05`, `M5-14`, `M5-17` implemented & tested, awaiting owner visual approval in M5 PR; `M5-16` ready & awaiting owner sign-off to delete JUCE UI) | |
 | M6 Broadcast features | not started | |
 | M7 Creator features | not started | |
 | M8 Facility features | not started; scope waits for D-5 | |

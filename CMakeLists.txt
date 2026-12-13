@@ -67,6 +67,7 @@ juce_add_binary_data(DSDMixerBinaryData
         "Knob.png"
         "BtnVst.png"
         "BtnDm.png"
+        "ui/dsd-tokens/fonts/Inter-Regular.ttf"
 )
 
 juce_add_gui_app(DSDMixer

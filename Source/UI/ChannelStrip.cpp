@@ -20,6 +20,7 @@ namespace dsd
           topMeter(false, true)
     {
         // 1. Input device selector
+        inputDeviceSelector.setComponentID("sourceSelector");
         inputDeviceSelector.setTextWhenNothingSelected("None");
         inputDeviceSelector.onBeforePopup = [this]() { refreshDeviceList(); };
         inputDeviceSelector.onChange = [this]() { onDeviceSelected(); };

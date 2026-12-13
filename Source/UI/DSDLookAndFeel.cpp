@@ -16,6 +16,19 @@ namespace dsd
         setColour(juce::PopupMenu::textColourId, juce::Colour(0xffE2E5EB));
         setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xffff9100));
         setColour(juce::PopupMenu::highlightedTextColourId, juce::Colour(0xff1A0A00));
+
+        shellSansRegularTypeface = juce::Typeface::createSystemTypefaceFor(
+            BinaryData::InterRegular_ttf, BinaryData::InterRegular_ttfSize);
+    }
+
+    juce::Font DSDLookAndFeel::getComboBoxFont(juce::ComboBox& box)
+    {
+        if (box.getComponentID() == "sourceSelector" && shellSansRegularTypeface != nullptr)
+        {
+            const float h = juce::jmin(14.0f, static_cast<float>(box.getHeight()) * 0.72f);
+            return withDefaultMetrics(juce::FontOptions(shellSansRegularTypeface).withHeight(h));
+        }
+        return juce::LookAndFeel_V4::getComboBoxFont(box);
     }
 
     juce::Font DSDLookAndFeel::getTextButtonFont(juce::TextButton& button, int buttonHeight)
