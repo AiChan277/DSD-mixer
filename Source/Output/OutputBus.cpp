@@ -129,12 +129,12 @@ namespace dsd
                                     numSamples,
                                     meterValues);
 
-        // Render to dedicated output sink via RCU atomic load guarded by epoch
+        // Render to dedicated output sink via RCU atomic load guarded by epoch.
+        // Muted outputs keep writing silence so secondary FIFOs and drift tracking remain stable (ARCH RT-5).
         EpochReclaimer::ReaderGuard readerGuard(sinkReclaimer);
         if (OutputSink* const sink = activeSink.load(std::memory_order_seq_cst))
         {
-            if (!isMuted)
-                sink->writeBlock(busBuffer, numSamples);
+            sink->writeBlock(busBuffer, numSamples);
         }
     }
 } // namespace dsd

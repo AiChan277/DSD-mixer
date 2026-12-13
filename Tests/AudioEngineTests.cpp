@@ -2706,6 +2706,135 @@ static void testDefaultBlockSizeSelection()
     std::cout << "[PASS] M0-08 Default block size selection and saved-setting preservation passed." << std::endl;
 }
 
+static void testMutedOutputFeedsSilenceToSink()
+{
+    std::cout << "[TEST] M1-02 Muted OutputBus writes silence to keep sink FIFO stable (10 s)..." << std::endl;
+
+    struct FifoOutputSink final : public dsd::OutputSink
+    {
+        dsd::AdaptiveResamplingFifo fifo;
+
+        void prepare(double sampleRate, int /*maxBlockSize*/) override
+        {
+            fifo.prepare(sampleRate, sampleRate, 2);
+        }
+
+        void releaseResources() override { fifo.reset(); }
+
+        void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override
+        {
+            fifo.push(buffer.getArrayOfReadPointers(), buffer.getNumChannels(), numSamples);
+        }
+    };
+
+    auto ownedSink = std::make_unique<FifoOutputSink>();
+    auto* sinkPtr = ownedSink.get();
+
+    dsd::OutputBus bus(2, "HEADPHONES", -1);
+    bus.prepare(48000.0, 128);
+    bus.setOutputSink(std::move(ownedSink));
+
+    constexpr int kBlock = 128;
+    constexpr double kProducerRate = 48000.0;
+    constexpr double kConsumerDriftPpm = 150.0;
+    const double producerPeriod = static_cast<double>(kBlock) / kProducerRate;
+    const double consumerPeriod = static_cast<double>(kBlock) / (kProducerRate * (1.0 + kConsumerDriftPpm * 1.0e-6));
+
+    double tProducer = 0.0;
+    double tConsumer = 0.0;
+    double phase = 0.0;
+    const double phaseInc = 2.0 * 3.14159265358979323846 * 1000.0 / kProducerRate;
+
+    std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+    float* outPtrs[2] = { outL.data(), outR.data() };
+
+    auto stepBlock = [&](double durationSec, bool mutedAfterSettle, double& maxFillErr, float& tailMaxAbs, uint64_t& underrunStart)
+    {
+        const double startTime = tConsumer;
+        const double targetEnd = startTime + durationSec;
+        bool underrunSnapTaken = false;
+        while (tConsumer < targetEnd)
+        {
+            if (tProducer <= tConsumer)
+            {
+                auto& buf = bus.getBuffer();
+                float* l = buf.getWritePointer(0);
+                float* r = buf.getWritePointer(1);
+                for (int i = 0; i < kBlock; ++i)
+                {
+                    const float s = static_cast<float>(0.5 * std::sin(phase));
+                    l[i] = s;
+                    r[i] = s;
+                    phase += phaseInc;
+                }
+                bus.processBlock(kBlock);
+                tProducer += producerPeriod;
+            }
+            else
+            {
+                sinkPtr->fifo.pull(outPtrs, 2, kBlock);
+                tConsumer += consumerPeriod;
+                const double elapsed = tConsumer - startTime;
+                if (!underrunSnapTaken && elapsed >= 0.05)
+                {
+                    underrunSnapTaken = true;
+                    underrunStart = sinkPtr->fifo.getUnderrunCount();
+                }
+                if (elapsed >= 0.5)
+                {
+                    const double err = std::abs(sinkPtr->fifo.getAverageFillFrames() - sinkPtr->fifo.getTargetFillFrames());
+                    maxFillErr = std::max(maxFillErr, err);
+                }
+                if (mutedAfterSettle && elapsed >= 0.25)
+                {
+                    for (int i = 0; i < kBlock; ++i)
+                        tailMaxAbs = std::max(tailMaxAbs, std::max(std::abs(outL[i]), std::abs(outR[i])));
+                }
+                if (!mutedAfterSettle && elapsed >= 0.25)
+                {
+                    for (int i = 0; i < kBlock; ++i)
+                        tailMaxAbs = std::max(tailMaxAbs, std::abs(outL[i]));
+                }
+            }
+        }
+    };
+
+    // 1. Prime for 2 s unmuted
+    double warmupErr = 0.0;
+    float warmupPeak = 0.0f;
+    uint64_t warmupUnderruns = 0;
+    stepBlock(2.0, false, warmupErr, warmupPeak, warmupUnderruns);
+    CHECK(warmupPeak > 0.2f);
+    CHECK(sinkPtr->fifo.getUnderrunCount() == 0);
+
+    // 2. Mute for 10 full seconds
+    bus.setMute(true);
+    double muteFillErr = 0.0;
+    float muteTailPeak = 0.0f;
+    uint64_t underrunsAtMuteStart = 0;
+    stepBlock(10.0, true, muteFillErr, muteTailPeak, underrunsAtMuteStart);
+    const uint64_t underrunsDuringMute = sinkPtr->fifo.getUnderrunCount() - underrunsAtMuteStart;
+
+    std::cout << "  10 s mute: underruns=" << underrunsDuringMute
+              << ", maxFillErr=" << muteFillErr << " frames (limit < 128)"
+              << ", settledTailPeak=" << muteTailPeak << std::endl;
+
+    CHECK(underrunsDuringMute == 0);
+    CHECK(muteFillErr < 128.0);
+    CHECK(muteTailPeak < 1.0e-5f);
+
+    // 3. Unmute cleanly for 1 s
+    bus.setMute(false);
+    double resumeFillErr = 0.0;
+    float resumePeak = 0.0f;
+    uint64_t underrunsAtResume = 0;
+    stepBlock(1.0, false, resumeFillErr, resumePeak, underrunsAtResume);
+    CHECK(sinkPtr->fifo.getUnderrunCount() == 0);
+    CHECK(resumePeak > 0.2f);
+
+    std::cout << "[PASS] M1-02 Muted output wrote silence continuously for 10 s with 0 underruns." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -2752,6 +2881,7 @@ int main()
     testMultiDeviceSineFrequency();
     testDefaultBlockSizeSelection();
     testEpochReclaimerAndOutputSinkSwapRace();
+    testMutedOutputFeedsSilenceToSink();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

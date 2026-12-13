@@ -56,7 +56,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M1-01 Output sink swap race** (B1, ARCH RT-2). Publish sinks by atomic pointer, retire through
   the epoch reclaimer. Accept: stress test swaps the output device 1000 times while rendering, no crash,
   clean under `/fsanitize=address`.
-- [ ] **M1-02 Muted output starves its sink** (B2, ARCH RT-5). Muted outputs write silence. Accept: test
+- [x] **M1-02 Muted output starves its sink** (B2, ARCH RT-5). Muted outputs write silence. Accept: test
   mutes an output 10 s: zero underruns, FIFO fill level stays within +/- 1 block.
 - [ ] **M1-03 Click-free switches** (B4, ARCH RT-3). Crossfade PAD, polarity, mono, HPF on/off, ON/OFF,
   mute over 3 ms. Define the click metric (max absolute sample-to-sample difference on a 1 kHz -6 dBFS
