@@ -1,4 +1,5 @@
 #include "Plugin/PluginRack.h"
+#include "UI/WindowBounds.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <thread>
 #include <chrono>
@@ -654,9 +655,10 @@ namespace dsd
 
             const int w = std::max(240, editor->getWidth());
             const int h = std::max(180, editor->getHeight());
-            centreWithSize(w, h);
+            setSize(w, h);
             toFront(true);
             setVisible(true);
+            WindowBounds::clampWindowToAnchorMonitor(*this, juce::TopLevelWindow::getActiveTopLevelWindow(), w, h);
         }
 
         void closeButtonPressed() override

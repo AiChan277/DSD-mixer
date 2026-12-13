@@ -1,5 +1,6 @@
 #include "UI/TopBar.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/WindowBounds.h"
 #include "UI/RoutingMatrixDialog.h"
 #include "UI/PerformanceMonitorDialog.h"
 #include "UI/StageInspectorDialog.h"
@@ -111,7 +112,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = false;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openRoutingMatrixDialog()
@@ -129,7 +130,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = true;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openPerformanceDialog()
@@ -145,7 +146,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = true;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     juce::PopupMenu TopBar::buildToolsMenu() const
@@ -182,7 +183,7 @@ namespace dsd
         opts.escapeKeyTriggersCloseButton = true;
         opts.useNativeTitleBar = true;
         opts.resizable = true;
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openStageInspectorDialog()
@@ -202,7 +203,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = true;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openControlServerDialog()
@@ -221,7 +222,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = false;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::onSaveSessionClicked()

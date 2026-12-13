@@ -438,7 +438,8 @@ namespace dsd
         }
         activeRackWindow = new PluginRackWindow(
             "DSD Mixer - " + channelNameLabel.getText() + " VST3 Rack",
-            channelRef);
+            channelRef,
+            getTopLevelComponent());
     }
 
     // =========================================================================

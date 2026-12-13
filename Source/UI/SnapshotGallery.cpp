@@ -14,6 +14,7 @@
 #include "UI/StageInspectorDialog.h"
 #include "UI/ToolsDialogs.h"
 #include "UI/TopBar.h"
+#include "UI/WindowBounds.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <algorithm>
 #include <memory>
@@ -170,6 +171,74 @@ namespace dsd::SnapshotGallery
             std::vector<Entry> entries;
         };
 
+        class MaximizedDialogPlacementPreview final : public juce::Component
+        {
+        public:
+            MaximizedDialogPlacementPreview(MainView& mainViewRef,
+                                            control::ControlServer& server,
+                                            int workWidth,
+                                            int workHeight)
+                : dialog(server),
+                  workArea(0, 0, workWidth, workHeight)
+            {
+                mainViewRef.setSize(workWidth, workHeight);
+                backdropSnapshot = mainViewRef.createComponentSnapshot(mainViewRef.getLocalBounds(), true, 1.0f);
+
+                const juce::BorderSize<int> frame(32, 8, 8, 8);
+                const auto clamped = WindowBounds::computeClampedBounds(
+                    workArea,
+                    workArea,
+                    { dialog.getWidth(), dialog.getHeight() },
+                    frame);
+                outerBounds = clamped.outerBounds;
+                clientBounds = clamped.clientBounds;
+
+                addAndMakeVisible(dialog);
+                dialog.setBounds(clientBounds);
+
+                setSize(workWidth, workHeight);
+            }
+
+            void paint(juce::Graphics& g) override
+            {
+                if (backdropSnapshot.isValid())
+                    g.drawImageAt(backdropSnapshot, 0, 0);
+            }
+
+            void paintOverChildren(juce::Graphics& g) override
+            {
+                // Draw the native-style outer frame and title bar around the dialog client area
+                g.setColour(juce::Colour(0xff20232A));
+                g.fillRect(outerBounds.getX(), outerBounds.getY(), outerBounds.getWidth(), clientBounds.getY() - outerBounds.getY());
+                g.fillRect(outerBounds.getX(), clientBounds.getY(), clientBounds.getX() - outerBounds.getX(), outerBounds.getBottom() - clientBounds.getY());
+                g.fillRect(clientBounds.getRight(), clientBounds.getY(), outerBounds.getRight() - clientBounds.getRight(), outerBounds.getBottom() - clientBounds.getY());
+                g.fillRect(clientBounds.getX(), clientBounds.getBottom(), clientBounds.getWidth(), outerBounds.getBottom() - clientBounds.getBottom());
+
+                g.setColour(juce::Colour(0xff4A505C));
+                g.drawRect(outerBounds, 1);
+
+                auto titleArea = outerBounds.withHeight(clientBounds.getY() - outerBounds.getY()).reduced(10, 0);
+                g.setColour(juce::Colour(0xffE2E8F0));
+                g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+                g.drawText("DSD Mixer - Remote Control Surface & Pairing",
+                           titleArea.withTrimmedRight(32), juce::Justification::centredLeft, true);
+
+                auto closeBtn = titleArea.removeFromRight(24).reduced(2, 6);
+                g.setColour(juce::Colour(0xff94A3B8));
+                g.drawLine(static_cast<float>(closeBtn.getX()), static_cast<float>(closeBtn.getY()),
+                           static_cast<float>(closeBtn.getRight()), static_cast<float>(closeBtn.getBottom()), 1.4f);
+                g.drawLine(static_cast<float>(closeBtn.getRight()), static_cast<float>(closeBtn.getY()),
+                           static_cast<float>(closeBtn.getX()), static_cast<float>(closeBtn.getBottom()), 1.4f);
+            }
+
+        private:
+            juce::Image backdropSnapshot;
+            ControlServerDialog dialog;
+            juce::Rectangle<int> workArea;
+            juce::Rectangle<int> outerBounds;
+            juce::Rectangle<int> clientBounds;
+        };
+
         juce::File resolveDirectoryArg(const juce::String& raw)
         {
             const auto trimmed = raw.unquoted().trim();
@@ -278,7 +347,16 @@ namespace dsd::SnapshotGallery
                 allOk = renderComponent(*controlDlg, scaleDir.getChildFile("control_server.png"), scale.factor) && allOk;
             allOk = renderComponent(toolsMenuCanvas, scaleDir.getChildFile("tools_menu.png"), scale.factor) && allOk;
             allOk = renderComponent(trayMenuCanvas, scaleDir.getChildFile("tray_menu.png"), scale.factor) && allOk;
+
+            if (controlServer != nullptr)
+            {
+                const int workW = juce::roundToInt(1920.0f / scale.factor);
+                const int workH = juce::roundToInt(1032.0f / scale.factor);
+                MaximizedDialogPlacementPreview clampedPreview(mainView, *controlServer, workW, workH);
+                allOk = renderComponent(clampedPreview, scaleDir.getChildFile("dialog_clamped_maximized.png"), scale.factor) && allOk;
+            }
         }
+        mainView.setBounds(origBounds);
 
         // 3. Plugin Rack with DSD EQ + DSD EQ editor (cleanly removed afterwards)
         juce::PluginDescription eqDesc;

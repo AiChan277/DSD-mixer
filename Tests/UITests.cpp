@@ -8,6 +8,8 @@
 #include "UI/DSDKnob.h"
 #include "UI/FaderComponent.h"
 #include "UI/MainView.h"
+#include "UI/MainWindow.h"
+#include "UI/WindowBounds.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
@@ -105,6 +107,95 @@ static void testMouseWheelHandling()
     std::cout << "[PASS] M0-05 Slider/knob wheel and viewport horizontal scroll handling passed." << std::endl;
 }
 
+static void testDialogWorkAreaClamping()
+{
+    std::cout << "[TEST] M0-06 Dialog bounds clamping for maximized main window at 1.0 and 2.0 scale..." << std::endl;
+
+    struct ScaleCase
+    {
+        float scale;
+        juce::Rectangle<int> workArea;
+    };
+
+    const ScaleCase cases[] = {
+        { 1.0f, juce::Rectangle<int>(0, 0, 1920, 1032) },      // 1920x1080 @ 1.0 minus taskbar
+        { 2.0f, juce::Rectangle<int>(0, 0, 960, 516) },        // 1920x1080 @ 2.0 minus taskbar
+        { 2.0f, juce::Rectangle<int>(1920, 0, 640, 376) },     // Secondary 200% monitor work area
+    };
+
+    const juce::Point<int> dialogSizes[] = {
+        { 520, 440 }, // Audio Device
+        { 820, 620 }, // Routing Matrix
+        { 780, 480 }, // Stage Meters
+        { 580, 620 }, // Remote Control Server
+        { 580, 480 }, // Plugin Rack
+    };
+
+    const juce::BorderSize<int> nativeFrame(32, 8, 8, 8);
+
+    for (const auto& sc : cases)
+    {
+        // Simulated TopBar anchor at very top of maximized MainWindow (what used to push title bars above workArea)
+        const auto mainMaximized = sc.workArea;
+        for (const auto& dlgSize : dialogSizes)
+        {
+            const auto res = dsd::WindowBounds::computeClampedBounds(mainMaximized, sc.workArea, dlgSize, nativeFrame);
+            CHECK(res.outerBounds.getX() >= sc.workArea.getX());
+            CHECK(res.outerBounds.getY() >= sc.workArea.getY());
+            CHECK(res.outerBounds.getRight() <= sc.workArea.getRight());
+            CHECK(res.outerBounds.getBottom() <= sc.workArea.getBottom());
+            // Title bar region [outer.y .. client.y) must be fully inside workArea
+            CHECK(res.clientBounds.getY() - nativeFrame.getTop() >= sc.workArea.getY());
+            CHECK(res.clientBounds.getWidth() >= 1 && res.clientBounds.getHeight() >= 1);
+        }
+    }
+
+    // Live Win32 DialogWindow + maximized MainWindow verification on this host
+    {
+        dsd::AudioDeviceManager devMgr;
+        dsd::AudioEngine engine;
+        dsd::MainWindow mainWin("DSD Mixer Test", devMgr, engine, nullptr);
+        mainWin.setFullScreen(false);
+        const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        CHECK(disp != nullptr);
+        if (disp != nullptr)
+        {
+            const auto workArea = disp->userArea;
+            mainWin.setBounds(workArea);
+
+            auto content = std::make_unique<juce::Component>();
+            content->setSize(580, 620);
+
+            juce::DialogWindow::LaunchOptions opts;
+            opts.content.setOwned(content.release());
+            opts.dialogTitle = "Test Clamped Dialog";
+            opts.componentToCentreAround = &mainWin;
+            opts.dialogBackgroundColour = juce::Colours::black;
+            opts.escapeKeyTriggersCloseButton = true;
+            opts.useNativeTitleBar = true;
+            opts.resizable = false;
+
+            std::unique_ptr<juce::DialogWindow> dlg(dsd::WindowBounds::launchClampedDialog(opts, &mainWin));
+            CHECK(dlg != nullptr);
+            if (dlg != nullptr)
+            {
+                juce::BorderSize<int> frame(32, 8, 8, 8);
+                if (auto* peer = dlg->getPeer())
+                    frame = peer->getFrameSize();
+                const auto outer = frame.addedTo(dlg->getScreenBounds());
+                CHECK(outer.getY() >= workArea.getY());
+                CHECK(outer.getX() >= workArea.getX());
+                CHECK(outer.getRight() <= workArea.getRight());
+                CHECK(outer.getBottom() <= workArea.getBottom());
+                dlg->exitModalState(0);
+                dlg->setVisible(false);
+            }
+        }
+    }
+
+    std::cout << "[PASS] M0-06 Dialog work-area clamping verified at 1.0 and 2.0 scale." << std::endl;
+}
+
 static void testSineSourceFromStripMenu()
 {
     std::cout << "[TEST] M0-04 Sine Wave (1 kHz) generator from ChannelStrip menu..." << std::endl;
@@ -145,6 +236,7 @@ int main()
 
     testSineSourceFromStripMenu();
     testMouseWheelHandling();
+    testDialogWorkAreaClamping();
 
     dsd::AppSettings::getInstance().shutdown();
 

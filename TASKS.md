@@ -37,7 +37,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M0-05 Mouse wheel moves faders** (COMPAT H2, UI 2). Faders and knobs ignore the wheel unless Ctrl
   is held; the channel area scrolls horizontally with the wheel over the scrollbar or with Shift.
   Accept: unit test on the slider wheel handling; snapshot unchanged (G-UI-4).
-- [ ] **M0-06 Dialogs off screen** (COMPAT H5). Clamp every dialog to the work area of the monitor
+- [x] **M0-06 Dialogs off screen** (COMPAT H5). Clamp every dialog to the work area of the monitor
   that holds the main window, at every scale factor. Accept: test with a maximized main window at
   1.0 and 2.0 scale; title bars fully visible in the gallery.
 - [ ] **M0-07 Stale capture label** (COMPAT H6). Performance Monitor refreshes capture-path labels on

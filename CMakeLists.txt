@@ -122,6 +122,7 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/UI/MainView.cpp
     Source/UI/MainWindow.h
     Source/UI/MainWindow.cpp
+    Source/UI/WindowBounds.h
     Source/UI/SnapshotGallery.h
     Source/UI/SnapshotGallery.cpp
     Source/UI/DSDSystemTray.h
