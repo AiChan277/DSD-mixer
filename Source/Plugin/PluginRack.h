@@ -19,6 +19,9 @@ namespace dsd
         juce::String name;
         std::atomic<bool> bypassed{false};
         std::atomic<int> latencySamples{0};
+        bool activeSlotB{false};
+        juce::MemoryBlock stateA;
+        juce::MemoryBlock stateB;
         juce::Component::SafePointer<juce::DocumentWindow> activeEditorWindow;
 
         // ---- Audio-thread-owned bypass transition state (never touched by UI) ----
@@ -73,6 +76,12 @@ namespace dsd
         void setBypassById(PluginInstanceID id, bool bypassed);
         bool isBypassed(int index) const;
         bool isBypassedById(PluginInstanceID id) const;
+
+        // Per-plugin A/B state toggle (SPEC_BROADCAST 10, M6-08)
+        bool togglePluginAb(int index, std::optional<bool> setSlotB = std::nullopt);
+        bool isPluginSlotB(int index) const;
+        void captureAllSlotStates(std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& outStates) const;
+        void restoreAllSlotStates(const std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& states);
 
         // Latency
         int getTotalLatencySamples() const noexcept;

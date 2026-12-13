@@ -2709,7 +2709,13 @@ void testDscpV2EveryMethodM304()
         CHECK(runV2(38, "talkback.set", "{\"on\":false}").success);
         CHECK(!engine->getBusBank().isTalkbackEnabled());
         auto rLock = runV2(39, "surface.lock", "{\"locked\":true}");
-        CHECK(!rLock.success && rLock.errorCode == ErrorCode::NotImplemented && rLock.errorMessage.contains("M6-08"));
+        CHECK(rLock.success && rLock.data["locked"]);
+        auto rBlk = runV2(40, "channel.fader", "{\"channel\":0,\"value\":-10.0}");
+        CHECK(!rBlk.success && rBlk.errorCode == ErrorCode::SurfaceLocked);
+        auto rAllowMute = runV2(41, "channel.mute", "{\"channel\":0,\"value\":true}");
+        CHECK(rAllowMute.success);
+        CHECK(runV2(42, "surface.lock", "{\"locked\":false}").success);
+        CHECK(runV2(43, "channel.fader", "{\"channel\":0,\"value\":-10.0}").success);
     }
 
     std::cout << "[PASS] M3-04 every DSDCP v2 method verified cleanly." << std::endl;
@@ -6289,6 +6295,150 @@ void testRecordingDscpV2ReplayAndEventsM607()
     std::cout << "[PASS] M6-07 DSDCP v2 rec.start/marker/stop, replay buffer, system.info, and rec event passed." << std::endl;
 }
 
+void testUndoAbSurfaceLockAndLiveTrayM608()
+{
+    std::cout << "[TEST] M6-08 history.undo/redo (incl. preset.recall), channel.ab, plugin.ab, surface.lock 4230 allowlist, and OSC lock..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->initializeV2Defaults();
+    auto eq = dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kEqId);
+    CHECK(eq != nullptr);
+    auto* eqRaw = dynamic_cast<dsd::BuiltInProcessorBase*>(eq.get());
+    CHECK(eqRaw != nullptr);
+    CHECK(engine->getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::move(eq), "DSD EQ") > 0);
+    eqRaw->setParameterValue("output", 4.0f);
+
+    const int port = 9208;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port, "127.0.0.1", false));
+
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9208");
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> wsOpen{false};
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            wsOpen = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    ws.start();
+    for (int i = 0; i < 200 && !wsOpen; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(wsOpen);
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"m608-ctl\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    for (int i = 0; i < 200; ++i)
+    {
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (msgs.size() >= 2) { msgs.clear(); ready = true; }
+        }
+        if (ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ws.sendText("{\"type\":\"subscribe\",\"topics\":[\"system\",\"param\"]}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    auto sendV2 = [&](int seq, const std::string& method, const std::string& paramsJson)
+    {
+        const std::string id = "u-" + std::to_string(seq);
+        const std::string payload = "{\"type\":\"command\",\"id\":\"" + id + "\",\"seq\":" + std::to_string(seq)
+            + ",\"method\":\"" + method + "\",\"params\":" + paramsJson + "}";
+        ws.sendText(payload);
+        for (int i = 0; i < 100; ++i)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (const auto& s : msgs)
+                {
+                    const auto v = juce::JSON::parse(juce::String(s));
+                    if ((v["type"].toString() == "response" || v["type"].toString() == "error")
+                        && v["id"].toString() == juce::String(id))
+                        return v;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return juce::var();
+    };
+
+    // 1. Preset recall -> history.undo restores previous preset & fader; history.redo reapplies
+    CHECK(static_cast<bool>(sendV2(1, "preset.recall", "{\"id\":\"mode.chat\",\"transitionMs\":0}")["ok"]));
+    const float chatFader = engine->getChannelManager().getChannel(0)->getFaderDb();
+    CHECK(static_cast<bool>(sendV2(2, "preset.recall", "{\"id\":\"mode.radio\",\"transitionMs\":0}")["ok"]));
+    CHECK(engine->getPresetManager().getActivePresetId() == dsd::PresetManager::kModeRadioId);
+
+    const auto rUndo = sendV2(3, "history.undo", "{}");
+    CHECK(static_cast<bool>(rUndo["ok"]) && static_cast<bool>(rUndo["result"]["applied"]));
+    CHECK(engine->getPresetManager().getActivePresetId() == dsd::PresetManager::kModeChatId);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getFaderDb() - chatFader) < 0.05f);
+
+    const auto rRedo = sendV2(4, "history.redo", "{}");
+    CHECK(static_cast<bool>(rRedo["ok"]) && static_cast<bool>(rRedo["result"]["applied"]));
+    CHECK(engine->getPresetManager().getActivePresetId() == dsd::PresetManager::kModeRadioId);
+
+    // 2. plugin.ab & channel.ab over DSDCP v2
+    const auto rPlgB = sendV2(5, "plugin.ab", "{\"ch\":1,\"slot\":1,\"bank\":\"b\"}");
+    CHECK(static_cast<bool>(rPlgB["ok"]) && rPlgB["result"]["bank"].toString() == "b");
+    eqRaw->setParameterValue("output", -7.5f);
+    const auto rPlgA = sendV2(6, "plugin.ab", "{\"ch\":1,\"slot\":1,\"bank\":\"a\"}");
+    CHECK(static_cast<bool>(rPlgA["ok"]) && rPlgA["result"]["bank"].toString() == "a");
+    CHECK(std::abs(eqRaw->getParameterValue("output") - 4.0f) < 0.05f);
+
+    const auto rChB = sendV2(7, "channel.ab", "{\"ch\":\"ch.1\",\"bank\":\"b\"}");
+    CHECK(static_cast<bool>(rChB["ok"]) && rChB["result"]["bank"].toString() == "b");
+    const auto rChA = sendV2(8, "channel.ab", "{\"ch\":1,\"bank\":\"a\"}");
+    CHECK(static_cast<bool>(rChA["ok"]) && rChA["result"]["bank"].toString() == "a");
+
+    // 3. surface.lock enforces 4230 SurfaceLocked outside broadcast allowlist (presets, mute, talkback, delay dump, unlock)
+    CHECK(static_cast<bool>(sendV2(9, "delay.set", "{\"bus\":\"stream\",\"seconds\":5.0}")["ok"]));
+    const auto rLock = sendV2(10, "surface.lock", "{\"locked\":true}");
+    CHECK(static_cast<bool>(rLock["ok"]) && static_cast<bool>(rLock["result"]["locked"]));
+
+    // Blocked while locked -> code 4230 SurfaceLocked
+    const auto eFader = sendV2(11, "param.set", "{\"id\":\"ch.1.fader\",\"value\":-18.0}");
+    CHECK(eFader["type"].toString() == "error" && static_cast<int>(eFader["code"]) == static_cast<int>(ErrorCode::SurfaceLocked));
+    const auto eDelaySet = sendV2(12, "delay.set", "{\"bus\":\"stream\",\"seconds\":12.0}");
+    CHECK(eDelaySet["type"].toString() == "error" && static_cast<int>(eDelaySet["code"]) == static_cast<int>(ErrorCode::SurfaceLocked));
+    const auto eAb = sendV2(13, "channel.ab", "{\"ch\":1,\"bank\":\"b\"}");
+    CHECK(eAb["type"].toString() == "error" && static_cast<int>(eAb["code"]) == static_cast<int>(ErrorCode::SurfaceLocked));
+    const auto eUndo = sendV2(14, "history.undo", "{}");
+    CHECK(eUndo["type"].toString() == "error" && static_cast<int>(eUndo["code"]) == static_cast<int>(ErrorCode::SurfaceLocked));
+
+    // Allowlisted while locked -> all succeed!
+    CHECK(static_cast<bool>(sendV2(15, "preset.recall", "{\"id\":\"mode.singing\",\"transitionMs\":0}")["ok"]));
+    CHECK(static_cast<bool>(sendV2(16, "param.set", "{\"id\":\"ch.1.mute\",\"value\":true}")["ok"]));
+    CHECK(static_cast<bool>(sendV2(17, "param.set", "{\"id\":\"out.1.mute\",\"value\":true}")["ok"]));
+    CHECK(static_cast<bool>(sendV2(18, "talkback.set", "{\"on\":true}")["ok"]));
+    CHECK(static_cast<bool>(sendV2(19, "delay.dump", "{\"bus\":\"stream\",\"seconds\":2.0}")["ok"]));
+
+    // OSC blocked on non-allowlisted fader while locked, allowed on /mute & /talkback
+    OscServer osc(*engine);
+    OscMessage oscFader; oscFader.address = "/dsd/ch/1/fader"; oscFader.args.push_back(OscArg::makeFloat(-22.0f));
+    CHECK(!osc.dispatchMessage(oscFader));
+    CHECK(juce::String(osc.getLastError()).contains("4230"));
+    OscMessage oscMute; oscMute.address = "/dsd/ch/2/mute"; oscMute.args.push_back(OscArg::makeBool(true));
+    CHECK(osc.dispatchMessage(oscMute));
+
+    // system.info reflects surfaceLocked, canUndo, undoCount, liveState
+    CHECK(static_cast<bool>(sendV2(20, "surface.lock", "{\"locked\":false}")["ok"]));
+    CHECK(static_cast<bool>(sendV2(21, "param.set", "{\"id\":\"sys.live\",\"value\":true}")["ok"]));
+    const auto rSys = sendV2(22, "system.info", "{}");
+    CHECK(static_cast<bool>(rSys["ok"]) && !static_cast<bool>(rSys["result"]["surfaceLocked"]));
+    CHECK(static_cast<bool>(rSys["result"]["liveState"]) && static_cast<bool>(rSys["result"]["canUndo"]));
+
+    ws.stop();
+    server.stop();
+    std::cout << "[PASS] M6-08 history.undo/redo, channel.ab, plugin.ab, surface.lock 4230 allowlist, and OSC lock passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -6409,6 +6559,7 @@ static void runTests(const std::string& filter)
     maybeRun("testBroadcastDelayAndDumpM605", 20, testBroadcastDelayAndDumpM605);
     maybeRun("testAlarmsRemoteTopicIntrusionAndSystemInfoM606", 30, testAlarmsRemoteTopicIntrusionAndSystemInfoM606);
     maybeRun("testRecordingDscpV2ReplayAndEventsM607", 30, testRecordingDscpV2ReplayAndEventsM607);
+    maybeRun("testUndoAbSurfaceLockAndLiveTrayM608", 30, testUndoAbSurfaceLockAndLiveTrayM608);
 }
 
 int main(int argc, char* argv[])

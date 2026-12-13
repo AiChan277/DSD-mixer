@@ -97,7 +97,10 @@ and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`
 | `talkback.set` | `on` (`bool`), optional `destination` (`guests`\|`all`\|`guest.N`\|`aux.M`\|`record`\|`none`), `latch`, `levelDb`, `micCh` | sets talkback routing, auto-dims Monitor by `mon.dim_db` (`SPEC_BROADCAST 6`) |
 | `monitor.set` | optional `source` (`master`\|`mtx.M`\|`aux.M`\|`ext`), `levelDb`, `dim`, `dimDb`, `mute`, `mono`, `phaseCheck`, `pflLevelDb`, `pflDim`, `limiterEnabled`, `limiterCeilingDb`, `sipAllowed` | configures Broadcast Monitor section & D6 SIP guard (`SPEC_BROADCAST 6`) |
 | `oscillator.set` | `mode` (`off`\|`sine`\|`pink`\|`slate`), optional `freqHz`, `levelDb` (`-18` dBFS default), `dest` (`monitor`\|`master`\|`all`), `slate` (`bool`) | configures 1 kHz sine, pink noise, or 10 s slate to record outputs (`SPEC_BROADCAST 6`) |
-| `surface.lock` | `locked` | SPEC_BROADCAST 10 (returns `5010` naming `M6-08` until implemented) |
+| `surface.lock` | `locked` (`bool`) | SPEC_BROADCAST 10 (enables/clears Surface Lock; when locked, blocked writes fail with `4230 SurfaceLocked` outside the presets/mute/talkback/delay.dump/unlock/read-only allowlist) |
+| `history.undo`, `history.redo` | (none) | SPEC_BROADCAST 10 (steps 200-entry gesture-grouped Undo/Redo stack covering param writes and preset recalls; returns `{ applied, label, canUndo, canRedo, undoCount, redoCount }`) |
+| `channel.ab` | `ch` (`1..N` or `ch.N`), optional `bank` (`a`\|`b`\|`toggle`) | SPEC_BROADCAST 10 (switches per-channel processing A/B bank; returns `{ ch, bank }`) |
+| `plugin.ab` | `ch` (`1..N` or `ch.N`), `slot` (`1..M`), optional `bank` (`a`\|`b`\|`toggle`) | SPEC_BROADCAST 10 (switches per-plugin A/B state bank; returns `{ ch, slot, bank }`) |
 | `sync.request` | | full state |
 | `system.info` | | version, sample rate, block, latency per path (ARCHITECTURE 9.2) |
 

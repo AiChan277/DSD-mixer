@@ -95,8 +95,15 @@ namespace dsd::control
         DSDCPResponse doDelaySet       (const DSDCPCommand& cmd);
         DSDCPResponse doDelayDump      (const DSDCPCommand& cmd);
         DSDCPResponse doDuckRuleSet   (const DSDCPCommand& cmd);
+        DSDCPResponse doSurfaceLock   (const DSDCPCommand& cmd);
+        DSDCPResponse doHistoryUndo   (const DSDCPCommand& cmd);
+        DSDCPResponse doHistoryRedo   (const DSDCPCommand& cmd);
+        DSDCPResponse doChannelAb     (const DSDCPCommand& cmd);
+        DSDCPResponse doPluginAb      (const DSDCPCommand& cmd);
         DSDCPResponse doSystemInfo    (const DSDCPCommand& cmd);
         DSDCPResponse doNotImplemented(const DSDCPCommand& cmd, const char* owningTask);
+
+        bool isAllowedWhenSurfaceLocked(const DSDCPCommand& cmd) const;
 
         // Helper: enqueue float/bool write via CommandRing (when audio active) or direct atomic ParamStore.
         bool writeNumericParam(const std::optional<std::string>& paramId,

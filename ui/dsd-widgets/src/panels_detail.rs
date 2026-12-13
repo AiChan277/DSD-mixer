@@ -263,10 +263,32 @@ pub fn handle_detail_panel_click(
                 }
             }
             y += 28.0 * scale;
-            let inst_r = Rect::from_xywh(x, y, w, 22.0 * scale);
+            let filt_w = (w * 0.66).max(120.0 * scale);
+            let chab_w = (w - filt_w - 6.0 * scale).max(60.0 * scale);
+            let inst_r = Rect::from_xywh(x, y, filt_w, 22.0 * scale);
+            let chab_r = Rect::from_xywh(x + filt_w + 6.0 * scale, y, chab_w, 22.0 * scale);
             if inst_r.contains(pt) {
                 st.plugin_panel.show_instruments_section =
                     !st.plugin_panel.show_instruments_section;
+                return true;
+            }
+            if chab_r.contains(pt) {
+                if st.surface_locked {
+                    st.log_event(
+                        crate::shell_state::EventCategory::System,
+                        "Blocked by Surface Lock (Ctrl+L)",
+                    );
+                    return true;
+                }
+                let ch0 = st.plugin_panel.selected_ch.min(15);
+                let next_b = !st.plugin_panel.channel_bank_b[ch0];
+                st.plugin_panel.channel_bank_b[ch0] = next_b;
+                if let Some(cb) = on_cmd {
+                    cb(ShellCommand::ChannelAb {
+                        ch_1_based: ch0 + 1,
+                        bank_b: next_b,
+                    });
+                }
                 return true;
             }
             y += 140.0 * scale;
@@ -319,7 +341,21 @@ pub fn handle_detail_panel_click(
                     return true;
                 }
                 if ab_r.contains(pt) {
+                    if st.surface_locked {
+                        st.log_event(
+                            crate::shell_state::EventCategory::System,
+                            "Blocked by Surface Lock (Ctrl+L)",
+                        );
+                        return true;
+                    }
                     slot.slot_b_active = !slot.slot_b_active;
+                    if let Some(cb) = on_cmd {
+                        cb(ShellCommand::PluginAb {
+                            ch_1_based: ch_1,
+                            slot_1_based: slot_1,
+                            bank_b: slot.slot_b_active,
+                        });
+                    }
                     return true;
                 }
                 if byp_r.contains(pt) {
@@ -369,6 +405,13 @@ pub fn handle_detail_panel_click(
                     22.0 * scale,
                 );
                 if r.contains(pt) {
+                    if st.on_air {
+                        st.pending_live_confirm = Some(crate::shell_state::LiveConfirmState {
+                            action: crate::shell_state::LiveConfirmAction::SwitchBackend((*bname).to_string()),
+                            message: format!("LIVE is active. Switch audio backend to {}?", bname),
+                        });
+                        return true;
+                    }
                     st.audio_panel.backend = (*bname).to_string();
                     st.backend_name = (*bname).to_string();
                     return true;
@@ -380,6 +423,13 @@ pub fn handle_detail_panel_click(
             for (i, &bs) in blocks.iter().enumerate() {
                 let r = Rect::from_xywh(x + i as f32 * (blkw + 6.0 * scale), y, blkw, 22.0 * scale);
                 if r.contains(pt) {
+                    if st.on_air {
+                        st.pending_live_confirm = Some(crate::shell_state::LiveConfirmState {
+                            action: crate::shell_state::LiveConfirmAction::SwitchBlockSize(bs),
+                            message: format!("LIVE is active. Switch buffer size to {} samples?", bs),
+                        });
+                        return true;
+                    }
                     st.audio_panel.block_size = bs;
                     st.block_size = bs;
                     return true;
@@ -1136,12 +1186,14 @@ pub fn draw_detail_panel_body(
             }
             y += 28.0 * scale;
 
+            let filt_w = (w * 0.66).max(120.0 * scale);
+            let chab_w = (w - filt_w - 6.0 * scale).max(60.0 * scale);
             let inst_lbl = if st.plugin_panel.show_instruments_section {
-                "FILTER: EFFECTS + INSTRUMENTS (Click to hide instruments)"
+                "FILTER: FX + INST"
             } else {
-                "FILTER: EFFECTS ONLY (Instruments filtered out)"
+                "FILTER: FX ONLY"
             };
-            let inst_r = Rect::from_xywh(x, y, w, 22.0 * scale);
+            let inst_r = Rect::from_xywh(x, y, filt_w, 22.0 * scale);
             draw_btn(
                 canvas,
                 inst_r,
@@ -1149,6 +1201,18 @@ pub fn draw_detail_panel_body(
                 st.plugin_panel.show_instruments_section,
                 scale,
                 &font_reg,
+                None,
+            );
+            let ch0 = st.plugin_panel.selected_ch.min(15);
+            let ch_is_b = st.plugin_panel.channel_bank_b[ch0];
+            let chab_r = Rect::from_xywh(x + filt_w + 6.0 * scale, y, chab_w, 22.0 * scale);
+            draw_btn(
+                canvas,
+                chab_r,
+                if ch_is_b { "CH A/B: B" } else { "CH A/B: A" },
+                ch_is_b,
+                scale,
+                &font_mono,
                 None,
             );
             y += 28.0 * scale;

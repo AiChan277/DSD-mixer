@@ -809,6 +809,80 @@ namespace dsd
         return false;
     }
 
+    bool PluginRack::togglePluginAb(int index, std::optional<bool> setSlotB)
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        if (index < 0 || index >= static_cast<int>(slots.size()))
+            return false;
+        auto* slot = slots[static_cast<size_t>(index)].get();
+        if (slot == nullptr || slot->instance == nullptr)
+            return false;
+
+        const bool nextB = setSlotB.has_value() ? *setSlotB : !slot->activeSlotB;
+        if (nextB == slot->activeSlotB)
+            return true;
+
+        juce::MemoryBlock currentBytes;
+        try { slot->instance->getStateInformation(currentBytes); } catch (...) {}
+        if (slot->activeSlotB)
+            slot->stateB = currentBytes;
+        else
+            slot->stateA = currentBytes;
+
+        juce::MemoryBlock& target = nextB ? slot->stateB : slot->stateA;
+        if (target.getSize() == 0)
+            target = currentBytes; // Initialize other bank cleanly with active state on first toggle
+        else if (target.getData() != nullptr)
+        {
+            try { slot->instance->setStateInformation(target.getData(), static_cast<int>(target.getSize())); } catch (...) {}
+        }
+
+        slot->activeSlotB = nextB;
+        return true;
+    }
+
+    bool PluginRack::isPluginSlotB(int index) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        if (index < 0 || index >= static_cast<int>(slots.size()))
+            return false;
+        const auto* slot = slots[static_cast<size_t>(index)].get();
+        return (slot != nullptr) && slot->activeSlotB;
+    }
+
+    void PluginRack::captureAllSlotStates(std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& outStates) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        outStates.clear();
+        for (const auto& slot : slots)
+        {
+            if (slot != nullptr && slot->instance != nullptr)
+            {
+                juce::MemoryBlock mb;
+                try { slot->instance->getStateInformation(mb); } catch (...) {}
+                outStates.emplace_back(slot->instanceId, std::move(mb));
+            }
+        }
+    }
+
+    void PluginRack::restoreAllSlotStates(const std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& states)
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (const auto& [instId, mb] : states)
+        {
+            if (mb.getSize() == 0)
+                continue;
+            for (auto& slot : slots)
+            {
+                if (slot != nullptr && slot->instance != nullptr && slot->instanceId == instId)
+                {
+                    try { slot->instance->setStateInformation(mb.getData(), static_cast<int>(mb.getSize())); } catch (...) {}
+                    break;
+                }
+            }
+        }
+    }
+
     void* PluginRack::getOpenPluginEditorNativeHandleById(PluginInstanceID id) const
     {
         std::lock_guard<std::mutex> lock(rackMutex);

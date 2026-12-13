@@ -289,6 +289,15 @@ namespace dsd::control
                               : (command.seq.has_value() ? static_cast<uint64_t>(*command.seq) : 0ull);
         activeWaitForAudioAck_ = waitForAudioAck;
         DSDCPResponse resp = DSDCPResponse::forCommandFail(command, ErrorCode::UnknownMethod, "Unknown command method");
+        if (!isAllowedWhenSurfaceLocked(command))
+        {
+            resp = DSDCPResponse::forCommandFail(
+                command,
+                ErrorCode::SurfaceLocked,
+                "Surface is locked (4230); only presets, mute, talkback, delay.dump, unlock, and reads are permitted");
+            return finalizeResponse(command, std::move(resp), 0);
+        }
+
         switch (command.method)
         {
             // --- v1 Channel ---
@@ -351,7 +360,11 @@ namespace dsd::control
             case CommandMethod::TalkbackSet:    resp = doTalkbackSet   (command); break;
             case CommandMethod::MonitorSet:     resp = doMonitorSet    (command); break;
             case CommandMethod::OscillatorSet:  resp = doOscillatorSet (command); break;
-            case CommandMethod::SurfaceLock:    resp = doNotImplemented(command, "M6-08"); break;
+            case CommandMethod::SurfaceLock:    resp = doSurfaceLock   (command); break;
+            case CommandMethod::HistoryUndo:    resp = doHistoryUndo   (command); break;
+            case CommandMethod::HistoryRedo:    resp = doHistoryRedo   (command); break;
+            case CommandMethod::ChannelAb:      resp = doChannelAb     (command); break;
+            case CommandMethod::PluginAb:       resp = doPluginAb      (command); break;
             case CommandMethod::SystemInfo:     resp = doSystemInfo    (command); break;
 
             case CommandMethod::Unknown:
@@ -409,16 +422,32 @@ namespace dsd::control
         if (!idxOpt.has_value())
             return false;
 
-        if (engine_.isAudioCallbackActive())
-            return engine_.getSnapshotEngine().enqueueParamWrite(
-                *idxOpt, value, rampMs, clientId, sequence, ParamWriteSource::Network, outAckToken);
+        const bool trackUndo = !engine_.getUndoManager().isSuppressed()
+            && *paramId != "sys.surface.locked"
+            && *paramId != "sys.live"
+            && !(paramId->size() >= 3 && paramId->compare(paramId->size() - 3, 3, ".ab") == 0);
+        const float oldVal = trackUndo ? store.getFloat(*idxOpt) : 0.0f;
 
-        if (rampMs > 0.0f && store.hasSampleAccurateRamp(*idxOpt))
+        bool ok = false;
+        if (engine_.isAudioCallbackActive())
+        {
+            ok = engine_.getSnapshotEngine().enqueueParamWrite(
+                *idxOpt, value, rampMs, clientId, sequence, ParamWriteSource::Network, outAckToken);
+        }
+        else if (rampMs > 0.0f && store.hasSampleAccurateRamp(*idxOpt))
         {
             const bool dbDom = (store.getTaperFast(*idxOpt) == ParamTaper::Fader);
-            return store.setFloatWithRamp(*idxOpt, value, rampMs, dbDom, ParamWriteSource::Network, sequence);
+            ok = store.setFloatWithRamp(*idxOpt, value, rampMs, dbDom, ParamWriteSource::Network, sequence);
         }
-        return store.setFloat(*idxOpt, value, ParamWriteSource::Network, sequence);
+        else
+        {
+            ok = store.setFloat(*idxOpt, value, ParamWriteSource::Network, sequence);
+        }
+
+        if (ok && trackUndo)
+            engine_.getUndoManager().recordSingleParamChange(*idxOpt, *paramId, oldVal, value, juce::Time::currentTimeMillis());
+
+        return ok;
     }
 
     DSDCPResponse CommandDispatcher::enqueueAtomicBatch(const DSDCPCommand& cmd,
@@ -430,6 +459,22 @@ namespace dsd::control
         batchDef.scope.includeRouting = true;
         batchDef.scope.includeSystem = true;
         auto& store = engine_.getParamStore();
+
+        UndoStep undoStep;
+        const bool trackUndo = !engine_.getUndoManager().isSuppressed() && !batchDef.entries.empty();
+        if (trackUndo)
+        {
+            undoStep.label = batchDef.name.empty() ? "Batch Edit" : batchDef.name;
+            undoStep.timestampMs = juce::Time::currentTimeMillis();
+            undoStep.paramDeltas.reserve(batchDef.entries.size());
+            for (const auto& e : batchDef.entries)
+            {
+                const float cur = store.getFloat(e.paramIndex);
+                if (std::abs(cur - e.targetValue) > 1.0e-6f)
+                    undoStep.paramDeltas.push_back(UndoParamDelta{ e.paramIndex, cur, e.targetValue });
+            }
+        }
+
         auto compiled = engine_.getSnapshotEngine().compile(batchDef, store);
         if (compiled == nullptr)
             return DSDCPResponse::forCommandFail(cmd, ErrorCode::InternalError, "Failed to compile atomic param batch");
@@ -446,6 +491,9 @@ namespace dsd::control
                 engine_, DEFAULT_BUFFER_SIZE, engine_.getProcessedSampleCount(), tStart);
             engine_.getSnapshotEngine().drainEventsNonRt();
         }
+
+        if (trackUndo && !undoStep.paramDeltas.empty())
+            engine_.getUndoManager().recordStep(std::move(undoStep));
 
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, resultData), ackToken);
     }
@@ -707,7 +755,19 @@ namespace dsd::control
         if (!ch) return err;
 
         if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
-            engine_.getParamStore().setStringById(*pid, val.toStdString(), ParamWriteSource::Network);
+        {
+            const std::string oldStr = engine_.getParamStore().getStringById(*pid);
+            const std::string newStr = val.toStdString();
+            engine_.getParamStore().setStringById(*pid, newStr, ParamWriteSource::Network);
+            if (!engine_.getUndoManager().isSuppressed() && oldStr != newStr)
+            {
+                UndoStep st;
+                st.label = "Rename " + *pid;
+                st.timestampMs = juce::Time::currentTimeMillis();
+                st.stringDeltas.push_back(UndoStringDelta{ *pid, oldStr, newStr });
+                engine_.getUndoManager().recordStep(std::move(st));
+            }
+        }
         else
             ch->setName(val.toStdString());
         return DSDCPResponse::ok(cmd.id);
@@ -884,7 +944,17 @@ namespace dsd::control
                 const auto& vVar = cmd.params["value"];
                 if (!vVar.isString())
                     return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "String parameter expects a string value");
-                store.setStringById(paramId, vVar.toString().toStdString(), ParamWriteSource::Network, activeSequence_);
+                const std::string oldStr = store.getStringById(paramId);
+                const std::string newStr = vVar.toString().toStdString();
+                store.setStringById(paramId, newStr, ParamWriteSource::Network, activeSequence_);
+                if (!engine_.getUndoManager().isSuppressed() && oldStr != newStr)
+                {
+                    UndoStep st;
+                    st.label = paramId;
+                    st.timestampMs = juce::Time::currentTimeMillis();
+                    st.stringDeltas.push_back(UndoStringDelta{ paramId, oldStr, newStr });
+                    engine_.getUndoManager().recordStep(std::move(st));
+                }
                 return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
             }
 
@@ -904,7 +974,17 @@ namespace dsd::control
             const auto& vVar = cmd.params["value"];
             if (!vVar.isString())
                 return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "String parameter expects a string value");
-            store.setStringById(paramId, vVar.toString().toStdString(), ParamWriteSource::Network, activeSequence_);
+            const std::string oldStr = store.getStringById(paramId);
+            const std::string newStr = vVar.toString().toStdString();
+            store.setStringById(paramId, newStr, ParamWriteSource::Network, activeSequence_);
+            if (!engine_.getUndoManager().isSuppressed() && oldStr != newStr)
+            {
+                UndoStep st;
+                st.label = paramId;
+                st.timestampMs = juce::Time::currentTimeMillis();
+                st.stringDeltas.push_back(UndoStringDelta{ paramId, oldStr, newStr });
+                engine_.getUndoManager().recordStep(std::move(st));
+            }
             return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
         }
 
@@ -2746,10 +2826,202 @@ namespace dsd::control
         infoObj->setProperty("alarmLog", alarmLogArr);
         infoObj->setProperty("recording", makeRecordingStatusVar(engine_.getRecorder().getStatusSnapshot()));
 
+        const auto undoSt = engine_.getUndoManager().getStatus();
+        infoObj->setProperty("surfaceLocked", engine_.isSurfaceLocked());
+        infoObj->setProperty("liveState", engine_.isLiveState());
+        infoObj->setProperty("canUndo", undoSt.canUndo);
+        infoObj->setProperty("canRedo", undoSt.canRedo);
+        infoObj->setProperty("undoCount", undoSt.undoCount);
+        infoObj->setProperty("redoCount", undoSt.redoCount);
+        infoObj->setProperty("undoLabel", juce::String(undoSt.undoLabel));
+        infoObj->setProperty("redoLabel", juce::String(undoSt.redoLabel));
+
         infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
         infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(infoObj.release())));
+    }
+
+    bool CommandDispatcher::isAllowedWhenSurfaceLocked(const DSDCPCommand& cmd) const
+    {
+        if (!engine_.isSurfaceLocked())
+            return true;
+
+        auto isAllowedLockParamId = [](const std::string& pid) -> bool
+        {
+            if (pid == "sys.surface.locked" || pid == "sys.talkback.on")
+                return true;
+            return pid.size() >= 5 && pid.compare(pid.size() - 5, 5, ".mute") == 0;
+        };
+
+        switch (cmd.method)
+        {
+            case CommandMethod::SurfaceLock:
+            case CommandMethod::PresetList:
+            case CommandMethod::PresetRecall:
+            case CommandMethod::ChannelMute:
+            case CommandMethod::OutputMute:
+            case CommandMethod::TalkbackSet:
+            case CommandMethod::DelayDump:
+            case CommandMethod::SyncRequest:
+            case CommandMethod::SystemInfo:
+            case CommandMethod::ParamGet:
+            case CommandMethod::SourceList:
+            case CommandMethod::PluginList:
+                return true;
+
+            case CommandMethod::ParamSet:
+                return cmd.params.hasProperty("id") && cmd.params["id"].isString()
+                    && isAllowedLockParamId(cmd.params["id"].toString().toStdString());
+
+            case CommandMethod::ParamSetMany:
+            {
+                const auto itemsVar = cmd.params.hasProperty("items") ? cmd.params["items"] : cmd.params["params"];
+                if (!itemsVar.isArray() || itemsVar.getArray() == nullptr || itemsVar.getArray()->isEmpty())
+                    return false;
+                for (const auto& item : *itemsVar.getArray())
+                {
+                    if (!item.isObject() || !item.hasProperty("id") || !item["id"].isString())
+                        return false;
+                    if (!isAllowedLockParamId(item["id"].toString().toStdString()))
+                        return false;
+                }
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    DSDCPResponse CommandDispatcher::doSurfaceLock(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("locked"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required boolean parameter: locked");
+        if (!cmd.params["locked"].isBool())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'locked' expects a boolean");
+
+        const bool locked = static_cast<bool>(cmd.params["locked"]);
+        engine_.getParamStore().setBoolById("sys.surface.locked", locked, ParamWriteSource::Network, activeSequence_);
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("locked", engine_.isSurfaceLocked());
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doHistoryUndo(const DSDCPCommand& cmd)
+    {
+        std::string label;
+        const bool applied = engine_.undo(label);
+        const auto st = engine_.getUndoManager().getStatus();
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("applied", applied);
+        resObj->setProperty("label", juce::String(label));
+        resObj->setProperty("canUndo", st.canUndo);
+        resObj->setProperty("canRedo", st.canRedo);
+        resObj->setProperty("undoCount", st.undoCount);
+        resObj->setProperty("redoCount", st.redoCount);
+        resObj->setProperty("undoLabel", juce::String(st.undoLabel));
+        resObj->setProperty("redoLabel", juce::String(st.redoLabel));
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doHistoryRedo(const DSDCPCommand& cmd)
+    {
+        std::string label;
+        const bool applied = engine_.redo(label);
+        const auto st = engine_.getUndoManager().getStatus();
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("applied", applied);
+        resObj->setProperty("label", juce::String(label));
+        resObj->setProperty("canUndo", st.canUndo);
+        resObj->setProperty("canRedo", st.canRedo);
+        resObj->setProperty("undoCount", st.undoCount);
+        resObj->setProperty("redoCount", st.redoCount);
+        resObj->setProperty("undoLabel", juce::String(st.undoLabel));
+        resObj->setProperty("redoLabel", juce::String(st.redoLabel));
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doChannelAb(const DSDCPCommand& cmd)
+    {
+        int ch1 = 0;
+        if (!cmd.params.hasProperty("ch"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: ch");
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'ch' expects a 1-based channel integer or 'ch.N'");
+        if (ch1 < 1 || ch1 > engine_.getChannelManager().getNumChannels())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Channel not found");
+
+        std::optional<bool> setB;
+        if (cmd.params.hasProperty("bank"))
+        {
+            if (!cmd.params["bank"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'bank' expects 'a', 'b', or 'toggle'");
+            const std::string b = toLowerTrimmed(cmd.params["bank"].toString().toStdString());
+            if (b == "a") setB = false;
+            else if (b == "b") setB = true;
+            else if (b == "toggle") setB = std::nullopt;
+            else return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Parameter 'bank' must be 'a', 'b', or 'toggle'");
+        }
+
+        if (!ch->toggleProcessingAb(setB))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::CommandFailed, "Failed to switch channel A/B bank");
+
+        syncParamStoreFromEngine(engine_.getParamStore(), engine_);
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("ch", ch1);
+        resObj->setProperty("bank", juce::String(ch->isProcessingBankB() ? "b" : "a"));
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doPluginAb(const DSDCPCommand& cmd)
+    {
+        int ch1 = 0;
+        if (!cmd.params.hasProperty("ch"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: ch");
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'ch' expects a 1-based channel integer or 'ch.N'");
+        if (ch1 < 1 || ch1 > engine_.getChannelManager().getNumChannels())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        if (!cmd.params.hasProperty("slot") || (!cmd.params["slot"].isInt() && !cmd.params["slot"].isInt64()))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required 1-based integer parameter: slot");
+        const int slot1 = static_cast<int>(cmd.params["slot"]);
+
+        auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Channel not found");
+
+        auto& rack = ch->getPluginRack();
+        if (slot1 < 1 || slot1 > rack.getNumPlugins())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Plugin slot not found");
+
+        std::optional<bool> setB;
+        if (cmd.params.hasProperty("bank"))
+        {
+            if (!cmd.params["bank"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'bank' expects 'a', 'b', or 'toggle'");
+            const std::string b = toLowerTrimmed(cmd.params["bank"].toString().toStdString());
+            if (b == "a") setB = false;
+            else if (b == "b") setB = true;
+            else if (b == "toggle") setB = std::nullopt;
+            else return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Parameter 'bank' must be 'a', 'b', or 'toggle'");
+        }
+
+        if (!rack.togglePluginAb(slot1 - 1, setB))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Plugin slot could not toggle A/B");
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("ch", ch1);
+        resObj->setProperty("slot", slot1);
+        resObj->setProperty("bank", juce::String(rack.isPluginSlotB(slot1 - 1) ? "b" : "a"));
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
     }
 
     DSDCPResponse CommandDispatcher::doNotImplemented(const DSDCPCommand& cmd, const char* owningTask)

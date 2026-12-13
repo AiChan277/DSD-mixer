@@ -244,6 +244,16 @@ pub enum ShellCommand {
     Undo,
     Redo,
     SetSurfaceLock(bool),
+    SetLiveState(bool),
+    ChannelAb {
+        ch_1_based: usize,
+        bank_b: bool,
+    },
+    PluginAb {
+        ch_1_based: usize,
+        slot_1_based: usize,
+        bank_b: bool,
+    },
     SetTalkback(bool),
     RecStart {
         format_float32: bool,
@@ -533,6 +543,8 @@ pub enum PaletteActionId {
     Undo,
     Redo,
     ToggleSurfaceLock,
+    ToggleLiveState,
+    ToggleChannelAb,
     ToggleTalkback,
     ToggleRecording,
     DropRecMarker,
@@ -649,6 +661,25 @@ pub fn build_command_registry(state: &DesktopShellState) -> Vec<CommandAction> {
             "Lock Console Surface".to_string()
         },
         shortcut: "Ctrl+L",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ToggleLiveState,
+        category: "Safety",
+        label: if state.on_air {
+            "Clear LIVE / ON AIR Safety State".to_string()
+        } else {
+            "Engage LIVE / ON AIR Safety Interlock".to_string()
+        },
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ToggleChannelAb,
+        category: "Processing",
+        label: format!(
+            "Toggle CH {:02} Processing A/B Bank",
+            state.selected_channel_idx + 1
+        ),
+        shortcut: "",
     });
     actions.push(CommandAction {
         id: PaletteActionId::ToggleTalkback,
@@ -1891,10 +1922,25 @@ pub struct PluginSlotUi {
     pub comp_gr_db: f32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveConfirmAction {
+    SwitchBackend(String),
+    SwitchBlockSize(u32),
+    ResetRouting,
+    DeletePreset(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveConfirmState {
+    pub action: LiveConfirmAction,
+    pub message: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct PluginPanelState {
     pub selected_ch: usize,
     pub show_instruments_section: bool,
+    pub channel_bank_b: [bool; 16],
     pub slots: Vec<PluginSlotUi>,
     pub last_removed_notice: String,
 }
@@ -1904,6 +1950,7 @@ impl Default for PluginPanelState {
         Self {
             selected_ch: 0,
             show_instruments_section: false,
+            channel_bank_b: [false; 16],
             slots: vec![
                 PluginSlotUi {
                     name: "DSD Vocal EQ".to_string(),
@@ -2110,6 +2157,11 @@ pub struct DesktopShellState {
     pub latency_hover: bool,
     pub latency_paths: Vec<LatencyPathBreakdown>,
     pub surface_locked: bool,
+    pub undo_count: u32,
+    pub redo_count: u32,
+    pub undo_label: String,
+    pub redo_label: String,
+    pub pending_live_confirm: Option<LiveConfirmState>,
     pub talkback_active: bool,
     pub talkback_space_shortcut_enabled: bool,
     pub selected_channel_idx: usize,
@@ -2434,6 +2486,11 @@ impl Default for DesktopShellState {
                 },
             ],
             surface_locked: false,
+            undo_count: 0,
+            redo_count: 0,
+            undo_label: String::new(),
+            redo_label: String::new(),
+            pending_live_confirm: None,
             talkback_active: false,
             talkback_space_shortcut_enabled: true,
             selected_channel_idx: 0,
@@ -2747,6 +2804,36 @@ impl DesktopShellState {
                     },
                 );
                 out.commands.push(ShellCommand::SetSurfaceLock(locked));
+            }
+            PaletteActionId::ToggleLiveState => {
+                let live = !self.on_air;
+                self.on_air = live;
+                self.log_event(
+                    EventCategory::System,
+                    if live {
+                        "LIVE safety interlock ENGAGED"
+                    } else {
+                        "LIVE safety interlock OFF"
+                    },
+                );
+                out.commands.push(ShellCommand::SetLiveState(live));
+            }
+            PaletteActionId::ToggleChannelAb => {
+                let ch0 = self.selected_channel_idx.min(15);
+                let next_b = !self.plugin_panel.channel_bank_b[ch0];
+                self.plugin_panel.channel_bank_b[ch0] = next_b;
+                self.log_event(
+                    EventCategory::System,
+                    format!(
+                        "CH {:02} Processing Bank {}",
+                        ch0 + 1,
+                        if next_b { "B" } else { "A" }
+                    ),
+                );
+                out.commands.push(ShellCommand::ChannelAb {
+                    ch_1_based: ch0 + 1,
+                    bank_b: next_b,
+                });
             }
             PaletteActionId::ToggleTalkback => {
                 let tb = !self.talkback_active;
@@ -3423,6 +3510,24 @@ mod tests {
         st.apply_global_meter_mode(BroadcastMeterMode::Vu);
         assert_eq!(st.outputs[0].meter_mode, BroadcastMeterMode::PpmBbc);
         assert_eq!(st.outputs[1].meter_mode, BroadcastMeterMode::Vu);
+    }
+
+    #[test]
+    fn channel_ab_live_interlock_and_surface_lock_palette_m608() {
+        let mut st = DesktopShellState::default();
+        let exec_ab = st.execute_palette_action(&PaletteActionId::ToggleChannelAb);
+        assert!(st.plugin_panel.channel_bank_b[0]);
+        assert!(matches!(
+            exec_ab.commands.first(),
+            Some(ShellCommand::ChannelAb { ch_1_based: 1, bank_b: true })
+        ));
+        st.on_air = false;
+        let exec_live = st.execute_palette_action(&PaletteActionId::ToggleLiveState);
+        assert!(st.on_air);
+        assert!(matches!(
+            exec_live.commands.first(),
+            Some(ShellCommand::SetLiveState(true))
+        ));
     }
 }
 

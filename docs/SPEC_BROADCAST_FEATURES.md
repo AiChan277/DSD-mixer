@@ -176,11 +176,10 @@ sound on the monitor only (`sys.alarm.beep_enabled`). Configurable thresholds: `
 
 ## 10. Undo, A/B, surface lock, live safety
 
-- Undo/redo of every parameter change and recall, 200 steps, grouped by gesture.
-- A/B per plugin and per channel processing.
-- Surface lock: blocks UI and remote writes except an allowlist (presets, mute, talkback, dump);
-  shortcut and tray item; error 4230 to remote clients.
-- LIVE state (from OBS or manual): confirms Exit, structural changes and device changes.
+- Undo/redo of every parameter change and preset recall (`history.undo`, `history.redo`), up to 200 steps, grouped by gesture (`250 ms` coalesce window on continuous fader/knob edits). Undoing a preset recall restores all non-recall-safe target values atomically via `SnapshotEngine` and restores previous active preset metadata.
+- A/B per plugin (`plugin.ab`) and per channel processing (`channel.ab` / `ch.<N>.ab`), storing two independent banks (A and B) of processing parameters (HPF, pad, phase, mono, lip-sync delay, input gain, and channel insert states); first switch clones active state to the inactive bank cleanly.
+- Surface lock (`surface.lock`, `sys.surface.locked`): blocks UI and remote writes with error `4230 SurfaceLocked` except the broadcast allowlist: preset recall/list (`preset.recall`, `preset.list`), channel/output mutes (`channel.mute`, `output.mute`, `param.set`/`param.setMany` targeting `*.mute`), talkback (`talkback.set`, `sys.talkback.on`), delay dump (`delay.dump`), unlock (`surface.lock`, `sys.surface.locked`), and read-only queries (`sync.request`, `system.info`, `param.get`, `source.list`, `plugin.list`). Accessible via desktop `Ctrl+L` shortcut and system tray menu.
+- LIVE state (`sys.live`, driven by OBS stream/record or manual toggle): prompts for confirmation in both tray/legacy exit and Rust desktop UI before Quit/Exit, structural routing/preset deletions, or audio device changes while LIVE.
 
 ## 11. Audio over IP (milestone M8, owner picks)
 

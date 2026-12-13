@@ -83,6 +83,11 @@ namespace dsd
             talkbackToggleFn_ = std::move(toggleFn);
         }
         void setRecordAction(std::function<void()> toggleFn) { recordToggleFn_ = std::move(toggleFn); }
+        void setSurfaceLockAction(std::function<bool()> queryFn, std::function<void()> toggleFn)
+        {
+            surfaceLockQueryFn_ = std::move(queryFn);
+            surfaceLockToggleFn_ = std::move(toggleFn);
+        }
 
     private:
         void timerCallback() override;
@@ -120,6 +125,8 @@ namespace dsd
         std::function<bool()> talkbackActiveQueryFn_;
         std::function<void()> talkbackToggleFn_;
         std::function<void()> recordToggleFn_;
+        std::function<bool()> surfaceLockQueryFn_;
+        std::function<void()> surfaceLockToggleFn_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DSDSystemTray)
     };

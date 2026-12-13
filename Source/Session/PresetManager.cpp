@@ -882,6 +882,26 @@ namespace dsd
 
         std::unordered_map<uint32_t, float> newBaseline;
         const auto& rs = engine.getSnapshotEngine().getRecallSafe();
+
+        UndoStep undoStep;
+        const bool recordUndo = !engine.getUndoManager().isSuppressed();
+        if (recordUndo)
+        {
+            undoStep.label = "Recall " + recCopy.name;
+            undoStep.timestampMs = juce::Time::currentTimeMillis();
+            undoStep.hasPresetMetadata = true;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                undoStep.oldPresetId = activePresetId;
+                undoStep.oldPresetName = activePresetName;
+                undoStep.oldModified = activeModifiedFlag.load(std::memory_order_relaxed);
+            }
+            undoStep.newPresetId = recCopy.id;
+            undoStep.newPresetName = recCopy.name;
+            undoStep.newModified = false;
+            undoStep.paramDeltas.reserve(compiled->entries.size());
+        }
+
         for (const auto& e : compiled->entries)
         {
             if (rs.isParamSafe(e.paramIndex))
@@ -890,6 +910,21 @@ namespace dsd
                 && rs.isChannelSafe(static_cast<int>(e.scopeIndex1Based)))
                 continue;
             newBaseline[e.paramIndex] = e.targetValue;
+            if (recordUndo)
+            {
+                const float curVal = store.getFloat(e.paramIndex);
+                if (std::abs(curVal - e.targetValue) > 1.0e-6f)
+                    undoStep.paramDeltas.push_back(UndoParamDelta{ e.paramIndex, curVal, e.targetValue });
+            }
+        }
+        if (recordUndo)
+        {
+            for (const auto& [sid, newStr] : strParams)
+            {
+                const auto curStr = store.getStringById(sid);
+                if (curStr != newStr)
+                    undoStep.stringDeltas.push_back(UndoStringDelta{ sid, curStr, newStr });
+            }
         }
 
         const int64_t tStartTicks = juce::Time::getHighResolutionTicks();
@@ -917,8 +952,21 @@ namespace dsd
             activeBaselineValues = std::move(newBaseline);
             activeModifiedFlag.store(false, std::memory_order_release);
         }
+        if (recordUndo)
+            engine.getUndoManager().recordStep(std::move(undoStep));
         presetChangeEpoch.fetch_add(1, std::memory_order_release);
         return true;
+    }
+
+    void PresetManager::restoreActiveMetadataForUndo(const std::string& id, const std::string& name, bool modified)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            activePresetId = id;
+            activePresetName = name;
+            activeModifiedFlag.store(modified, std::memory_order_release);
+        }
+        presetChangeEpoch.fetch_add(1, std::memory_order_release);
     }
 
     bool PresetManager::recallPresetByName(const std::string& name,

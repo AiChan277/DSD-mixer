@@ -344,6 +344,14 @@ impl View for DhdTopBarView {
                     cx.needs_redraw();
                     return;
                 }
+                if layout.live_rect.contains(pt) {
+                    drop(st_ref);
+                    if let Some(ref cb) = self.on_menu_click {
+                        cb("LIVE");
+                    }
+                    cx.needs_redraw();
+                    return;
+                }
                 for m in &layout.menu_keys {
                     if m.rect.contains(pt) {
                         let id = m.id.clone();

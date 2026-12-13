@@ -134,6 +134,7 @@ namespace dsd
         std::string getActivePresetName() const;
         bool isActivePresetModified() const;
         void clearActiveModifiedFlag();
+        void restoreActiveMetadataForUndo(const std::string& id, const std::string& name, bool modified);
         uint64_t getPresetChangeEpoch() const noexcept { return presetChangeEpoch.load(std::memory_order_acquire); }
 
         // Session schema 2 persistence

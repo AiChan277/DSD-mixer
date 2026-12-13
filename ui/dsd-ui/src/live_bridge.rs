@@ -513,11 +513,34 @@ fn handle_outgoing_command(
         ShellCommand::DelayDump { bus } => {
             let _ = client.send_command("delay.dump", json!({ "bus": bus }), timeout);
         }
+        ShellCommand::Undo => {
+            let _ = client.send_command("history.undo", json!({}), timeout);
+        }
+        ShellCommand::Redo => {
+            let _ = client.send_command("history.redo", json!({}), timeout);
+        }
+        ShellCommand::SetSurfaceLock(locked) => {
+            let _ = client.send_command("surface.lock", json!({ "locked": locked }), timeout);
+        }
+        ShellCommand::SetLiveState(live) => {
+            let _ = client.send_command("param.set", json!({ "id": "sys.live", "value": live }), timeout);
+        }
+        ShellCommand::ChannelAb { ch_1_based, bank_b } => {
+            let _ = client.send_command(
+                "channel.ab",
+                json!({ "ch": ch_1_based, "bank": if bank_b { "b" } else { "a" } }),
+                timeout,
+            );
+        }
+        ShellCommand::PluginAb { ch_1_based, slot_1_based, bank_b } => {
+            let _ = client.send_command(
+                "plugin.ab",
+                json!({ "ch": ch_1_based, "slot": slot_1_based, "bank": if bank_b { "b" } else { "a" } }),
+                timeout,
+            );
+        }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
-        | ShellCommand::Undo
-        | ShellCommand::Redo
-        | ShellCommand::SetSurfaceLock(_)
         | ShellCommand::ExportEventLogObs
         | ShellCommand::ExportEventLogCsv
         | ShellCommand::TogglePanel(_)
@@ -736,6 +759,24 @@ pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
     if let Some(beep) = payload.get("alarmBeepEnabled").and_then(|v| v.as_bool()) {
         state.alarm_beep_enabled = beep;
     }
+    if let Some(sl) = payload.get("surfaceLocked").and_then(|v| v.as_bool()) {
+        state.surface_locked = sl;
+    }
+    if let Some(lv) = payload.get("liveState").and_then(|v| v.as_bool()) {
+        state.on_air = lv;
+    }
+    if let Some(uc) = payload.get("undoCount").and_then(|v| v.as_u64()) {
+        state.undo_count = uc as u32;
+    }
+    if let Some(rc) = payload.get("redoCount").and_then(|v| v.as_u64()) {
+        state.redo_count = rc as u32;
+    }
+    if let Some(ul) = payload.get("undoLabel").and_then(|v| v.as_str()) {
+        state.undo_label = ul.to_string();
+    }
+    if let Some(rl) = payload.get("redoLabel").and_then(|v| v.as_str()) {
+        state.redo_label = rl.to_string();
+    }
     if let Some(rec) = payload.get("recording") {
         apply_recording_status_json(state, rec);
     }
@@ -945,13 +986,31 @@ mod tests {
         assert!(!st.outputs[1].role_label.contains("MASTER BUS"));
 
         let sys = json!({
-            "result": { "sampleRate": 48000.0, "blockSize": 64, "dspLoadPercent": 3.4, "xrunCount": 0, "activeAlarms": ["dead_air"], "alarmBeepEnabled": true }
+            "result": {
+                "sampleRate": 48000.0,
+                "blockSize": 64,
+                "dspLoadPercent": 3.4,
+                "xrunCount": 0,
+                "activeAlarms": ["dead_air"],
+                "alarmBeepEnabled": true,
+                "surfaceLocked": true,
+                "liveState": true,
+                "undoCount": 4,
+                "redoCount": 1,
+                "undoLabel": "Recall Chat",
+                "redoLabel": "ch.1.fader"
+            }
         });
         apply_system_info_json(&mut st, &sys);
         assert_eq!(st.block_size, 64);
         assert!((st.dsp_load_pct - 3.4).abs() < 1e-4);
         assert_eq!(st.active_alarms, vec!["dead_air"]);
         assert!(st.alarm_beep_enabled);
+        assert!(st.surface_locked);
+        assert!(st.on_air);
+        assert_eq!(st.undo_count, 4);
+        assert_eq!(st.redo_count, 1);
+        assert_eq!(st.undo_label, "Recall Chat");
         assert!(st.device_healthy);
 
         let alarm_ev = json!({

@@ -4,8 +4,8 @@ use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
     build_command_registry, calc_snapped_strip_bay_layout, dispatch_keyboard_shortcut,
     filter_palette_actions, find_first_overlap, ActiveSurfaceView, BankTab, BroadcastMeterMode,
-    DesktopShellState, ErrorKind, LabeledRect, MixFocus, ShellCommand, ShellCommandCallback,
-    ShortcutKey, ShortcutModifiers, SidePanelId, WIZARD_LOUDNESS_OPTIONS,
+    DesktopShellState, ErrorKind, EventCategory, LabeledRect, MixFocus, ShellCommand,
+    ShellCommandCallback, ShortcutKey, ShortcutModifiers, SidePanelId, WIZARD_LOUDNESS_OPTIONS,
 };
 use crate::side_panel::{build_side_panel_host, sync_side_panel_host_ui, SidePanelHostTarget};
 use crate::snapshot::{render_offscreen_snapshot_png, SnapshotResult};
@@ -1593,6 +1593,50 @@ impl View for ShellOverlayPopover {
                     cx.needs_redraw();
                     return;
                 }
+                if st.pending_live_confirm.is_some() {
+                    let cw = 360.0 * scale;
+                    let ch = 126.0 * scale;
+                    let cx_p = bounds.x + (bounds.w - cw) * 0.5;
+                    let cy_p = bounds.y + (bounds.h - ch) * 0.5;
+                    let yes_r = Rect::from_xywh(
+                        cx_p + 14.0 * scale,
+                        cy_p + ch - 40.0 * scale,
+                        158.0 * scale,
+                        28.0 * scale,
+                    );
+                    let no_r = Rect::from_xywh(
+                        yes_r.right + 12.0 * scale,
+                        cy_p + ch - 40.0 * scale,
+                        158.0 * scale,
+                        28.0 * scale,
+                    );
+                    if yes_r.contains(pt) {
+                        if let Some(pending) = st.pending_live_confirm.take() {
+                            match pending.action {
+                                crate::shell_state::LiveConfirmAction::SwitchBackend(b) => {
+                                    st.audio_panel.backend = b.clone();
+                                    st.backend_name = b;
+                                }
+                                crate::shell_state::LiveConfirmAction::SwitchBlockSize(bs) => {
+                                    st.audio_panel.block_size = bs;
+                                    st.block_size = bs;
+                                }
+                                crate::shell_state::LiveConfirmAction::ResetRouting
+                                | crate::shell_state::LiveConfirmAction::DeletePreset(_) => {}
+                            }
+                            st.log_event(EventCategory::System, "LIVE action confirmed");
+                        }
+                        cx.needs_redraw();
+                        return;
+                    }
+                    if no_r.contains(pt) {
+                        st.pending_live_confirm = None;
+                        st.log_event(EventCategory::System, "LIVE action cancelled");
+                        cx.needs_redraw();
+                        return;
+                    }
+                    return;
+                }
                 if st.command_palette.open {
                     let pw = (540.0 * scale).min(bounds.w - 32.0 * scale);
                     let filtered = filter_palette_actions(
@@ -1714,6 +1758,80 @@ impl View for ShellOverlayPopover {
         let st = self.state.borrow();
         if !st.error_banners.is_empty() {
             draw_error_banner_stack(canvas, bounds, scale, &st);
+        }
+        if st.pending_live_confirm.is_some() {
+            if let Some(ref pending) = st.pending_live_confirm {
+                let tf = embedded_typefaces();
+                let font_sm = make_font(&tf.inter_semibold, 11.5 * scale);
+                let font_reg = make_font(&tf.inter_regular, 11.0 * scale);
+                let r_px = (dsd_tokens::layout::CORNER_RADIUS_PX as f32) * scale;
+                let cw = 360.0 * scale;
+                let ch = 126.0 * scale;
+                let cx_p = bounds.x + (bounds.w - cw) * 0.5;
+                let cy_p = bounds.y + (bounds.h - ch) * 0.5;
+                let card = Rect::from_xywh(cx_p, cy_p, cw, ch);
+
+                let mut fill = Paint::default();
+                fill.set_anti_alias(true);
+                fill.set_color(to_skia_color(shell::BG_PANEL));
+                canvas.draw_rrect(RRect::new_rect_xy(card, r_px, r_px), &fill);
+
+                let mut stroke = Paint::default();
+                stroke.set_anti_alias(true);
+                stroke.set_style(PaintStyle::Stroke);
+                stroke.set_stroke_width(2.0 * scale);
+                stroke.set_color(to_skia_color(shell::STATE_LIVE));
+                canvas.draw_rrect(RRect::new_rect_xy(card, r_px, r_px), &stroke);
+
+                let mut tp = Paint::default();
+                tp.set_anti_alias(true);
+                tp.set_color(to_skia_color(shell::STATE_LIVE));
+                canvas.draw_str(
+                    "LIVE SAFETY CONFIRMATION",
+                    Point::new(cx_p + 14.0 * scale, cy_p + 24.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    &pending.message,
+                    Point::new(cx_p + 14.0 * scale, cy_p + 52.0 * scale),
+                    &font_reg,
+                    &tp,
+                );
+
+                let yes_r = Rect::from_xywh(
+                    cx_p + 14.0 * scale,
+                    cy_p + ch - 40.0 * scale,
+                    158.0 * scale,
+                    28.0 * scale,
+                );
+                let no_r = Rect::from_xywh(
+                    yes_r.right + 12.0 * scale,
+                    cy_p + ch - 40.0 * scale,
+                    158.0 * scale,
+                    28.0 * scale,
+                );
+                fill.set_color(to_skia_color(shell::STATE_LIVE));
+                canvas.draw_rrect(RRect::new_rect_xy(yes_r, r_px, r_px), &fill);
+                fill.set_color(to_skia_color(shell::SURFACE_KEY));
+                canvas.draw_rrect(RRect::new_rect_xy(no_r, r_px, r_px), &fill);
+                tp.set_color(to_skia_color(shell::TEXT_ON_ACCENT));
+                canvas.draw_str(
+                    "CONFIRM",
+                    Point::new(yes_r.left + 44.0 * scale, yes_r.center_y() + 4.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    "CANCEL",
+                    Point::new(no_r.left + 50.0 * scale, no_r.center_y() + 4.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                return;
+            }
         }
         if st.first_run_wizard.open {
             draw_first_run_wizard_overlay(canvas, bounds, scale, &st);
@@ -2724,6 +2842,22 @@ pub fn build_live_desktop_shell_with_handles(
                         st.overflow_menu_open = !st.overflow_menu_open;
                         st.preset_list_open = false;
                     }
+                    "LIVE" => {
+                        let next_live = !st.on_air;
+                        st.on_air = next_live;
+                        st.log_event(
+                            EventCategory::System,
+                            if next_live {
+                                "LIVE interlock ON AIR"
+                            } else {
+                                "LIVE interlock OFF AIR"
+                            },
+                        );
+                        drop(st);
+                        if let Some(ref cb) = cmd_menu {
+                            cb(ShellCommand::SetLiveState(next_live));
+                        }
+                    }
                     other => {
                         st.preset_list_open = false;
                         st.overflow_menu_open = false;
@@ -2820,17 +2954,44 @@ pub fn build_live_desktop_shell_with_handles(
                                                     if let StripInteractionEvent::StateChanged = ev
                                                     {
                                                         let s = st_watch.borrow().clone();
-                                                        {
+                                                        let (locked, prev_slot) = {
                                                             let mut parent =
                                                                 shell_watch.borrow_mut();
-                                                            if let Some(slot) = parent
+                                                            let lk = parent.surface_locked;
+                                                            let prev = parent
+                                                                .strips
+                                                                .get(ch.saturating_sub(1))
+                                                                .cloned();
+                                                            if !lk {
+                                                                if let Some(slot) = parent
+                                                                    .strips
+                                                                    .get_mut(ch.saturating_sub(1))
+                                                                {
+                                                                    *slot = s.clone();
+                                                                }
+                                                                parent.mark_active_preset_modified();
+                                                                parent.refresh_live_flags();
+                                                            } else if let Some(slot) = parent
                                                                 .strips
                                                                 .get_mut(ch.saturating_sub(1))
                                                             {
-                                                                *slot = s.clone();
+                                                                slot.muted = s.muted;
                                                             }
-                                                            parent.mark_active_preset_modified();
-                                                            parent.refresh_live_flags();
+                                                            (lk, prev)
+                                                        };
+                                                        if locked {
+                                                            if let Some(prev) = prev_slot {
+                                                                let mut restored = prev;
+                                                                restored.muted = s.muted;
+                                                                *st_watch.borrow_mut() = restored;
+                                                            }
+                                                            if let Some(ref cb) = cmd_watch {
+                                                                cb(ShellCommand::SetParamBool {
+                                                                    id: format!("ch.{ch}.mute"),
+                                                                    value: s.muted,
+                                                                });
+                                                            }
+                                                            return;
                                                         }
                                                         if let Some(ref cb) = cmd_watch {
                                                             cb(ShellCommand::SetParamFloat {

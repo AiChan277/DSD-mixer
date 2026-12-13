@@ -151,6 +151,10 @@ namespace dsd
         PluginRack& getPluginRack() noexcept { return pluginRack; }
         const PluginRack& getPluginRack() const noexcept { return pluginRack; }
 
+        // Per-channel processing A/B toggle (SPEC_BROADCAST 10, M6-08)
+        bool toggleProcessingAb(std::optional<bool> setBankB = std::nullopt);
+        bool isProcessingBankB() const noexcept { return processingBankB.load(std::memory_order_relaxed); }
+
         // Stage-by-Stage Metering
         // Stage A: Raw Input Pre-Gain (Mandatory for channel input meter)
         MeterValues& getMeterPreGain() noexcept { return meterInputValues; }
@@ -325,6 +329,24 @@ namespace dsd
         std::atomic<bool> mixMinusTalkbackEnabled{true};
 
         PluginRack pluginRack;
+
+        struct ChannelProcessingBankState
+        {
+            bool initialized{false};
+            bool hpfEnabled{false};
+            float hpfFreqHz{80.0f};
+            int hpfSlopeDbPerOct{12};
+            bool padEnabled{false};
+            bool phaseInvert{false};
+            bool forceMono{false};
+            float delayMs{0.0f};
+            float gainDb{0.0f};
+            std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>> pluginStates;
+        };
+        std::atomic<bool> processingBankB{false};
+        std::mutex processingAbMutex;
+        ChannelProcessingBankState abBankA;
+        ChannelProcessingBankState abBankB;
         CompensationDelay compensationDelay;
         CompensationDelay channelDelay;
         std::atomic<int> compensationTarget{0};

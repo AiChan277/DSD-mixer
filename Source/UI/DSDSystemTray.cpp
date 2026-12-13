@@ -202,6 +202,9 @@ namespace dsd
             tip += " [LIVE]";
         if (isRec)
             tip += " [REC]";
+        if ((surfaceLockQueryFn_ && surfaceLockQueryFn_())
+            || (audioEngineRef != nullptr && audioEngineRef->isSurfaceLocked()))
+            tip += " [LOCK]";
 
         if (audioEngineRef != nullptr)
         {
@@ -428,6 +431,10 @@ namespace dsd
             else
                 menu.addItem(14, "Record Start (M6-07)", false, false);
 
+            const bool isLocked = (surfaceLockQueryFn_ && surfaceLockQueryFn_())
+                                  || (audioEngineRef != nullptr && audioEngineRef->isSurfaceLocked());
+            menu.addItem(15, isLocked ? "Unlock Surface (Ctrl+L)" : "Lock Surface (Ctrl+L)", true, isLocked);
+
             menu.addSeparator();
         }
 
@@ -579,6 +586,19 @@ namespace dsd
         else if (result == 14 && recordToggleFn_)
         {
             recordToggleFn_();
+        }
+        else if (result == 15)
+        {
+            if (surfaceLockToggleFn_)
+            {
+                surfaceLockToggleFn_();
+            }
+            else if (audioEngineRef != nullptr)
+            {
+                const bool next = !audioEngineRef->isSurfaceLocked();
+                audioEngineRef->getParamStore().setBoolById("sys.surface.locked", next, ParamWriteSource::UI);
+            }
+            refreshStatusFromEngineAndSupervisor();
         }
         else if (result >= 200 && audioEngineRef != nullptr)
         {

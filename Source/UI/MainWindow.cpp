@@ -9,7 +9,8 @@ namespace dsd
     MainWindow::MainWindow(const juce::String& name, AudioDeviceManager& devManager, AudioEngine& audioEngine, control::ControlServer* controlServer)
         : DocumentWindow(name,
                          DSDLookAndFeel::getConsoleDarkBg(),
-                         DocumentWindow::allButtons)
+                         DocumentWindow::allButtons),
+          audioEngine_(audioEngine)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new MainView(devManager, audioEngine, controlServer), true);
@@ -32,6 +33,27 @@ namespace dsd
             setVisible(false);
             if (onMinimizedToTray_)
                 onMinimizedToTray_();
+        }
+        else if (audioEngine_.isLiveState() || audioEngine_.getRecorder().isRecording())
+        {
+            const juce::String msg = audioEngine_.isLiveState()
+                ? "LIVE mode is active. Closing DSD Mixer will interrupt live audio. Exit anyway?"
+                : "A recording is currently in progress. Exit DSD Mixer anyway?";
+            juce::AlertWindow::showOkCancelBox(
+                juce::MessageBoxIconType::WarningIcon,
+                "Confirm Exit - DSD Mixer",
+                msg,
+                "Exit DSD Mixer",
+                "Cancel",
+                this,
+                juce::ModalCallbackFunction::create([](int choice)
+                {
+                    if (choice == 1)
+                    {
+                        if (auto* app = juce::JUCEApplication::getInstance())
+                            app->systemRequestedQuit();
+                    }
+                }));
         }
         else
         {

@@ -1080,4 +1080,119 @@ namespace dsd
         }
         alarmMonitor.setHardwareDeviceLostActive(anyLost);
     }
+
+    namespace
+    {
+        bool applyUndoOrRedoStep(UndoManager& mgr, AudioEngine& engine, const UndoStep& step, bool isUndo)
+        {
+            UndoManager::ScopedSuppress suppress(mgr);
+            auto& store = engine.getParamStore();
+
+            if (!step.paramDeltas.empty())
+            {
+                PresetDefinition def;
+                def.id = isUndo ? "history.undo" : "history.redo";
+                def.name = step.label;
+                def.fadeMs = 3.0;
+                def.ignoreRecallSafe = true;
+                def.scope.includeMix = true;
+                def.scope.includeProcessing = true;
+                def.scope.includeRouting = true;
+                def.scope.includeSystem = true;
+
+                for (const auto& d : step.paramDeltas)
+                {
+                    SnapshotEntrySpec entry;
+                    entry.paramIndex = d.paramIndex;
+                    entry.targetValue = isUndo ? d.oldValue : d.newValue;
+                    entry.rampMs = -1.0f;
+                    def.entries.push_back(entry);
+                }
+
+                auto compiled = engine.getSnapshotEngine().compile(def, store);
+                if (compiled == nullptr)
+                    return false;
+
+                const int64_t tStart = juce::Time::getHighResolutionTicks();
+                if (!engine.getSnapshotEngine().enqueueSnapshot(
+                        std::move(compiled), 0, 0, ParamWriteSource::UI, nullptr))
+                    return false;
+
+                if (!engine.isAudioCallbackActive())
+                {
+                    engine.getSnapshotEngine().applyAtBlockStart(
+                        engine, DEFAULT_BUFFER_SIZE, engine.getProcessedSampleCount(), tStart);
+                    engine.getSnapshotEngine().drainEventsNonRt();
+                }
+            }
+
+            for (const auto& sd : step.stringDeltas)
+            {
+                store.setStringById(sd.paramId, isUndo ? sd.oldValue : sd.newValue, ParamWriteSource::UI);
+            }
+
+            if (step.hasPresetMetadata)
+            {
+                engine.getPresetManager().restoreActiveMetadataForUndo(
+                    isUndo ? step.oldPresetId : step.newPresetId,
+                    isUndo ? step.oldPresetName : step.newPresetName,
+                    isUndo ? step.oldModified : step.newModified);
+            }
+            return true;
+        }
+    } // namespace
+
+    bool UndoManager::undo(AudioEngine& engine, std::string& outLabel)
+    {
+        UndoStep step;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (undoStack.empty())
+                return false;
+            step = std::move(undoStack.back());
+            undoStack.pop_back();
+        }
+
+        if (!applyUndoOrRedoStep(*this, engine, step, true))
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            undoStack.push_back(std::move(step));
+            return false;
+        }
+
+        outLabel = step.label;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            redoStack.push_back(std::move(step));
+            stateEpoch.fetch_add(1, std::memory_order_release);
+        }
+        return true;
+    }
+
+    bool UndoManager::redo(AudioEngine& engine, std::string& outLabel)
+    {
+        UndoStep step;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (redoStack.empty())
+                return false;
+            step = std::move(redoStack.back());
+            redoStack.pop_back();
+        }
+
+        if (!applyUndoOrRedoStep(*this, engine, step, false))
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            redoStack.push_back(std::move(step));
+            return false;
+        }
+
+        outLabel = step.label;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            undoStack.push_back(std::move(step));
+            stateEpoch.fetch_add(1, std::memory_order_release);
+        }
+        return true;
+    }
 } // namespace dsd

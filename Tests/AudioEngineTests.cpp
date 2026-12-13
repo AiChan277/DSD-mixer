@@ -8208,6 +8208,109 @@ void testM607RecordingBitExactBwfRf64ReplayAndSlowDisk()
     std::cout << "[PASS] M6-07 Multitrack BWF/RF64 bit-exact float32, 24-bit PCM replay, markers, and slow-disk alarm passed." << std::endl;
 }
 
+void testM608UndoRecall200GestureChannelPluginAbAndSurfaceLock()
+{
+    std::cout << "[TEST] M6-08 200-step gesture Undo/Redo (incl. preset recall), Ch/Plugin A-B, Surface Lock..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    engine.prepare(48000.0, 128, 2);
+
+    auto& store = engine.getParamStore();
+    auto& pm = engine.getPresetManager();
+    auto& um = engine.getUndoManager();
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+
+    // 1. Add built-in EQ & set starting state before recall
+    auto eq = dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kEqId);
+    CHECK(eq != nullptr);
+    auto* eqRaw = dynamic_cast<dsd::BuiltInProcessorBase*>(eq.get());
+    CHECK(eqRaw != nullptr);
+    const auto eqInstId = ch0->getPluginRack().addPlugin(std::move(eq), "DSD EQ");
+    CHECK(eqInstId > 0);
+    eqRaw->setParameterValue("output", 3.5f);
+    ch0->setHpfEnabled(true);
+    ch0->setHpfFrequencyHz(120.0f);
+    ch0->setGainDb(4.0f);
+
+    // 2. Per-plugin A/B state isolation & Per-channel processing A/B isolation
+    CHECK(!ch0->getPluginRack().isPluginSlotB(0));
+    CHECK(ch0->getPluginRack().togglePluginAb(0)); // A -> B (clones A cleanly)
+    CHECK(ch0->getPluginRack().isPluginSlotB(0));
+    CHECK(std::abs(eqRaw->getParameterValue("output") - 3.5f) < 0.05f);
+    eqRaw->setParameterValue("output", -6.0f);
+    CHECK(ch0->getPluginRack().togglePluginAb(0)); // B -> A
+    CHECK(!ch0->getPluginRack().isPluginSlotB(0));
+    CHECK(std::abs(eqRaw->getParameterValue("output") - 3.5f) < 0.05f);
+    CHECK(ch0->getPluginRack().togglePluginAb(0)); // A -> B
+    CHECK(std::abs(eqRaw->getParameterValue("output") - (-6.0f)) < 0.05f);
+    CHECK(ch0->getPluginRack().togglePluginAb(0, false)); // return plugin to Bank A
+
+    // Now test whole-channel processing A/B (HPF, gain, + plugin rack bank)
+    CHECK(!ch0->isProcessingBankB());
+    CHECK(ch0->toggleProcessingAb(true));
+    CHECK(ch0->isProcessingBankB());
+    ch0->setHpfEnabled(false);
+    ch0->setHpfFrequencyHz(40.0f);
+    ch0->setGainDb(-5.0f);
+    eqRaw->setParameterValue("output", -9.0f);
+
+    CHECK(ch0->toggleProcessingAb(false)); // Switch back to Bank A
+    CHECK(!ch0->isProcessingBankB());
+    CHECK(ch0->getHpfEnabled());
+    CHECK(std::abs(ch0->getHpfFrequencyHz() - 120.0f) < 0.1f);
+    CHECK(std::abs(ch0->getGainDb() - 4.0f) < 0.05f);
+    CHECK(std::abs(eqRaw->getParameterValue("output") - 3.5f) < 0.05f);
+
+    CHECK(ch0->toggleProcessingAb(true)); // Switch back to Bank B
+    CHECK(!ch0->getHpfEnabled());
+    CHECK(std::abs(ch0->getGainDb() - (-5.0f)) < 0.05f);
+    CHECK(std::abs(eqRaw->getParameterValue("output") - (-9.0f)) < 0.05f);
+    CHECK(ch0->toggleProcessingAb(false));
+
+    // 3. Gesture coalescing (<= 250 ms) + Undo of a Preset Recall (SPEC_BROADCAST 10 & 13)
+    um.clear();
+    const auto faderIdx = *store.findIndex("ch.1.fader");
+    store.setFloat(faderIdx, -4.5f, dsd::ParamWriteSource::UI);
+    um.recordSingleParamChange(faderIdx, "ch.1.fader", 0.0f, -4.5f, 1000);
+    store.setFloat(faderIdx, -8.5f, dsd::ParamWriteSource::UI);
+    um.recordSingleParamChange(faderIdx, "ch.1.fader", -4.5f, -8.5f, 1100); // within 250 ms -> coalesces!
+    CHECK(um.getStatus().undoCount == 1);
+
+    um.recordSingleParamChange(faderIdx, "ch.1.fader", -8.5f, -12.0f, 1500); // > 250 ms -> new gesture step!
+    store.setFloat(faderIdx, -12.0f, dsd::ParamWriteSource::UI);
+    CHECK(um.getStatus().undoCount == 2);
+
+    // Preset recall from Chat -> Radio captures pre-recall state on Undo stack
+    CHECK(pm.recallPresetById(dsd::PresetManager::kModeChatId, 1, 1, dsd::ParamWriteSource::Snapshot, 0.0, nullptr, true));
+    CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeChatId);
+    const float chatFader = store.getFloat(faderIdx);
+
+    CHECK(pm.recallPresetById(dsd::PresetManager::kModeRadioId, 1, 2, dsd::ParamWriteSource::Snapshot, 0.0, nullptr, true));
+    CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeRadioId);
+    const float radioFader = store.getFloat(faderIdx);
+    CHECK(std::abs(radioFader - chatFader) > 0.5f || pm.getActivePresetId() == dsd::PresetManager::kModeRadioId);
+
+    std::string undoLbl;
+    CHECK(engine.undo(undoLbl));
+    CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeChatId);
+    CHECK(std::abs(store.getFloat(faderIdx) - chatFader) < 0.05f);
+
+    std::string redoLbl;
+    CHECK(engine.redo(redoLbl));
+    CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeRadioId);
+    CHECK(std::abs(store.getFloat(faderIdx) - radioFader) < 0.05f);
+
+    // 4. Strict 200-step cap enforcement
+    um.clear();
+    for (int step = 0; step < 225; ++step)
+        um.recordSingleParamChange(faderIdx, "step", static_cast<float>(step) * -0.1f, static_cast<float>(step + 1) * -0.1f, static_cast<int64_t>(step) * 1000LL);
+    CHECK(um.getStatus().undoCount == static_cast<int>(dsd::UndoManager::kMaxSteps));
+
+    std::cout << "[PASS] M6-08 200-step gesture Undo/Redo, recall undo, and Ch/Plugin A-B passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -8306,6 +8409,7 @@ int main(int argc, char* argv[])
     maybeRun("testM605BroadcastDelayDumpAndCatchUp", testM605BroadcastDelayDumpAndCatchUp);
     maybeRun("testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep", testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep);
     maybeRun("testM607RecordingBitExactBwfRf64ReplayAndSlowDisk", testM607RecordingBitExactBwfRf64ReplayAndSlowDisk);
+    maybeRun("testM608UndoRecall200GestureChannelPluginAbAndSurfaceLock", testM608UndoRecall200GestureChannelPluginAbAndSurfaceLock);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

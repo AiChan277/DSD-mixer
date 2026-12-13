@@ -279,16 +279,22 @@ namespace dsd::control
             }
         }
 
-        // 4. "system" telemetry every 1 s (CTRL 4.6)
+        // 4. "system" telemetry every 1 s or on lock/undo change (CTRL 4.6, BCAST 10)
         if (forcePeriodic || systemTelemetryEnabled_.load(std::memory_order_relaxed))
         {
+            const uint64_t curLockEpoch = engine_.getSurfaceLockEpoch();
+            const uint64_t curUndoEpoch = engine_.getUndoManager().getEpoch();
             bool due = forcePeriodic;
             if (!due)
             {
                 std::lock_guard<std::mutex> lock(stateMutex_);
-                if (nowMs - lastSystemTimeMs_ >= 1000u)
+                if ((nowMs - lastSystemTimeMs_ >= 1000u)
+                    || curLockEpoch != lastLockEpoch_
+                    || curUndoEpoch != lastUndoEpoch_)
                 {
                     lastSystemTimeMs_ = nowMs;
+                    lastLockEpoch_ = curLockEpoch;
+                    lastUndoEpoch_ = curUndoEpoch;
                     due = true;
                 }
             }
@@ -300,12 +306,21 @@ namespace dsd::control
                 const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
                 const double sr = engine_.getCurrentSampleRate();
                 const auto latencySummary = engine_.getConsoleLatencySummary();
+                const auto undoSt = engine_.getUndoManager().getStatus();
 
                 auto sysObj = std::make_unique<juce::DynamicObject>();
                 sysObj->setProperty("sampleRate", sr);
                 sysObj->setProperty("blockSize", engine_.getCurrentBlockSize());
                 sysObj->setProperty("dspLoadPercent", static_cast<double>(stats.currentLoadPercent.load(std::memory_order_relaxed)));
                 sysObj->setProperty("xrunCount", static_cast<juce::int64>(stats.deadlineMissCount.load(std::memory_order_relaxed)));
+                sysObj->setProperty("surfaceLocked", engine_.isSurfaceLocked());
+                sysObj->setProperty("liveState", engine_.isLiveState());
+                sysObj->setProperty("canUndo", undoSt.canUndo);
+                sysObj->setProperty("canRedo", undoSt.canRedo);
+                sysObj->setProperty("undoCount", undoSt.undoCount);
+                sysObj->setProperty("redoCount", undoSt.redoCount);
+                sysObj->setProperty("undoLabel", juce::String(undoSt.undoLabel));
+                sysObj->setProperty("redoLabel", juce::String(undoSt.redoLabel));
                 sysObj->setProperty("latency", serialiseLatencyReportVar(latencySummary));
                 sysObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
                 sysObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));

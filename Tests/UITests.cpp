@@ -957,6 +957,14 @@ static void testTrayFullBehaviourM512()
     fakeLive = false;
     fakeRec = false;
 
+    // M6-08: Tray Lock Surface toggle (item 15) works with UI stopped
+    CHECK(!engine.isSurfaceLocked());
+    tray.handleMenuResult(15);
+    CHECK(engine.isSurfaceLocked());
+    CHECK(tray.buildStatusTooltip().contains("[LOCK]"));
+    tray.handleMenuResult(15);
+    CHECK(!engine.isSurfaceLocked());
+
     // TR-5: Exit confirmation when idle vs LIVE / remote clients connected
     int quitCount = 0;
     int promptCount = 0;

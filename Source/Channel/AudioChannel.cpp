@@ -606,4 +606,53 @@ namespace dsd
         }
         return meterInputValues;
     }
+
+    bool AudioChannel::toggleProcessingAb(std::optional<bool> setBankB)
+    {
+        std::lock_guard<std::mutex> lock(processingAbMutex);
+        const bool currentB = processingBankB.load(std::memory_order_relaxed);
+        const bool nextB = setBankB.has_value() ? *setBankB : !currentB;
+        if (nextB == currentB)
+            return true;
+
+        ChannelProcessingBankState curSnap;
+        curSnap.initialized = true;
+        curSnap.hpfEnabled = hpfEnabled.load(std::memory_order_relaxed);
+        curSnap.hpfFreqHz = hpfFreqHz.load(std::memory_order_relaxed);
+        curSnap.hpfSlopeDbPerOct = hpfSlopeDbPerOct.load(std::memory_order_relaxed);
+        curSnap.padEnabled = padEnabled.load(std::memory_order_relaxed);
+        curSnap.phaseInvert = phaseInvert.load(std::memory_order_relaxed);
+        curSnap.forceMono = forceMono.load(std::memory_order_relaxed);
+        curSnap.delayMs = userDelayMs.load(std::memory_order_relaxed);
+        curSnap.gainDb = gainDb.load(std::memory_order_relaxed);
+        pluginRack.captureAllSlotStates(curSnap.pluginStates);
+
+        if (currentB)
+            abBankB = std::move(curSnap);
+        else
+            abBankA = std::move(curSnap);
+
+        ChannelProcessingBankState& target = nextB ? abBankB : abBankA;
+        if (!target.initialized)
+        {
+            const ChannelProcessingBankState& src = nextB ? abBankA : abBankB;
+            target = src; // First switch initializes inactive bank cleanly as an editable clone
+            target.initialized = true;
+        }
+        else
+        {
+            setHpfEnabled(target.hpfEnabled);
+            setHpfFrequencyHz(target.hpfFreqHz);
+            setHpfSlopeDbPerOct(target.hpfSlopeDbPerOct);
+            setPadEnabled(target.padEnabled);
+            setPhaseInvert(target.phaseInvert);
+            setForceMono(target.forceMono);
+            setDelayMs(target.delayMs);
+            setGainDb(target.gainDb);
+            pluginRack.restoreAllSlotStates(target.pluginStates);
+        }
+
+        processingBankB.store(nextB, std::memory_order_relaxed);
+        return true;
+    }
 } // namespace dsd

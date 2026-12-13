@@ -208,6 +208,10 @@ namespace dsd::control
         MonitorSet,
         OscillatorSet,
         SurfaceLock,
+        HistoryUndo,
+        HistoryRedo,
+        ChannelAb,
+        PluginAb,
         SystemInfo,
     };
 
@@ -267,6 +271,10 @@ namespace dsd::control
             case CommandMethod::MonitorSet:     return "monitor.set";
             case CommandMethod::OscillatorSet:  return "oscillator.set";
             case CommandMethod::SurfaceLock:    return "surface.lock";
+            case CommandMethod::HistoryUndo:    return "history.undo";
+            case CommandMethod::HistoryRedo:    return "history.redo";
+            case CommandMethod::ChannelAb:      return "channel.ab";
+            case CommandMethod::PluginAb:       return "plugin.ab";
             case CommandMethod::SystemInfo:     return "system.info";
             default:                            return "unknown";
         }
@@ -326,6 +334,10 @@ namespace dsd::control
         if (s == "monitor.set")     return CommandMethod::MonitorSet;
         if (s == "oscillator.set")  return CommandMethod::OscillatorSet;
         if (s == "surface.lock")    return CommandMethod::SurfaceLock;
+        if (s == "history.undo")    return CommandMethod::HistoryUndo;
+        if (s == "history.redo")    return CommandMethod::HistoryRedo;
+        if (s == "channel.ab")      return CommandMethod::ChannelAb;
+        if (s == "plugin.ab")       return CommandMethod::PluginAb;
         if (s == "system.info")     return CommandMethod::SystemInfo;
         return CommandMethod::Unknown;
     }

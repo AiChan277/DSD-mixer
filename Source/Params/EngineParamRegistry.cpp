@@ -128,6 +128,7 @@ namespace dsd
         void applyChMmMute(void* p, float v) noexcept         { static_cast<AudioChannel*>(p)->setMixMinusMute(v >= 0.5f); }
         void applyChMmTalkback(void* p, float v) noexcept     { static_cast<AudioChannel*>(p)->setMixMinusTalkbackEnabled(v >= 0.5f); }
         void applyChAfl(void* p, float v) noexcept            { static_cast<AudioChannel*>(p)->setAfl(v >= 0.5f); }
+        void applyChAb(void* p, float v) noexcept             { static_cast<AudioChannel*>(p)->toggleProcessingAb(v >= 0.5f); }
 
         void applyMonExtInput(void* p, float v) noexcept      { if (p) static_cast<MonitorBusNode*>(p)->setExternalInputPair(static_cast<int>(std::lround(v))); }
         void applyMonPflDim(void* p, float v) noexcept        { if (p) static_cast<MonitorBusNode*>(p)->setPflDimEnabled(v >= 0.5f); }
@@ -137,6 +138,7 @@ namespace dsd
 
         void applySysSipAllowed(void* p, float v) noexcept    { static_cast<AudioEngine*>(p)->setSipAllowed(v >= 0.5f); }
         void applySysLive(void* p, float v) noexcept          { static_cast<AudioEngine*>(p)->setLiveState(v >= 0.5f); }
+        void applySysSurfaceLocked(void* p, float v) noexcept { static_cast<AudioEngine*>(p)->setSurfaceLocked(v >= 0.5f); }
         void applyTbOn(void* p, float v) noexcept             { static_cast<MixerBusBank*>(p)->setTalkbackEnabled(v >= 0.5f); }
         void applyTbMom(void* p, float v) noexcept            { static_cast<MixerBusBank*>(p)->setTalkbackMomentary(v >= 0.5f); }
         void applyTbMicCh(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setTalkbackMicChannel(static_cast<int>(std::lround(v))); }
@@ -335,6 +337,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "mix_minus.mute",          ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix, ch, &applyChMmMute));
             store.registerParam(makeDesc(prefix + "mix_minus.talkback",      ParamType::Bool,   0.0f,  1.0f,  1.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmTalkback));
             store.registerParam(makeDesc(prefix + "afl",                     ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Mix, ch, &applyChAfl));
+            store.registerParam(makeDesc(prefix + "ab",                      ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, ch, &applyChAb));
         }
 
         for (int o = 0; o < numOut; ++o)
@@ -466,6 +469,7 @@ namespace dsd
         store.registerParam(makeDesc("sys.meter.vu_ref",       ParamType::Float, -24.0f,  -12.0f, -18.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysMeterVuRef));
         store.registerParam(makeDesc("sys.solo.sip_allowed", ParamType::Bool,    0.0f,    1.0f,   0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysSipAllowed));
         store.registerParam(makeDesc("sys.live",             ParamType::Bool,    0.0f,    1.0f,   0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysLive));
+        store.registerParam(makeDesc("sys.surface.locked",   ParamType::Bool,    0.0f,    1.0f,   0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysSurfaceLocked));
 
         store.registerParam(makeDesc("sys.talkback.on",          ParamType::Bool,   0.0f,     1.0f,    0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Mix,     &busBank, &applyTbOn));
         store.registerParam(makeDesc("sys.talkback.momentary",   ParamType::Bool,   0.0f,     1.0f,    0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System,  &busBank, &applyTbMom));
@@ -538,6 +542,7 @@ namespace dsd
             syncNum(prefix + "mix_minus.mute",          ch->getMixMinusMute() ? 1.0f : 0.0f);
             syncNum(prefix + "mix_minus.talkback",      ch->getMixMinusTalkbackEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "afl",                     ch->getAfl() ? 1.0f : 0.0f);
+            syncNum(prefix + "ab",                      ch->isProcessingBankB() ? 1.0f : 0.0f);
             store.syncStringWithoutApply(prefix + "name", ch->getName(), ParamWriteSource::Session);
         }
 
@@ -668,6 +673,7 @@ namespace dsd
         syncNum("sys.meter.vu_ref",        engine.getVuReferenceDb());
         syncNum("sys.solo.sip_allowed",    engine.isSipAllowed() ? 1.0f : 0.0f);
         syncNum("sys.live",                engine.isLiveState() ? 1.0f : 0.0f);
+        syncNum("sys.surface.locked",      engine.isSurfaceLocked() ? 1.0f : 0.0f);
         syncNum("sys.talkback.on",         busBank.isTalkbackEnabled() ? 1.0f : 0.0f);
         syncNum("sys.talkback.momentary",  busBank.isTalkbackMomentary() ? 1.0f : 0.0f);
         syncNum("sys.talkback.mic_ch",     static_cast<float>(busBank.getTalkbackMicChannel()));

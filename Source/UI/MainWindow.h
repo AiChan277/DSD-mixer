@@ -23,6 +23,7 @@ namespace dsd
         void closeButtonPressed() override;
 
     private:
+        AudioEngine& audioEngine_;
         std::function<void()> onMinimizedToTray_;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainWindow)
     };

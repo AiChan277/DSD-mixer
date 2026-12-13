@@ -6,6 +6,7 @@
 #include "Audio/AlarmMonitor.h"
 #include "Audio/MultitrackRecorder.h"
 #include "Audio/EpochReclaimer.h"
+#include "Session/UndoManager.h"
 #include "Channel/ChannelManager.h"
 #include "Scheduler/DSPScheduler.h"
 #include "Routing/RoutingEngine.h"
@@ -138,6 +139,11 @@ namespace dsd
         PresetManager& getPresetManager() noexcept { return *presetManager; }
         const PresetManager& getPresetManager() const noexcept { return *presetManager; }
 
+        UndoManager& getUndoManager() noexcept { return undoManager; }
+        const UndoManager& getUndoManager() const noexcept { return undoManager; }
+        bool undo(std::string& outLabel) { return undoManager.undo(*this, outLabel); }
+        bool redo(std::string& outLabel) { return undoManager.redo(*this, outLabel); }
+
         uint64_t getProcessedSampleCount() const noexcept { return processedSamplePos.load(std::memory_order_acquire); }
 
         EnginePerformanceStats& getPerformanceStats() noexcept { return perfStats; }
@@ -174,6 +180,14 @@ namespace dsd
         bool isSipAllowed() const noexcept { return sipAllowed.load(std::memory_order_relaxed); }
         void setLiveState(bool live) noexcept { liveState.store(live, std::memory_order_relaxed); }
         bool isLiveState() const noexcept { return liveState.load(std::memory_order_relaxed); }
+        void setSurfaceLocked(bool locked) noexcept
+        {
+            const bool prev = surfaceLocked.exchange(locked, std::memory_order_acq_rel);
+            if (prev != locked)
+                surfaceLockEpoch.fetch_add(1, std::memory_order_release);
+        }
+        bool isSurfaceLocked() const noexcept { return surfaceLocked.load(std::memory_order_acquire); }
+        uint64_t getSurfaceLockEpoch() const noexcept { return surfaceLockEpoch.load(std::memory_order_acquire); }
         bool isEffectiveSipEnabled() const noexcept
         {
             return sipAllowed.load(std::memory_order_relaxed) && !liveState.load(std::memory_order_relaxed);
@@ -279,6 +293,7 @@ namespace dsd
         ParamStore         paramStore;
         SnapshotEngine snapshotEngine;
         std::unique_ptr<PresetManager> presetManager;
+        UndoManager undoManager;
         std::atomic<bool> v2GraphActive{false};
         std::atomic<bool> audioCallbackActive{false};
         std::atomic<uint64_t> processedSamplePos{0};
@@ -290,6 +305,8 @@ namespace dsd
         std::atomic<int> primaryDeviceOutputLatencySamples{0};
         std::atomic<bool> sipAllowed{false};
         std::atomic<bool> liveState{false};
+        std::atomic<bool> surfaceLocked{false};
+        std::atomic<uint64_t> surfaceLockEpoch{1};
         std::atomic<int> globalMeterModeInt{0};
         std::atomic<float> vuReferenceDbfs{-18.0f};
 

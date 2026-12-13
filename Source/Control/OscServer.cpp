@@ -274,6 +274,23 @@ namespace dsd::control
             return false;
         }
 
+        if (engine_.isSurfaceLocked())
+        {
+            const bool endsWithMute = (msg.address.size() >= 5
+                && msg.address.compare(msg.address.size() - 5, 5, "/mute") == 0);
+            const bool allowed = (msg.address.rfind("/dsd/preset/recall", 0) == 0)
+                || (msg.address == "/dsd/talkback")
+                || (msg.address == "/dsd/delay/dump")
+                || (msg.address == "/dsd/surface/lock")
+                || endsWithMute;
+            if (!allowed)
+            {
+                std::lock_guard<std::mutex> lock(configMutex_);
+                lastError_ = "Surface locked (4230)";
+                return false;
+            }
+        }
+
         const uint64_t seq = sequenceGen_.fetch_add(1, std::memory_order_relaxed);
         const bool syncOffline = !engine_.isAudioCallbackActive();
 
