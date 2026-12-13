@@ -41,8 +41,13 @@ wheel no longer moves faders or knobs unless Ctrl is held (COMPATIBILITY H2). A 
 
 Re-implementing the strip in Rust: geometry (position and size of every control, label and meter) is
 extracted from the JUCE code into `ui/dsd-widgets/strip_geometry.toml` by a dump mode of the JUCE app
-(`--dump-strip-geometry`), and the Rust strip reads the same table. Knob, fader-cap and button images
-are reused from `Source/UI` resources. Fonts, colours and scale labels are the frozen values.
+(`--dump-strip-geometry`), and the Rust strip reads the same table 1:1. Knob, fader-cap and button
+images are reused from `Source/UI` resources; fonts, colours, labels and meter look stay identical to
+the JUCE strip. **Display panel exception (ADR-0008 amendment 2026-12-13)**: ONLY the interior (look
+and content) of the dark rounded "display panel" directly below the input source selector (keeping its
+outer position and size) may be redesigned; the source dropdown above it, GAIN label/box/knob (`-20/+20`
+scale), and all controls below stay 1:1. Before/after snapshots of the redesigned display panel are
+included in the M5 PR.
 
 ## 3. Tokens
 
@@ -165,7 +170,7 @@ work area (fixes H5).
 | G-UI-1 | No colour literal (`Colour(0x`, `Colours::` in C++; `Color::rgb`, `rgb(`, hex colour strings in Rust) outside the generated token files and the frozen strip files; checked by `tools/ci.ps1`. |
 | G-UI-2 | `--snapshot=<folder>` (JUCE UI) and `dsd-mixer-ui --snapshot=<folder> --state=<fixture.json>` (Rust UI, rendered from a recorded state dump without an engine) render: main view, every panel, the tray menu, the Audio panel, the plugin editors, the first-run wizard, at 100 %, 150 % and 200 % scaling and at 1280, 1920 and 2560 logical px widths. In JUCE `--snapshot` mode, audio I/O uses a fixed deterministic device state (`Reference Audio`, `Reference Input (Ch 1-2)`, `Reference Output (Ch 1-2)`, `48000 Hz`, `128` samples) so rendered baselines never depend on the host Windows default audio device. |
 | G-UI-3 | Snapshots are compared with approved baselines in `Tests/ui-baselines/`; a difference needs new baselines approved by the owner in the milestone review. |
-| G-UI-4 | JUCE UI: the channel strip crop is pixel-identical to its baseline except in tasks allowed by section 2. Rust UI: geometry dump equal to `strip_geometry.toml` within 1 logical px, and SSIM >= 0.99 per strip crop against the JUCE baseline (ADR-0008 amendment). |
+| G-UI-4 | JUCE UI: the channel strip crop is pixel-identical to its baseline except in tasks allowed by section 2. Rust UI: geometry dump equal to `strip_geometry.toml` within 1 logical px across the entire strip, and SSIM >= 0.99 per strip crop against the JUCE baseline (masking out ONLY the display panel rectangle per the 2026-12-13 ADR-0008 amendment). |
 | G-UI-7 | Rust UI: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo deny check licenses` pass. |
 | G-UI-8 | Process model: killing `dsd-mixer-ui.exe` during a render drops no audio block, keeps network remotes connected, and the UI is back within 2 s (ARCHITECTURE 12.4). |
 | G-UI-5 | Automated contrast check: text tokens against their backgrounds >= 4.5:1 (WCAG 2.2 AA). |
