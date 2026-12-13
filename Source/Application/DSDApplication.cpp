@@ -1,5 +1,6 @@
 #include "Application/DSDApplication.h"
 #include "Application/CrashReporter.h"
+#include "Audio/LoopbackLatencyMeasurer.h"
 #include "Audio/MultiDeviceManager.h"
 #include "Plugin/PluginManager.h"
 #include "Session/AppSettings.h"
@@ -35,6 +36,28 @@ namespace dsd
         snapshotModeActive = isSnapshotMode;
         isolatedModeActive = args.contains("--isolated");
         remoteOnlyModeActive = args.contains("--remote-only") && !isSnapshotMode;
+
+        const bool measureLoopbackFlag = args.contains("--measure-loopback")
+            || extractArgValue(args, "--measure-loopback=").isNotEmpty();
+        if (measureLoopbackFlag)
+        {
+            const juce::String outPath = extractArgValue(args, "--measure-loopback=");
+            const auto report = LoopbackLatencyMeasurer::measureAllBackends({ 64, 128, 256 }, DEFAULT_SAMPLE_RATE);
+            const auto md = report.toMarkdownTable();
+            const auto json = report.toJsonString();
+            std::cout << md.toStdString() << std::flush;
+            if (outPath.isNotEmpty())
+            {
+                juce::File f = juce::File::isAbsolutePath(outPath)
+                    ? juce::File(outPath)
+                    : juce::File::getCurrentWorkingDirectory().getChildFile(outPath);
+                f.getParentDirectory().createDirectory();
+                f.replaceWithText(outPath.endsWithIgnoreCase(".json") ? json : md);
+            }
+            MultiDeviceManager::getInstance().shutdown();
+            quit();
+            return;
+        }
 
         const juce::String autosaveDirArg = extractArgValue(args, "--autosave-dir=");
         const juce::String intervalArg    = extractArgValue(args, "--autosave-interval-ms=");

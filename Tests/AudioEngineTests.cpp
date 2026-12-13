@@ -24,6 +24,7 @@
 #include "Plugin/PluginRack.h"
 #include <thread>
 #include "Audio/AudioEngine.h"
+#include "Audio/LoopbackLatencyMeasurer.h"
 #include "Graph/GraphCompiler.h"
 #include "Params/EngineParamRegistry.h"
 #include "Params/SnapshotEngine.h"
@@ -6612,6 +6613,84 @@ static void testM403LatencyAccountingAndLoopbackMatch()
     std::cout << "[PASS] M4-03 Per-path latency accounting verified." << std::endl;
 }
 
+static void testM404RoundTripMeasurementTool()
+{
+    std::cout << "[TEST] M4-04 Round-trip latency measurement tool (64/128/256 samples across backends)..." << std::endl;
+
+    // 1. Sub-sample PRBS correlation unit check
+    {
+        const auto probe = dsd::LoopbackLatencyMeasurer::generatePrbsProbe(0.4f);
+        CHECK(probe.size() == 127);
+
+        constexpr int kTrueLag = 317;
+        std::vector<float> captured(1024, 0.0f);
+        for (size_t i = 0; i < probe.size(); ++i)
+            captured[kTrueLag + i] = probe[i] * 0.7f;
+
+        double measuredLag = 0.0, conf = 0.0;
+        float peak = 0.0f;
+        CHECK(dsd::LoopbackLatencyMeasurer::findCorrelationLag(probe, captured, measuredLag, conf, peak));
+        CHECK(conf > 0.99);
+        CHECK(std::abs(measuredLag - static_cast<double>(kTrueLag)) < 0.05);
+    }
+
+    // 2. Internal AudioEngine loopback measurement (with plugin latency + limiter)
+    {
+        dsd::AudioEngine engine;
+        engine.getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::make_unique<MockDelayPlugin>(48), "M404Delay48");
+        engine.getOutputManager().getOutput(0)->getLimiter().setEnabled(true);
+        const int limSmp = engine.getOutputManager().getOutput(0)->getLimiter().getLatencySamples();
+
+        const auto res = dsd::LoopbackLatencyMeasurer::measureEngineInternal(engine, 128, 48000.0);
+        CHECK(res.succeeded);
+        CHECK(res.correlationConfidence > 0.95);
+        CHECK(std::abs(res.measuredRoundTripSamples - static_cast<double>(48 + limSmp)) < 0.2);
+    }
+
+    // 3. Full live backend matrix across 64, 128, 256 samples (WASAPI Shared, LowLatency, Exclusive, ASIO D-2 status)
+    const auto report = dsd::LoopbackLatencyMeasurer::measureAllBackends({ 64, 128, 256 }, 48000.0);
+    std::cout << "\n" << report.toMarkdownTable() << std::flush;
+
+    bool sawShared64 = false, sawShared128 = false, sawShared256 = false;
+    bool sawLow64 = false, sawLow128 = false, sawLow256 = false;
+    bool sawExcl64 = false, sawExcl128 = false, sawExcl256 = false;
+    bool sawAsioBlocked = false;
+
+    for (const auto& e : report.entries)
+    {
+        if (e.backendMode == dsd::WasapiBackendMode::Shared && e.backendName.contains("Shared"))
+        {
+            if (e.requestedBlockSize == 64 && e.succeeded) sawShared64 = true;
+            if (e.requestedBlockSize == 128 && e.succeeded) sawShared128 = true;
+            if (e.requestedBlockSize == 256 && e.succeeded) sawShared256 = true;
+        }
+        else if (e.backendMode == dsd::WasapiBackendMode::LowLatency)
+        {
+            if (e.requestedBlockSize == 64 && e.succeeded) sawLow64 = true;
+            if (e.requestedBlockSize == 128 && e.succeeded) sawLow128 = true;
+            if (e.requestedBlockSize == 256 && e.succeeded) sawLow256 = true;
+        }
+        else if (e.backendMode == dsd::WasapiBackendMode::Exclusive)
+        {
+            if (e.requestedBlockSize == 64 && e.succeeded) sawExcl64 = true;
+            if (e.requestedBlockSize == 128 && e.succeeded) sawExcl128 = true;
+            if (e.requestedBlockSize == 256 && e.succeeded) sawExcl256 = true;
+        }
+        if (e.backendName == "ASIO" && e.transportMode == "blocked (D-2)")
+            sawAsioBlocked = true;
+    }
+
+    CHECK(sawShared64 && sawShared128 && sawShared256);
+    CHECK(sawLow64 && sawLow128 && sawLow256);
+    CHECK(sawExcl64 && sawExcl128 && sawExcl256);
+    CHECK(sawAsioBlocked);
+
+    const auto json = juce::JSON::parse(report.toJsonString());
+    CHECK(json.hasProperty("entries") && json["entries"].isArray() && json["entries"].size() >= 12);
+
+    std::cout << "[PASS] M4-04 Round-trip measurement tool verified across backends at 64/128/256 samples." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -6685,6 +6764,7 @@ int main()
     testPresetManagerModesScopeSafeAndMigrationM302();
     testM401WasapiExclusiveAndIAudioClient3VirtualCable();
     testM403LatencyAccountingAndLoopbackMatch();
+    testM404RoundTripMeasurementTool();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

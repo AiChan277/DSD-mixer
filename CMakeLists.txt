@@ -88,6 +88,8 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioDeviceManager.cpp
     Source/Audio/MultiDeviceManager.h
     Source/Audio/MultiDeviceManager.cpp
+    Source/Audio/LoopbackLatencyMeasurer.h
+    Source/Audio/LoopbackLatencyMeasurer.cpp
     Source/Audio/AudioEngine.h
     Source/Audio/AudioEngine.cpp
     Source/Audio/LockFreeQueues.h
@@ -294,6 +296,7 @@ add_executable(AudioEngineTests
     Source/Session/SceneManager.cpp
     Source/Audio/AudioDeviceManager.cpp
     Source/Audio/MultiDeviceManager.cpp
+    Source/Audio/LoopbackLatencyMeasurer.cpp
     Source/Audio/WindowAudioCapture.cpp
 )
 
@@ -340,6 +343,7 @@ add_executable(ControlProtocolTests
     Source/Audio/ProcessCpuTracker.cpp
     Source/Audio/AudioDeviceManager.cpp
     Source/Audio/MultiDeviceManager.cpp
+    Source/Audio/LoopbackLatencyMeasurer.cpp
     Source/Audio/WindowAudioCapture.cpp
     Source/Channel/AudioChannel.cpp
     Source/Channel/ChannelManager.cpp

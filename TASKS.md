@@ -153,7 +153,7 @@ report.
   selectable, live test with the owner's interface.
 - [x] **M4-03 Latency accounting** (B11, ARCH 9.2). Accept: reported numbers match a loopback measurement
   within 1 block.
-- [ ] **M4-04 Round-trip measurement tool** (ARCH 9.3). Accept: report contains round trips per backend
+- [x] **M4-04 Round-trip measurement tool** (ARCH 9.3). Accept: report contains round trips per backend
   at 64, 128, 256 samples.
 
 **M4 Verification Gate**: `.\tools\ci.ps1`; measurements in the report.

@@ -179,9 +179,14 @@ bar and sent to remote clients (SPEC_CONTROL_PROTOCOLS section 4.6).
 | DSP load, 32 channels with built-in vocal chain on 4, 8 aux, at 128 samples | < 35 % of block time on the DSP workers |
 | Xruns in a 60-minute soak at 128 samples | 0 |
 | Default block size | 128 samples (v1.2 inherits the Windows default of 480) |
-| Monitoring round trip, ASIO or exclusive, 64 samples | < 6 ms measured with loopback |
+| Monitoring round trip, ASIO or exclusive, 64 samples | < 6 ms measured with loopback (`LoopbackLatencyMeasurer`, CLI `--measure-loopback`) |
 | UI frame time on the main view | < 16 ms at 60 Hz |
 | Cold start to audio | < 2 s without plugin scan |
+
+Round-trip verification (`--measure-loopback` / `LoopbackLatencyMeasurer`) sweeps WASAPI Shared,
+WASAPI Low Latency (`IAudioClient3`), WASAPI Exclusive, and ASIO (when compiled with Steinberg ASIO
+SDK) at 64, 128, and 256 samples, routing a short zero-mean PRBS correlation burst through full-duplex
+callback or bridged virtual-cable loopback (`M4-04`).
 
 ## 10. Persistence
 
