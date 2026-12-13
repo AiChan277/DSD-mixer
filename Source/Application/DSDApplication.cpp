@@ -244,6 +244,9 @@ namespace dsd
         }
 
         systemTray.reset();
+        // Destroy MainWindow (and its MainView) before controlServer/deviceManager/audioEngine
+        // because ~MainView unregisters from ControlServer::getStateObserver() and references them.
+        mainWindow.reset();
 
         if (controlServer != nullptr)
         {
@@ -265,7 +268,6 @@ namespace dsd
                 deviceManager->removeAudioCallback(audioEngine.get());
         }
 
-        mainWindow.reset();
         deviceManager.reset();
         audioEngine.reset();
 

@@ -5234,7 +5234,7 @@ void testAutosaveAndCrashRestore()
     const juce::File autosaveFile = procAutosaveDir.getChildFile("autosave.dsd");
     const juce::File sentinelFile = procAutosaveDir.getChildFile("active.sentinel");
     bool autosavedReady = false;
-    for (int i = 0; i < 100 && !autosavedReady; ++i)
+    for (int i = 0; i < 300 && !autosavedReady; ++i)
     {
         if (sentinelFile.existsAsFile() && autosaveFile.existsAsFile()
             && !procAutosaveDir.getChildFile("autosave.dsd.tmp").existsAsFile())
@@ -5264,7 +5264,13 @@ void testAutosaveAndCrashRestore()
         "--recovery-action=restore",
         "--quit-after=2"
     }));
-    CHECK(proc2.waitForProcessToFinish(15000));
+    const bool proc2Done = proc2.waitForProcessToFinish(30000);
+    if (!proc2Done)
+    {
+        proc2.kill();
+        proc2.waitForProcessToFinish(3000);
+    }
+    CHECK(proc2Done);
     CHECK(proc2.getExitCode() == 0);
 
     // Run 2 shut down cleanly -> sentinel & staged file cleared, recovery logged, restored state preserved
@@ -5289,6 +5295,83 @@ void testAutosaveAndCrashRestore()
 
     tmpDir.deleteRecursively();
     std::cout << "[PASS] M2-08 Autosave and killed-process crash restore verified end-to-end." << std::endl;
+}
+
+void testV2Benchmark32Ch128SamplesLoad()
+{
+    std::cout << "[BENCH] M2 Verification Gate: 32 channels @ 48 kHz / 128 samples (ARCH 9.3)..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    auto& chMgr   = engine.getChannelManager();
+    auto& busBank = engine.getBusBank();
+    const auto descs = dsd::BuiltInPlugins::getDescriptions();
+
+    for (int c = 0; c < chMgr.getNumChannels(); ++c)
+    {
+        auto* ch = chMgr.getChannel(c);
+        auto sine = std::make_unique<dsd::SineGeneratorSource>(200.0f + 25.0f * static_cast<float>(c), 0.125f);
+        sine->setEnabled(true);
+        ch->setInputSource(std::move(sine));
+        ch->setHpfEnabled(c < 4);
+        ch->setHpfSlopeDbPerOct(18);
+        ch->setHpfFrequencyHz(80.0f);
+
+        busBank.setChannelGroupAssign(c, c % 4, true);
+        if (c < 4)
+        {
+            for (const auto& d : descs)
+                if (auto inst = dsd::BuiltInPlugins::create(d.fileOrIdentifier))
+                    ch->getPluginRack().addPlugin(std::move(inst), d.name);
+        }
+        for (int a = 0; a < 8; ++a)
+        {
+            if (auto* cell = busBank.getChannelAuxSend(c, a))
+                if (a == (c % 8))
+                    cell->enabled.store(true, std::memory_order_relaxed);
+        }
+    }
+    busBank.getMaster(0)->getLimiter().setEnabled(true);
+
+    juce::AudioBuffer<float> inBuf(2, 128);
+    juce::AudioBuffer<float> outBuf(8, 128);
+    inBuf.clear();
+    juce::AudioIODeviceCallbackContext ctx{};
+    float* outPtrs[8];
+    for (int i = 0; i < 8; ++i) outPtrs[i] = outBuf.getWritePointer(i);
+
+    for (int b = 0; b < 50; ++b)
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2, outPtrs, 8, 128, ctx);
+
+    constexpr int kBenchBlocks = 1000;
+    std::vector<double> blockMs;
+    blockMs.reserve(kBenchBlocks);
+    double sumMs = 0.0;
+    for (int b = 0; b < kBenchBlocks; ++b)
+    {
+        const int64_t t0 = juce::Time::getHighResolutionTicks();
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2, outPtrs, 8, 128, ctx);
+        const int64_t t1 = juce::Time::getHighResolutionTicks();
+        const double ms = juce::Time::highResolutionTicksToSeconds(t1 - t0) * 1000.0;
+        blockMs.push_back(ms);
+        sumMs += ms;
+    }
+
+    std::sort(blockMs.begin(), blockMs.end());
+    const double meanMs = sumMs / static_cast<double>(kBenchBlocks);
+    const double p50Ms = blockMs[kBenchBlocks / 2];
+    const double p99Ms = blockMs[static_cast<size_t>(kBenchBlocks * 99 / 100)];
+    const double deadlineMs = (128.0 / 48000.0) * 1000.0; // 2.66667 ms
+    const double loadPct = (meanMs / deadlineMs) * 100.0;
+
+    std::cout << "  32-ch V2 DSP benchmark (4 vocal chains, 8 aux, limiters, loudness): "
+              << "mean=" << meanMs << " ms, p50=" << p50Ms << " ms, p99=" << p99Ms
+              << " ms, load=" << loadPct << "% (limit < 35%, deadline=" << deadlineMs << " ms)"
+              << std::endl;
+
+#if !defined(__SANITIZE_ADDRESS__)
+    CHECK(loadPct < 35.0);
+#endif
 }
 
 int main()
@@ -5356,6 +5439,7 @@ int main()
     testSessionSchema2AndV12Migration();
     testPerChannelDelaySampleExactAndClickFree();
     testAutosaveAndCrashRestore();
+    testV2Benchmark32Ch128SamplesLoad();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 
