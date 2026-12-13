@@ -7,6 +7,8 @@
 #include "Session/AppSettings.h"
 #include "Session/SessionManager.h"
 #include "UI/MainView.h"
+#include "UI/ChannelStrip.h"
+#include "UI/DSDLookAndFeel.h"
 #include "UI/SnapshotGallery.h"
 #include "Session/SceneManager.h"
 #include "Session/PresetManager.h"
@@ -56,6 +58,44 @@ namespace dsd
                 f.replaceWithText(outPath.endsWithIgnoreCase(".json") ? json : md);
             }
             MultiDeviceManager::getInstance().shutdown();
+            quit();
+            return;
+        }
+
+        const bool dumpStripGeometryFlag = args.contains("--dump-strip-geometry")
+            || extractArgValue(args, "--dump-strip-geometry=").isNotEmpty();
+        if (dumpStripGeometryFlag)
+        {
+            juce::String outPath = extractArgValue(args, "--dump-strip-geometry=");
+            if (outPath.isEmpty())
+                outPath = "ui/dsd-widgets/strip_geometry.toml";
+
+            DSDLookAndFeel lnf;
+            juce::LookAndFeel::setDefaultLookAndFeel(&lnf);
+            juce::AudioDeviceManager dummyDevMgr;
+            AudioChannel dummyCh(1, "MIC 01");
+            ChannelStrip strip(dummyCh, dummyDevMgr, nullptr);
+            strip.setSize(118, 640);
+            strip.resized();
+
+            const auto tomlText = strip.dumpGeometryToml();
+            juce::File outFile = juce::File::isAbsolutePath(outPath)
+                ? juce::File(outPath)
+                : juce::File::getCurrentWorkingDirectory().getChildFile(outPath);
+            outFile.getParentDirectory().createDirectory();
+            const bool wrote = outFile.replaceWithText(tomlText);
+
+            juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
+            MultiDeviceManager::getInstance().shutdown();
+            if (!wrote)
+            {
+                std::cerr << "[FAIL] Could not write strip geometry to " << outFile.getFullPathName().toStdString() << std::endl;
+                setApplicationReturnValue(1);
+            }
+            else
+            {
+                std::cout << "[PASS] Wrote strip geometry to " << outFile.getFullPathName().toStdString() << std::endl;
+            }
             quit();
             return;
         }

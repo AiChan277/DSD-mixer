@@ -61,6 +61,25 @@ fn main() -> Result<(), ApplicationError> {
         return Ok(());
     }
 
+    if let Some(dir_str) = parse_arg_value(&args, "--snapshot-strip=") {
+        let out_dir = PathBuf::from(dir_str);
+        let baselines_dir = parse_arg_value(&args, "--baselines=")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("Tests/ui-baselines/v1.2"));
+        match dsd_widgets::strip::export_strip_comparison_gallery(&out_dir, &baselines_dir) {
+            Ok(scores) => {
+                for (scale_dir, ssim) in scores {
+                    println!("STRIP_GALLERY_OK scale={scale_dir} ssim={ssim:.6}");
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("STRIP_GALLERY_ERR: {err}");
+                std::process::exit(2);
+            }
+        }
+    }
+
     if let Some(dir_str) = parse_arg_value(&args, "--snapshot=") {
         let dir = PathBuf::from(dir_str);
         let state = dsd_widgets::shell_state::DesktopShellState::default();

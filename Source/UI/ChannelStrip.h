@@ -41,6 +41,7 @@ namespace dsd
         juce::Label& getPreGainReadoutLabel() noexcept { return preGainDbfsReadout; }
         void resized() override;
         void paint(juce::Graphics& g) override;
+        juce::String dumpGeometryToml() const;
 
     private:
         AudioChannel&             channelRef;

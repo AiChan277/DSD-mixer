@@ -219,6 +219,16 @@ where
 }
 
 pub fn compute_png_ssim(path_a: &Path, path_b: &Path) -> Result<f64, String> {
+    compute_masked_png_ssim(path_a, path_b, None)
+}
+
+/// Computes global SSIM between two equal-sized PNG images, optionally skipping pixels inside
+/// `exclude_rect = Some((x, y, w, h))` (e.g. the `oled_panel` region permitted by ADR-0008).
+pub fn compute_masked_png_ssim(
+    path_a: &Path,
+    path_b: &Path,
+    exclude_rect: Option<(u32, u32, u32, u32)>,
+) -> Result<f64, String> {
     let img_a = image::open(path_a)
         .map_err(|e| format!("open '{}': {e}", path_a.display()))?
         .to_luma8();
@@ -234,18 +244,37 @@ pub fn compute_png_ssim(path_a: &Path, path_b: &Path) -> Result<f64, String> {
         ));
     }
 
-    let n = img_a.len() as f64;
+    let (w, h) = img_a.dimensions();
+    let is_excluded = |x: u32, y: u32| -> bool {
+        if let Some((ex, ey, ew, eh)) = exclude_rect {
+            x >= ex && x < ex.saturating_add(ew) && y >= ey && y < ey.saturating_add(eh)
+        } else {
+            false
+        }
+    };
+
+    let mut samples: Vec<(f64, f64)> = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            if is_excluded(x, y) {
+                continue;
+            }
+            let a = img_a.get_pixel(x, y)[0] as f64;
+            let b = img_b.get_pixel(x, y)[0] as f64;
+            samples.push((a, b));
+        }
+    }
+
+    let n = samples.len() as f64;
     if n == 0.0 {
         return Ok(1.0);
     }
 
-    let raw_a = img_a.as_raw();
-    let raw_b = img_b.as_raw();
     let mut sum_a = 0.0_f64;
     let mut sum_b = 0.0_f64;
-    for (&a, &b) in raw_a.iter().zip(raw_b.iter()) {
-        sum_a += a as f64;
-        sum_b += b as f64;
+    for &(a, b) in &samples {
+        sum_a += a;
+        sum_b += b;
     }
     let mu_a = sum_a / n;
     let mu_b = sum_b / n;
@@ -253,9 +282,9 @@ pub fn compute_png_ssim(path_a: &Path, path_b: &Path) -> Result<f64, String> {
     let mut var_a = 0.0_f64;
     let mut var_b = 0.0_f64;
     let mut cov_ab = 0.0_f64;
-    for (&a, &b) in raw_a.iter().zip(raw_b.iter()) {
-        let da = (a as f64) - mu_a;
-        let db = (b as f64) - mu_b;
+    for &(a, b) in &samples {
+        let da = a - mu_a;
+        let db = b - mu_b;
         var_a += da * da;
         var_b += db * db;
         cov_ab += da * db;

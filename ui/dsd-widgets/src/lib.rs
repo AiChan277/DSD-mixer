@@ -8,6 +8,8 @@ pub mod shell_view;
 pub mod snapshot;
 pub mod spike;
 pub mod strip;
+pub mod strip_assets;
+pub mod strip_geom;
 pub mod topbar;
 
 use dsd_tokens::RgbaColor;

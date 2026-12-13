@@ -1,5 +1,5 @@
 use std::sync::OnceLock;
-use vizia::vg::{Data, Font, FontMgr, Typeface};
+use vizia::vg::{Data, Font, FontMgr, FontStyle, Typeface};
 
 pub struct EmbeddedTypefaces {
     pub inter_regular: Typeface,
@@ -7,6 +7,8 @@ pub struct EmbeddedTypefaces {
     pub mono_regular: Typeface,
     pub mono_medium: Typeface,
     pub mono_bold: Typeface,
+    pub system_regular: Typeface,
+    pub system_bold: Typeface,
 }
 
 static TYPEFACES: OnceLock<EmbeddedTypefaces> = OnceLock::new();
@@ -19,13 +21,20 @@ fn load_typeface(mgr: &FontMgr, bytes: &'static [u8], name: &str) -> Typeface {
 pub fn embedded_typefaces() -> &'static EmbeddedTypefaces {
     TYPEFACES.get_or_init(|| {
         let mgr = FontMgr::new();
+        let inter_regular = load_typeface(&mgr, dsd_tokens::fonts::INTER_REGULAR, "Inter-Regular");
+        let inter_semibold =
+            load_typeface(&mgr, dsd_tokens::fonts::INTER_SEMIBOLD, "Inter-SemiBold");
+        let system_regular = mgr
+            .match_family_style("Verdana", FontStyle::normal())
+            .or_else(|| mgr.match_family_style("Segoe UI", FontStyle::normal()))
+            .unwrap_or_else(|| inter_regular.clone());
+        let system_bold = mgr
+            .match_family_style("Verdana", FontStyle::bold())
+            .or_else(|| mgr.match_family_style("Segoe UI", FontStyle::bold()))
+            .unwrap_or_else(|| inter_semibold.clone());
         EmbeddedTypefaces {
-            inter_regular: load_typeface(&mgr, dsd_tokens::fonts::INTER_REGULAR, "Inter-Regular"),
-            inter_semibold: load_typeface(
-                &mgr,
-                dsd_tokens::fonts::INTER_SEMIBOLD,
-                "Inter-SemiBold",
-            ),
+            inter_regular,
+            inter_semibold,
             mono_regular: load_typeface(
                 &mgr,
                 dsd_tokens::fonts::JETBRAINS_MONO_REGULAR,
@@ -41,6 +50,8 @@ pub fn embedded_typefaces() -> &'static EmbeddedTypefaces {
                 dsd_tokens::fonts::JETBRAINS_MONO_BOLD,
                 "JetBrainsMono-Bold",
             ),
+            system_regular,
+            system_bold,
         }
     })
 }

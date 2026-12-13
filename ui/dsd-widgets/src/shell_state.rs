@@ -263,11 +263,17 @@ impl Default for DesktopShellState {
                 channel_number: idx + 1,
                 name: (*name).to_string(),
                 source_label: (*src).to_string(),
+                gain_db: if idx == 0 { 4.5 } else { 0.0 },
                 fader_db: *fader,
                 pan: 0.0,
                 muted: *muted,
                 solo: *solo,
+                on: !*muted,
+                eq_active: idx == 0,
+                dyn_active: idx == 0 || idx == 2,
+                pre_gain_dbfs: *lvl,
                 meter: MeterState::from_db(*lvl, *lvl - 1.1),
+                ..Default::default()
             });
         }
 
