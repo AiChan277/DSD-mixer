@@ -34,9 +34,14 @@ namespace dsd
 
         gainProcessor.prepare(safeRate);
         gainProcessor.reset(GainProcessor::dbToLinear(gainDb.load()));
+        gainRampTarget.value.store(gainDb.load(), std::memory_order_relaxed);
+        lastGainRampGen = gainRampTarget.writeGen.load(std::memory_order_acquire);
 
         faderProcessor.prepare(safeRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load()));
+        faderRampTarget.value.store(faderDb.load(), std::memory_order_relaxed);
+        lastFaderRampGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
+        lastAppliedVcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
 
         padRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
         padRamp.reset(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);
@@ -134,14 +139,26 @@ namespace dsd
 
     void AudioChannel::setGainDb(float db) noexcept
     {
+        setGainDbWithRamp(db, -1.0f, false);
+    }
+
+    void AudioChannel::setGainDbWithRamp(float db, float rampMs, bool rampInDbDomain) noexcept
+    {
         const float clamped = std::clamp(db, MIN_GAIN_DB, MAX_GAIN_DB);
         gainDb.store(clamped, std::memory_order_relaxed);
+        gainRampTarget.store(clamped, rampMs, rampInDbDomain);
     }
 
     void AudioChannel::setFaderDb(float db) noexcept
     {
+        setFaderDbWithRamp(db, -1.0f, false);
+    }
+
+    void AudioChannel::setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain) noexcept
+    {
         const float clamped = std::clamp(db, MIN_FADER_DB, MAX_FADER_DB);
         faderDb.store(clamped, std::memory_order_relaxed);
+        faderRampTarget.store(clamped, rampMs, rampInDbDomain);
     }
 
     void AudioChannel::setPan(float panVal) noexcept
@@ -386,7 +403,14 @@ namespace dsd
         }
 
         // 5. Pre-fader Input Gain Stage
-        gainProcessor.setTargetGainDb(gainDb.load(std::memory_order_relaxed));
+        const uint32_t gGen = gainRampTarget.writeGen.load(std::memory_order_acquire);
+        if (gGen != lastGainRampGen)
+        {
+            lastGainRampGen = gGen;
+            gainProcessor.setTargetGainDb(gainRampTarget.value.load(std::memory_order_relaxed),
+                                          static_cast<double>(gainRampTarget.rampMs.load(std::memory_order_relaxed)),
+                                          gainRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
         gainProcessor.processBlock(channelBuffer.getArrayOfWritePointers(), 2, numSamples);
 
         // Meter Stage B: Post-Gain / Pre-HPF / Pre-VST
@@ -471,12 +495,24 @@ namespace dsd
                                    numSamples);
 
         // 10. Post-fader Gain & Mute Processing (mute crossfaded over 3 ms, ARCH RT-3)
-        const float nominalFaderDb = faderDb.load(std::memory_order_relaxed);
+        const uint32_t fGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
         const float vcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
-        const float effectiveFaderDb = (nominalFaderDb <= MIN_FADER_DB + 0.01f)
-                                           ? MIN_FADER_DB
-                                           : std::clamp(nominalFaderDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
-        faderProcessor.setTargetGainDb(effectiveFaderDb);
+        if (fGen != lastFaderRampGen || std::abs(vcaDb - lastAppliedVcaDb) > 1.0e-5f)
+        {
+            const bool onlyVcaChanged = (fGen == lastFaderRampGen);
+            lastFaderRampGen = fGen;
+            lastAppliedVcaDb = vcaDb;
+            const float nominalFaderDb = onlyVcaChanged
+                                             ? faderDb.load(std::memory_order_relaxed)
+                                             : faderRampTarget.value.load(std::memory_order_relaxed);
+            const float effectiveFaderDb = (nominalFaderDb <= MIN_FADER_DB + 0.01f)
+                                               ? MIN_FADER_DB
+                                               : std::clamp(nominalFaderDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
+            faderProcessor.setTargetGainDb(
+                effectiveFaderDb,
+                onlyVcaChanged ? -1.0 : static_cast<double>(faderRampTarget.rampMs.load(std::memory_order_relaxed)),
+                !onlyVcaChanged && faderRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
         faderProcessor.processBlock(channelBuffer.getArrayOfWritePointers(), 2, numSamples);
 
         const bool effectiveMute = mute.load(std::memory_order_relaxed) || vcaMuted.load(std::memory_order_relaxed);

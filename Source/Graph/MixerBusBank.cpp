@@ -30,6 +30,9 @@ namespace dsd
 
         faderProcessor.prepare(safeRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load(std::memory_order_relaxed)));
+        faderRampTarget.value.store(faderDb.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        lastFaderRampGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
+        lastAppliedVcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
 
         muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
         muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
@@ -53,7 +56,14 @@ namespace dsd
 
     void MixBusNode::setFaderDb(float db) noexcept
     {
-        faderDb.store(std::clamp(db, MIN_FADER_DB, MAX_FADER_DB), std::memory_order_relaxed);
+        setFaderDbWithRamp(db, -1.0f, false);
+    }
+
+    void MixBusNode::setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain) noexcept
+    {
+        const float clamped = std::clamp(db, MIN_FADER_DB, MAX_FADER_DB);
+        faderDb.store(clamped, std::memory_order_relaxed);
+        faderRampTarget.store(clamped, rampMs, rampInDbDomain);
     }
 
     void MixBusNode::clearBuffer(int numSamples) noexcept
@@ -194,12 +204,24 @@ namespace dsd
             pluginRack.processBlock(busBuffer, midiBuffer, numSamples);
         }
 
-        const float nomDb = faderDb.load(std::memory_order_relaxed);
+        const uint32_t fGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
         const float vcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
-        const float effectiveDb = (nomDb <= MIN_FADER_DB + 0.01f)
-                                    ? MIN_FADER_DB
-                                    : std::clamp(nomDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
-        faderProcessor.setTargetGainDb(effectiveDb);
+        if (fGen != lastFaderRampGen || std::abs(vcaDb - lastAppliedVcaDb) > 1.0e-5f)
+        {
+            const bool onlyVcaChanged = (fGen == lastFaderRampGen);
+            lastFaderRampGen = fGen;
+            lastAppliedVcaDb = vcaDb;
+            const float nomDb = onlyVcaChanged
+                                    ? faderDb.load(std::memory_order_relaxed)
+                                    : faderRampTarget.value.load(std::memory_order_relaxed);
+            const float effectiveDb = (nomDb <= MIN_FADER_DB + 0.01f)
+                                        ? MIN_FADER_DB
+                                        : std::clamp(nomDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
+            faderProcessor.setTargetGainDb(
+                effectiveDb,
+                onlyVcaChanged ? -1.0 : static_cast<double>(faderRampTarget.rampMs.load(std::memory_order_relaxed)),
+                !onlyVcaChanged && faderRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
         faderProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, numSamples);
 
         const bool muted = mute.load(std::memory_order_relaxed) || vcaMuted.load(std::memory_order_relaxed);
@@ -299,6 +321,10 @@ namespace dsd
 
         levelProcessor.prepare(safeRate);
         levelProcessor.reset(GainProcessor::dbToLinear(levelDb.load(std::memory_order_relaxed)));
+        levelRampTarget.value.store(levelDb.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        lastLevelRampGen = levelRampTarget.writeGen.load(std::memory_order_acquire);
+        lastDimEnabled = dimEnabled.load(std::memory_order_relaxed);
+        lastDimDb = dimDb.load(std::memory_order_relaxed);
 
         muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
         muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
@@ -391,9 +417,24 @@ namespace dsd
                 dR[s] = -dR[s];
         }
 
-        const float targetDb = levelDb.load(std::memory_order_relaxed)
-                             + (dimEnabled.load(std::memory_order_relaxed) ? dimDb.load(std::memory_order_relaxed) : 0.0f);
-        levelProcessor.setTargetGainDb(std::clamp(targetDb, MIN_FADER_DB, MAX_FADER_DB));
+        const uint32_t lGen = levelRampTarget.writeGen.load(std::memory_order_acquire);
+        const bool dimOn = dimEnabled.load(std::memory_order_relaxed);
+        const float dimAtten = dimDb.load(std::memory_order_relaxed);
+        if (lGen != lastLevelRampGen || dimOn != lastDimEnabled || std::abs(dimAtten - lastDimDb) > 1.0e-5f)
+        {
+            const bool onlyDimChanged = (lGen == lastLevelRampGen);
+            lastLevelRampGen = lGen;
+            lastDimEnabled = dimOn;
+            lastDimDb = dimAtten;
+            const float baseDb = onlyDimChanged
+                                     ? levelDb.load(std::memory_order_relaxed)
+                                     : levelRampTarget.value.load(std::memory_order_relaxed);
+            const float targetDb = baseDb + (dimOn ? dimAtten : 0.0f);
+            levelProcessor.setTargetGainDb(
+                std::clamp(targetDb, MIN_FADER_DB, MAX_FADER_DB),
+                onlyDimChanged ? -1.0 : static_cast<double>(levelRampTarget.rampMs.load(std::memory_order_relaxed)),
+                !onlyDimChanged && levelRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
         levelProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, numSamples);
 
         muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);

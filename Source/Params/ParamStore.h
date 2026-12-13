@@ -60,6 +60,21 @@ namespace dsd
                       ParamWriteSource source = ParamWriteSource::Internal,
                       uint64_t sequence = 0) noexcept;
 
+        // Wait-free ramp-aware write (used by SnapshotEngine for sample-accurate dB ramps).
+        bool setFloatWithRamp(uint32_t index,
+                              float value,
+                              float rampMs,
+                              bool dbDomain,
+                              ParamWriteSource source = ParamWriteSource::Snapshot,
+                              uint64_t sequence = 0) noexcept;
+
+        bool hasSampleAccurateRamp(uint32_t index) const noexcept;
+        ParamType getTypeFast(uint32_t index) const noexcept;
+        ParamTaper getTaperFast(uint32_t index) const noexcept;
+        RecallClass getRecallClassFast(uint32_t index) const noexcept;
+        ParamScope getScopeFast(uint32_t index) const noexcept;
+        int getScopeIndex1BasedFast(uint32_t index) const noexcept;
+
         bool setBool(uint32_t index,
                      bool value,
                      ParamWriteSource source = ParamWriteSource::Internal,
@@ -140,7 +155,12 @@ namespace dsd
         {
             std::atomic<void*> target{nullptr};
             std::atomic<ParamApplyFn> fn{nullptr};
+            std::atomic<ParamRampApplyFn> rampFn{nullptr};
             ParamType type{ParamType::Float};
+            ParamTaper taper{ParamTaper::Linear};
+            RecallClass recallClass{RecallClass::Mix};
+            ParamScope scope{ParamScope::Ch};
+            int16_t index1Based{0};
             float minValue{0.0f};
             float maxValue{1.0f};
             std::atomic<uint32_t> exclusiveSibling{UINT32_MAX};

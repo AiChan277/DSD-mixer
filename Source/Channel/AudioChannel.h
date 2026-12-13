@@ -45,9 +45,11 @@ namespace dsd
 
         // Parameter Setters (Lock-free atomic writes from UI)
         void setGainDb(float db) noexcept;
+        void setGainDbWithRamp(float db, float rampMs, bool rampInDbDomain = false) noexcept;
         float getGainDb() const noexcept { return gainDb.load(std::memory_order_relaxed); }
 
         void setFaderDb(float db) noexcept;
+        void setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain = false) noexcept;
         float getFaderDb() const noexcept { return faderDb.load(std::memory_order_relaxed); }
 
         // VCA parameter-domain offset (dB sum from assigned active VCAs) and mute flag.
@@ -218,6 +220,11 @@ namespace dsd
 
         GainProcessor gainProcessor;
         GainProcessor faderProcessor;
+        AtomicRampTarget gainRampTarget;
+        AtomicRampTarget faderRampTarget;
+        uint32_t lastGainRampGen{0};
+        uint32_t lastFaderRampGen{0};
+        float lastAppliedVcaDb{0.0f};
         PanProcessor panProcessor;
         BiquadFilter hpfFilter;
         LinearSwitchRamp padRamp;

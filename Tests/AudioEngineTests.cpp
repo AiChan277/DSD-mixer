@@ -25,10 +25,10 @@
 #include "Audio/AudioEngine.h"
 #include "Graph/GraphCompiler.h"
 #include "Params/EngineParamRegistry.h"
+#include "Params/SnapshotEngine.h"
 #include "Plugin/BuiltInPlugins.h"
 #include "Audio/BlockTimingHistogram.h"
 #include "Audio/AdaptiveResamplingFifo.h"
-#include "Plugin/BuiltInPlugins.h"
 #include "Routing/AutoDucker.h"
 #include "DSP/TruePeakLimiter.h"
 #include "DSP/LoudnessMeter.h"
@@ -5374,6 +5374,323 @@ void testV2Benchmark32Ch128SamplesLoad()
 #endif
 }
 
+void testSnapshotEngineM301()
+{
+    std::cout << "[TEST] M3-01 Snapshot engine (compile, scope/safe, dB/LogFreq ramps, dedup, same-block later-wins, RCU plan)..." << std::endl;
+
+    dsd::AudioEngine engine;
+    auto& store = engine.getParamStore();
+    auto& snaps = engine.getSnapshotEngine();
+    auto& chMgr = engine.getChannelManager();
+    auto& router = engine.getRoutingEngine();
+    auto& outMgr = engine.getOutputManager();
+
+    // 1. Compilation sorts ascending by paramIndex and keeps last duplicate
+    {
+        dsd::PresetDefinition def;
+        def.id = "sort-check";
+        def.fadeMs = 5.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.2.fader", -3.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.1.fader", -10.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.1.gain", 2.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.1.fader", -5.0f));
+
+        auto compiled = snaps.compile(def, store);
+        CHECK(compiled != nullptr);
+        CHECK(compiled->entries.size() == 3);
+        for (size_t i = 1; i < compiled->entries.size(); ++i)
+            CHECK(compiled->entries[i - 1].paramIndex < compiled->entries[i].paramIndex);
+
+        const auto ch1FaderIdx = *store.findIndex("ch.1.fader");
+        bool foundLatestFader = false;
+        for (const auto& e : compiled->entries)
+        {
+            if (e.paramIndex == ch1FaderIdx)
+            {
+                foundLatestFader = true;
+                CHECK(std::abs(e.targetValue - (-5.0f)) < 1.0e-5f);
+                CHECK(e.dbDomain);
+                CHECK(e.sampleAccurateRamp);
+            }
+        }
+        CHECK(foundLatestFader);
+    }
+
+    // 2. Scope & Recall-Safe filtering (default monitor safe, channel safe, per-param safe, system scope)
+    {
+        engine.prepare(48000.0, 64, 2);
+        std::array<float, 64> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+
+        CHECK(store.setFloatById("mon.level", -12.0f, dsd::ParamWriteSource::UI));
+        CHECK(store.setFloatById("ch.1.gain", 1.5f, dsd::ParamWriteSource::UI));
+        CHECK(store.setFloatById("ch.1.fader", 0.0f, dsd::ParamWriteSource::UI));
+        CHECK(store.setFloatById("ch.2.fader", -4.0f, dsd::ParamWriteSource::UI));
+        CHECK(store.setFloatById("ch.3.fader", -7.0f, dsd::ParamWriteSource::UI));
+
+        snaps.getRecallSafe().resetDefaults(store);
+        snaps.getRecallSafe().setChannelSafe(2, true);
+        const auto ch1GainIdx = *store.findIndex("ch.1.gain");
+        snaps.getRecallSafe().setParamSafe(ch1GainIdx, true);
+
+        dsd::PresetDefinition def;
+        def.id = "safe-test";
+        def.fadeMs = 0.0;
+        def.scope.channelMask = 0x3ull; // include Ch 1 & Ch 2 at compile; exclude Ch 3
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "mon.level", 0.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.1.gain", 6.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.1.fader", -8.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.2.fader", -15.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.3.fader", -20.0f));
+
+        auto compiled = snaps.compile(def, store);
+        CHECK(snaps.enqueueSnapshot(std::move(compiled), 1, 1));
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 64, {});
+
+        dsd::EngineAckEvent ack;
+        CHECK(snaps.popAck(ack));
+        CHECK(ack.kind == dsd::EngineAckEvent::Kind::SnapshotAck);
+        CHECK(ack.ok);
+        CHECK(!ack.duplicateIgnored);
+        CHECK(ack.appliedCount == 1); // only ch.1.fader applied
+
+        CHECK(std::abs(store.getFloatById("mon.level") - (-12.0f)) < 1.0e-5f);
+        CHECK(std::abs(store.getFloatById("ch.1.gain") - 1.5f) < 1.0e-5f);
+        CHECK(std::abs(store.getFloatById("ch.1.fader") - (-8.0f)) < 1.0e-5f);
+        CHECK(std::abs(store.getFloatById("ch.2.fader") - (-4.0f)) < 1.0e-5f);
+        CHECK(std::abs(store.getFloatById("ch.3.fader") - (-7.0f)) < 1.0e-5f);
+
+        snaps.getRecallSafe().clearAll();
+        engine.reclaimRetiredResources();
+    }
+
+    // 3. Sample-accurate dB-domain ramp across block sizes (64, 128, 256)
+    const std::array<int, 3> blockSizes{64, 128, 256};
+    for (size_t bsIdx = 0; bsIdx < blockSizes.size(); ++bsIdx)
+    {
+        const int bs = blockSizes[bsIdx];
+        dsd::AudioEngine rampEngine;
+        rampEngine.prepare(48000.0, bs, 2);
+        auto& rStore = rampEngine.getParamStore();
+        auto& rSnaps = rampEngine.getSnapshotEngine();
+
+        rampEngine.getChannelManager().getChannel(0)->setInputSource(std::make_unique<ConstantInputSource>(1.0f));
+        rampEngine.getRoutingEngine().setRouteEnabled(0, 0, true);
+        rampEngine.getRoutingEngine().setRoutePreFader(0, 0, false);
+        rampEngine.getOutputManager().getOutput(0)->setFaderDb(0.0f);
+        CHECK(rStore.setFloatById("ch.1.gain", 0.0f));
+        CHECK(rStore.setFloatById("ch.1.pan", 0.0f));
+        CHECK(rStore.setFloatById("ch.1.fader", -12.0f));
+
+        std::vector<float> outL(static_cast<size_t>(bs), 0.0f);
+        std::vector<float> outR(static_cast<size_t>(bs), 0.0f);
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+
+        // Settle initial -12 dB gain completely
+        for (int w = 0; w < 6; ++w)
+            rampEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, bs, {});
+
+        const float baselineAmp = outL.back();
+        const float expectedStartLin = dsd::FaderTaper::dbToLinear(-12.0f);
+        CHECK(baselineAmp > 0.05f);
+        const float unityScale = baselineAmp / expectedStartLin;
+
+        // 3.0 ms = 144 samples @ 48 kHz (crosses multiple 64- and 128-sample blocks, ends inside block 0 for 256)
+        dsd::PresetDefinition def;
+        def.id = "db-ramp-3ms";
+        def.fadeMs = 3.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, rStore, "ch.1.fader", -2.0f, 3.0f, dsd::RampDomainMode::Db));
+        auto compiled = rSnaps.compile(def, rStore);
+        const uint64_t expectedAppliedSample = rampEngine.getProcessedSampleCount();
+        CHECK(rSnaps.enqueueSnapshot(std::move(compiled), 2, 10 + bsIdx));
+
+        std::vector<float> captured;
+        const int blocksToCapture = (256 / bs) + 2;
+        for (int b = 0; b < blocksToCapture; ++b)
+        {
+            rampEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, bs, {});
+            captured.insert(captured.end(), outL.begin(), outL.end());
+        }
+
+        dsd::EngineAckEvent ack;
+        CHECK(rSnaps.popAck(ack));
+        CHECK(ack.kind == dsd::EngineAckEvent::Kind::SnapshotAck);
+        CHECK(ack.appliedAtSample == expectedAppliedSample);
+        CHECK(std::string(ack.presetId.data()) == "db-ramp-3ms");
+
+        // Sample 0 of Block 0 must already show change
+        CHECK(captured[0] > baselineAmp + 1.0e-4f);
+
+        // Midpoint step (sample 71 = step 72/144 -> -7.0 dB, distinct from linear midpoint)
+        const float midLin = captured[71] / unityScale;
+        const float expectedMidDbLin = dsd::FaderTaper::dbToLinear(-7.0f);
+        CHECK(std::abs(midLin - expectedMidDbLin) < 1.5e-3f);
+
+        // Exact target at sample 143 (N - 1) and steady hold at sample 144
+        const float endLin = captured[143] / unityScale;
+        const float holdLin = captured[144] / unityScale;
+        const float expectedEndLin = dsd::FaderTaper::dbToLinear(-2.0f);
+        CHECK(std::abs(endLin - expectedEndLin) < 1.0e-4f);
+        CHECK(std::abs(holdLin - expectedEndLin) < 1.0e-4f);
+
+        rampEngine.reclaimRetiredResources();
+    }
+
+    // 4. LogFreq curve verification for HPF cutoff (80 Hz -> 320 Hz over 8 ms = 6 blocks of 64 samples)
+    {
+        engine.prepare(48000.0, 64, 2);
+        std::array<float, 64> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+
+        CHECK(store.setFloatById("ch.1.hpf.freq", 80.0f));
+        dsd::PresetDefinition def;
+        def.id = "logfreq-check";
+        def.fadeMs = 8.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, store, "ch.1.hpf.freq", 320.0f));
+
+        CHECK(snaps.enqueueSnapshot(snaps.compile(def, store), 3, 20));
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 64, {});
+        const float afterBlock0 = store.getFloatById("ch.1.hpf.freq");
+        CHECK(afterBlock0 > 80.0f && afterBlock0 < 160.0f);
+
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 64, {});
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 64, {});
+        // Halfway (192 / 384 samples = t 0.5): geometric mean sqrt(80 * 320) = 160 Hz (linear would be 200 Hz)
+        const float atHalf = store.getFloatById("ch.1.hpf.freq");
+        CHECK(std::abs(atHalf - 160.0f) < 0.25f);
+
+        for (int b = 3; b < 6; ++b)
+            engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 64, {});
+        CHECK(std::abs(store.getFloatById("ch.1.hpf.freq") - 320.0f) < 1.0e-4f);
+        engine.reclaimRetiredResources();
+    }
+
+    // 5. Click-free multi-param preset switch (steady vs transition derivative < 1.5x)
+    {
+        dsd::AudioEngine switchEngine;
+        switchEngine.prepare(48000.0, 128, 2);
+        auto& sStore = switchEngine.getParamStore();
+        auto& sSnaps = switchEngine.getSnapshotEngine();
+
+        auto sine = std::make_unique<dsd::SineGeneratorSource>(440.0f, 0.35f);
+        sine->setEnabled(true);
+        auto* ch0 = switchEngine.getChannelManager().getChannel(0);
+        ch0->setInputSource(std::move(sine));
+        ch0->getPluginRack().addPlugin(dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kEqId), "DSD EQ");
+        switchEngine.getRoutingEngine().setRouteEnabled(0, 0, true);
+        switchEngine.getOutputManager().getOutput(0)->setFaderDb(0.0f);
+
+        CHECK(sStore.setFloatById("ch.1.gain", 0.0f));
+        CHECK(sStore.setFloatById("ch.1.fader", -6.0f));
+        CHECK(sStore.setBoolById("ch.1.hpf.on", false));
+        CHECK(sStore.setFloatById("ch.1.hpf.freq", 80.0f));
+        CHECK(sStore.setFloatById("ch.1.pan", 0.0f));
+        CHECK(sStore.setFloatById("ch.1.eq.mid1.gain", 0.0f));
+        CHECK(sStore.setFloatById("ch.1.eq.high.gain", 0.0f));
+
+        std::array<float, 128> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+        for (int b = 0; b < 8; ++b)
+            switchEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+
+        float preSteadyMaxDiff = 0.0f;
+        for (int i = 1; i < 128; ++i)
+            preSteadyMaxDiff = std::max(preSteadyMaxDiff, std::abs(outL[i] - outL[i - 1]));
+
+        dsd::PresetDefinition radioDef;
+        radioDef.id = "radio-like";
+        radioDef.fadeMs = 5.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.fader", -6.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.gain", 1.5f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.hpf.on", 1.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.hpf.freq", 120.0f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.pan", 0.2f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.eq.mid1.gain", 2.5f));
+        CHECK(dsd::SnapshotEngine::appendEntryById(radioDef, sStore, "ch.1.eq.high.gain", 1.5f));
+        CHECK(sSnaps.enqueueSnapshot(sSnaps.compile(radioDef, sStore), 4, 30));
+
+        std::vector<float> trans;
+        for (int b = 0; b < 10; ++b)
+        {
+            switchEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+            trans.insert(trans.end(), outL.begin(), outL.end());
+        }
+
+        float postSteadyMaxDiff = 0.0f;
+        for (int i = 1; i < 128; ++i)
+            postSteadyMaxDiff = std::max(postSteadyMaxDiff, std::abs(outL[i] - outL[i - 1]));
+        float transMaxDiff = 0.0f;
+        for (size_t i = 1; i < trans.size(); ++i)
+            transMaxDiff = std::max(transMaxDiff, std::abs(trans[i] - trans[i - 1]));
+
+        const float maxAllowed = 1.5f * std::max(preSteadyMaxDiff, postSteadyMaxDiff);
+        CHECK(preSteadyMaxDiff > 0.001f);
+        CHECK(transMaxDiff < maxAllowed);
+        switchEngine.reclaimRetiredResources();
+    }
+
+    // 6. Duplicate (client, seq) idempotency, same-block later-wins, & precompiled ExecutionPlan swap
+    {
+        engine.prepare(48000.0, 128, 2);
+        std::array<float, 128> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+        dsd::EngineAckEvent ack;
+        while (snaps.popAck(ack)) {}
+
+        // First trigger (client=9, seq=50)
+        dsd::PresetDefinition d50;
+        d50.id = "seq50";
+        d50.fadeMs = 0.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(d50, store, "ch.1.fader", -9.0f));
+        CHECK(snaps.enqueueSnapshot(snaps.compile(d50, store), 9, 50));
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+        CHECK(snaps.popAck(ack));
+        CHECK(!ack.duplicateIgnored);
+        CHECK(ack.appliedCount == 1);
+        CHECK(std::abs(store.getFloatById("ch.1.fader") - (-9.0f)) < 1.0e-5f);
+
+        // Duplicate (client=9, seq=50) ignored cleanly
+        dsd::PresetDefinition d50dup;
+        d50dup.id = "seq50dup";
+        d50dup.fadeMs = 0.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(d50dup, store, "ch.1.fader", 6.0f));
+        CHECK(snaps.enqueueSnapshot(snaps.compile(d50dup, store), 9, 50));
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+        CHECK(snaps.popAck(ack));
+        CHECK(ack.duplicateIgnored);
+        CHECK(std::abs(store.getFloatById("ch.1.fader") - (-9.0f)) < 1.0e-5f);
+
+        // Two snapshots queued in same block -> later wins + RCU plan version advances
+        dsd::PresetDefinition d51;
+        d51.id = "seq51";
+        d51.fadeMs = 0.0;
+        CHECK(dsd::SnapshotEngine::appendEntryById(d51, store, "ch.1.fader", -24.0f));
+
+        dsd::PresetDefinition d52;
+        d52.id = "seq52";
+        d52.fadeMs = 0.0;
+        d52.routingGraph = std::make_unique<dsd::SignalGraph>(dsd::GraphCompiler::buildV2ConsoleGraph());
+        CHECK(dsd::SnapshotEngine::appendEntryById(d52, store, "ch.1.fader", -4.0f));
+
+        const uint64_t verBefore = engine.getActivePlanVersion();
+        CHECK(snaps.enqueueSnapshot(snaps.compile(d51, store), 9, 51));
+        CHECK(snaps.enqueueSnapshot(snaps.compile(d52, store, false, engine.allocateNextPlanVersion()), 9, 52));
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+
+        dsd::EngineAckEvent ack1, ack2;
+        CHECK(snaps.popAck(ack1));
+        CHECK(snaps.popAck(ack2));
+        CHECK(ack1.sequence == 51 && ack1.appliedCount == 0);
+        CHECK(ack2.sequence == 52 && ack2.appliedCount == 1);
+        CHECK(std::abs(store.getFloatById("ch.1.fader") - (-4.0f)) < 1.0e-5f);
+        CHECK(engine.getActivePlanVersion() > verBefore);
+
+        engine.reclaimRetiredResources();
+    }
+
+    std::cout << "[PASS] M3-01 Snapshot engine verified across sorting, scope/safe, dB/LogFreq ramps, dedup, and RCU plans." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5440,6 +5757,7 @@ int main()
     testPerChannelDelaySampleExactAndClickFree();
     testAutosaveAndCrashRestore();
     testV2Benchmark32Ch128SamplesLoad();
+    testSnapshotEngineM301();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

@@ -111,5 +111,22 @@ namespace dsd
         }
     };
 
+    namespace detail
+    {
+        inline thread_local int tlsAudioThreadDepth = 0;
+    }
+
+    struct ScopedAudioThreadFlag
+    {
+        ScopedAudioThreadFlag() noexcept { ++detail::tlsAudioThreadDepth; }
+        ~ScopedAudioThreadFlag() noexcept { --detail::tlsAudioThreadDepth; }
+        ScopedAudioThreadFlag(const ScopedAudioThreadFlag&) = delete;
+        ScopedAudioThreadFlag& operator=(const ScopedAudioThreadFlag&) = delete;
+    };
+
+    inline bool isAudioProcessingThread() noexcept
+    {
+        return detail::tlsAudioThreadDepth > 0;
+    }
 
 } // namespace dsd

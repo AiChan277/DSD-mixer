@@ -57,6 +57,7 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/MultiDeviceManager.cpp
     Source/Audio/AudioEngine.h
     Source/Audio/AudioEngine.cpp
+    Source/Audio/LockFreeQueues.h
     Source/Scheduler/DSPScheduler.h
     Source/Scheduler/DSPScheduler.cpp
     Source/Graph/GraphTypes.h
@@ -71,6 +72,8 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Params/ParamStore.cpp
     Source/Params/EngineParamRegistry.h
     Source/Params/EngineParamRegistry.cpp
+    Source/Params/SnapshotEngine.h
+    Source/Params/SnapshotEngine.cpp
     Source/DSP/FaderTaper.h
     Source/DSP/GainProcessor.h
     Source/DSP/LinearSwitchRamp.h
@@ -228,6 +231,7 @@ add_executable(AudioEngineTests
     Source/Params/ParamId.cpp
     Source/Params/ParamStore.cpp
     Source/Params/EngineParamRegistry.cpp
+    Source/Params/SnapshotEngine.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
     Source/Output/OutputBus.cpp
@@ -295,6 +299,7 @@ add_executable(ControlProtocolTests
     Source/Params/ParamId.cpp
     Source/Params/ParamStore.cpp
     Source/Params/EngineParamRegistry.cpp
+    Source/Params/SnapshotEngine.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
     Source/Output/OutputBus.cpp

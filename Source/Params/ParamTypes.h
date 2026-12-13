@@ -67,6 +67,7 @@ namespace dsd
     };
 
     using ParamApplyFn = void (*)(void* target, float value) noexcept;
+    using ParamRampApplyFn = void (*)(void* target, float value, float rampMs, bool dbDomain) noexcept;
 
     struct ParamDescriptor
     {
@@ -83,6 +84,7 @@ namespace dsd
         RecallClass recallClass{RecallClass::Mix};
         void* applyTarget{nullptr};
         ParamApplyFn applyFn{nullptr};
+        ParamRampApplyFn rampApplyFn{nullptr};
     };
 
     struct ParamChangeEvent

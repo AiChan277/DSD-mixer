@@ -100,6 +100,7 @@ namespace dsd
         prepare(DEFAULT_SAMPLE_RATE, DEFAULT_BUFFER_SIZE, 2);
         registerEngineParameters(paramStore, *this);
         syncParamStoreFromEngine(paramStore, *this);
+        snapshotEngine.registerDefaultSafes(paramStore);
     }
 
     AudioEngine::~AudioEngine()
@@ -107,6 +108,7 @@ namespace dsd
         audioDeviceStopped();
         dspScheduler.stopWorkers();
 
+        snapshotEngine.drainAndCleanup(planReclaimer);
         ExecutionPlan* remaining = activePlan.exchange(nullptr, std::memory_order_seq_cst);
         delete remaining;
         planReclaimer.drainAll();
@@ -128,6 +130,7 @@ namespace dsd
         autoDucker.prepare(currentSampleRate);
         outputManager.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
+        snapshotEngine.prepare(currentSampleRate);
         rebuildAndPublishMixerGraph();
         registerEngineParameters(paramStore, *this);
         syncParamStoreFromEngine(paramStore, *this);
@@ -173,11 +176,14 @@ namespace dsd
         // Flush denormals to zero for this callback. Decaying filter states
         // and plugin tails otherwise hit the slow denormal path on silence.
         juce::ScopedNoDenormals noDenormals;
+        ScopedAudioThreadFlag rtGuard;
 
         if (tempInputBuffer.getNumSamples() < numSamples)
             tempInputBuffer.setSize(std::max(2, std::max(numInputChannels, tempInputBuffer.getNumChannels())), numSamples, false, true, true);
 
         const int64_t startTicks = juce::Time::getHighResolutionTicks();
+        const uint64_t blockStartSample = processedSamplePos.load(std::memory_order_relaxed);
+        snapshotEngine.applyAtBlockStart(*this, numSamples, blockStartSample, startTicks);
 
         // ====================================================================
         // PHASE 1: Copy Device Audio Inputs (Physical Microphones & Line Inputs)
@@ -329,6 +335,26 @@ namespace dsd
         // PHASE 6: Adaptive Worker Pool Boundary Evaluation
         // ====================================================================
         dspScheduler.updateAdaptiveWorkerCount(elapsedSec, deadlineSec, channelManager.getNumChannels());
+        processedSamplePos.fetch_add(static_cast<uint64_t>(numSamples), std::memory_order_release);
+    }
+
+    ExecutionPlan* AudioEngine::swapExecutionPlanFromAudioThread(ExecutionPlan* newPlan) noexcept
+    {
+        if (newPlan == nullptr)
+            return nullptr;
+        ExecutionPlan* oldRaw = activePlan.exchange(newPlan, std::memory_order_seq_cst);
+        activePlanVersion.store(newPlan->planVersion, std::memory_order_release);
+        return oldRaw;
+    }
+
+    void AudioEngine::retireOldExecutionPlanNonRt(ExecutionPlan* oldPlan)
+    {
+        if (oldPlan == nullptr)
+            return;
+        planReclaimer.retireRaw(oldPlan, [](void* p)
+        {
+            delete static_cast<ExecutionPlan*>(p);
+        });
     }
 
     void AudioEngine::setPluginDelayCompensationEnabled(bool enabled)

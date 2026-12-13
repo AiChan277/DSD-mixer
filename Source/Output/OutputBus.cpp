@@ -84,6 +84,8 @@ namespace dsd
 
         faderProcessor.prepare(safeRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load()));
+        faderRampTarget.value.store(faderDb.load(), std::memory_order_relaxed);
+        lastFaderRampGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
 
         muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
         muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
@@ -110,8 +112,14 @@ namespace dsd
 
     void OutputBus::setFaderDb(float db) noexcept
     {
+        setFaderDbWithRamp(db, -1.0f, false);
+    }
+
+    void OutputBus::setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain) noexcept
+    {
         const float clamped = std::clamp(db, MIN_FADER_DB, MAX_FADER_DB);
         faderDb.store(clamped, std::memory_order_relaxed);
+        faderRampTarget.store(clamped, rampMs, rampInDbDomain);
     }
 
     void OutputBus::processBlock(int numSamples)
@@ -119,7 +127,14 @@ namespace dsd
         if (numSamples <= 0 || busBuffer.getNumChannels() < 2)
             return;
 
-        faderProcessor.setTargetGainDb(faderDb.load(std::memory_order_relaxed));
+        const uint32_t fGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
+        if (fGen != lastFaderRampGen)
+        {
+            lastFaderRampGen = fGen;
+            faderProcessor.setTargetGainDb(faderRampTarget.value.load(std::memory_order_relaxed),
+                                           static_cast<double>(faderRampTarget.rampMs.load(std::memory_order_relaxed)),
+                                           faderRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
         faderProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, numSamples);
 
         muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);

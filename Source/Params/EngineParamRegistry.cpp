@@ -16,7 +16,9 @@ namespace dsd
     {
         // Stateless target appliers for wait-free atomic / lock-free updates from ParamStore.
         void applyChGain(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setGainDb(v); }
+        void applyChGainRamp(void* p, float v, float ms, bool dbDom) noexcept { static_cast<AudioChannel*>(p)->setGainDbWithRamp(v, ms, dbDom); }
         void applyChFader(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setFaderDb(v); }
+        void applyChFaderRamp(void* p, float v, float ms, bool dbDom) noexcept { static_cast<AudioChannel*>(p)->setFaderDbWithRamp(v, ms, dbDom); }
         void applyChPan(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setPan(v); }
         void applyChMute(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setMute(v >= 0.5f); }
         void applyChSolo(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setSolo(v >= 0.5f); }
@@ -33,6 +35,7 @@ namespace dsd
         void applyChName(void* p, const std::string& v) { static_cast<AudioChannel*>(p)->setName(v); }
 
         void applyOutFader(void* p, float v) noexcept { static_cast<OutputBus*>(p)->setFaderDb(v); }
+        void applyOutFaderRamp(void* p, float v, float ms, bool dbDom) noexcept { static_cast<OutputBus*>(p)->setFaderDbWithRamp(v, ms, dbDom); }
         void applyOutMute(void* p, float v) noexcept { static_cast<OutputBus*>(p)->setMute(v >= 0.5f); }
         void applyOutMonitor(void* p, float v) noexcept { static_cast<OutputBus*>(p)->setMonitor(v >= 0.5f); }
         void applyOutLimiterEn(void* p, float v) noexcept { static_cast<OutputBus*>(p)->getLimiter().setEnabled(v >= 0.5f); }
@@ -46,6 +49,7 @@ namespace dsd
         void applyRoutePan(void* p, float v) noexcept { if (p) static_cast<RouteMatrixCell*>(p)->sendPan.store(v, std::memory_order_relaxed); }
 
         void applyBusFader(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->setFaderDb(v); }
+        void applyBusFaderRamp(void* p, float v, float ms, bool dbDom) noexcept { if (p) static_cast<MixBusNode*>(p)->setFaderDbWithRamp(v, ms, dbDom); }
         void applyBusMute(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->setMute(v >= 0.5f); }
         void applyBusLimiterEn(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setEnabled(v >= 0.5f); }
         void applyBusLimiterCeil(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setCeilingDb(v); }
@@ -57,6 +61,7 @@ namespace dsd
         void applyVcaName(void* p, const std::string& v) { if (p) static_cast<VcaBusNode*>(p)->setName(v); }
 
         void applyMonLevel(void* p, float v) noexcept { if (p) static_cast<MonitorBusNode*>(p)->setLevelDb(v); }
+        void applyMonLevelRamp(void* p, float v, float ms, bool dbDom) noexcept { if (p) static_cast<MonitorBusNode*>(p)->setLevelDbWithRamp(v, ms, dbDom); }
         void applyMonDim(void* p, float v) noexcept { if (p) static_cast<MonitorBusNode*>(p)->setDimEnabled(v >= 0.5f); }
         void applyMonDimDb(void* p, float v) noexcept { if (p) static_cast<MonitorBusNode*>(p)->setDimDb(v); }
         void applyMonMute(void* p, float v) noexcept { if (p) static_cast<MonitorBusNode*>(p)->setMute(v >= 0.5f); }
@@ -138,15 +143,21 @@ namespace dsd
             if (targetName == nullptr || apvtsId == nullptr)
                 return;
 
+            const bool onAudioThread = isAudioProcessingThread();
             auto& rack = ch->getPluginRack();
             const int n = rack.getNumPlugins();
             for (int i = 0; i < n; ++i)
             {
                 auto* slot = rack.getSlot(i);
-                if (slot != nullptr && slot->instance != nullptr && slot->name == targetName)
+                if (slot != nullptr && slot->instance != nullptr && std::strcmp(slot->name.toRawUTF8(), targetName) == 0)
                 {
                     if (auto* bp = dynamic_cast<BuiltInProcessorBase*>(slot->instance.get()))
-                        bp->setParameterValue(apvtsId, value);
+                    {
+                        if (onAudioThread)
+                            bp->setRawParameterAtomic(apvtsId, value);
+                        else
+                            bp->setParameterValue(apvtsId, value);
+                    }
                 }
             }
         }
@@ -167,7 +178,8 @@ namespace dsd
                                  float rampMs,
                                  RecallClass rc,
                                  void* target,
-                                 ParamApplyFn fn)
+                                 ParamApplyFn fn,
+                                 ParamRampApplyFn rampFn = nullptr)
         {
             ParamDescriptor d;
             d.id = std::move(id);
@@ -181,6 +193,7 @@ namespace dsd
             d.recallClass = rc;
             d.applyTarget = target;
             d.applyFn = fn;
+            d.rampApplyFn = rampFn;
             return d;
         }
     } // namespace
@@ -200,8 +213,8 @@ namespace dsd
             AudioChannel* ch = chMgr.getChannel(c);
             const std::string prefix = "ch." + std::to_string(c + 1) + ".";
 
-            store.registerParam(makeDesc(prefix + "gain",  ParamType::Float, MIN_GAIN_DB,  MAX_GAIN_DB,  0.0f, "dB",   ParamTaper::Linear, 5.0f, RecallClass::Mix, ch, &applyChGain));
-            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix, ch, &applyChFader));
+            store.registerParam(makeDesc(prefix + "gain",  ParamType::Float, MIN_GAIN_DB,  MAX_GAIN_DB,  0.0f, "dB",   ParamTaper::Linear, 5.0f, RecallClass::Mix, ch, &applyChGain,  &applyChGainRamp));
+            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix, ch, &applyChFader, &applyChFaderRamp));
             store.registerParam(makeDesc(prefix + "pan",   ParamType::Float, -1.0f,        1.0f,         0.0f, "pan",  ParamTaper::Linear, 5.0f, RecallClass::Mix, ch, &applyChPan));
             store.registerParam(makeDesc(prefix + "mute",  ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix, ch, &applyChMute));
             store.registerParam(makeDesc(prefix + "solo",  ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Mix, ch, &applyChSolo));
@@ -253,7 +266,7 @@ namespace dsd
             OutputBus* bus = outMgr.getOutput(o);
             const std::string prefix = "out." + std::to_string(o + 1) + ".";
 
-            store.registerParam(makeDesc(prefix + "fader",           ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,        bus, &applyOutFader));
+            store.registerParam(makeDesc(prefix + "fader",           ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,        bus, &applyOutFader, &applyOutFaderRamp));
             store.registerParam(makeDesc(prefix + "mute",            ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,        bus, &applyOutMute));
             store.registerParam(makeDesc(prefix + "monitor",         ParamType::Bool,  0.0f,         1.0f,         (o < 2 ? 1.0f : 0.0f), "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, bus, &applyOutMonitor));
             store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, bus, &applyOutLimiterEn));
@@ -280,7 +293,7 @@ namespace dsd
         {
             MixBusNode* grp = busBank.getGroup(g);
             const std::string prefix = "grp." + std::to_string(g + 1) + ".";
-            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    grp, &applyBusFader));
+            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    grp, &applyBusFader, &applyBusFaderRamp));
             store.registerParam(makeDesc(prefix + "mute",  ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,    grp, &applyBusMute));
             store.registerStringParam(prefix + "name", RecallClass::System, grp ? grp->getName() : "", grp, &applyBusName);
         }
@@ -298,7 +311,7 @@ namespace dsd
         {
             MixBusNode* aux = busBank.getAux(a);
             const std::string prefix = "aux." + std::to_string(a + 1) + ".";
-            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    aux, &applyBusFader));
+            store.registerParam(makeDesc(prefix + "fader", ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,    aux, &applyBusFader, &applyBusFaderRamp));
             store.registerParam(makeDesc(prefix + "mute",  ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,    aux, &applyBusMute));
             store.registerStringParam(prefix + "name", RecallClass::System, aux ? aux->getName() : "", aux, &applyBusName);
         }
@@ -306,7 +319,7 @@ namespace dsd
         if (MixBusNode* mst = busBank.getMaster(0))
         {
             const std::string prefix = "master.";
-            store.registerParam(makeDesc(prefix + "fader",           ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,        mst, &applyBusFader));
+            store.registerParam(makeDesc(prefix + "fader",           ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,        mst, &applyBusFader, &applyBusFaderRamp));
             store.registerParam(makeDesc(prefix + "mute",            ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,        mst, &applyBusMute));
             store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, mst, &applyBusLimiterEn));
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f,  "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mst, &applyBusLimiterCeil));
@@ -318,7 +331,7 @@ namespace dsd
         {
             MixBusNode* mtx = busBank.getMatrix(x);
             const std::string prefix = "mtx." + std::to_string(x + 1) + ".";
-            store.registerParam(makeDesc(prefix + "fader",           ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,        mtx, &applyBusFader));
+            store.registerParam(makeDesc(prefix + "fader",           ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,        mtx, &applyBusFader, &applyBusFaderRamp));
             store.registerParam(makeDesc(prefix + "mute",            ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,        mtx, &applyBusMute));
             store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, mtx, &applyBusLimiterEn));
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f,  "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mtx, &applyBusLimiterCeil));
@@ -329,7 +342,7 @@ namespace dsd
         if (MonitorBusNode* mon = busBank.getMonitor(0))
         {
             const std::string prefix = "mon.";
-            store.registerParam(makeDesc(prefix + "level",        ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,     mon, &applyMonLevel));
+            store.registerParam(makeDesc(prefix + "level",        ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,     mon, &applyMonLevel, &applyMonLevelRamp));
             store.registerParam(makeDesc(prefix + "dim",          ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,     mon, &applyMonDim));
             store.registerParam(makeDesc(prefix + "dim_db",       ParamType::Float, -40.0f,       0.0f,        -20.0f, "dB",   ParamTaper::Linear, 3.0f, RecallClass::System,  mon, &applyMonDimDb));
             store.registerParam(makeDesc(prefix + "mute",         ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,     mon, &applyMonMute));

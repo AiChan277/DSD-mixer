@@ -115,7 +115,7 @@ report.
 
 ## M3 Preset Switcher and network control (PRESET, CTRL)
 
-- [ ] **M3-01 Snapshot engine** (ARCH 7, PRESET 7). Compile, enqueue, apply at block start, ack with
+- [x] **M3-01 Snapshot engine** (ARCH 7, PRESET 7). Compile, enqueue, apply at block start, ack with
   sample position. Accept: PRESET 10 tests "completeness", "ramp correctness", "click-free".
 - [ ] **M3-02 Presets, scope, recall-safe, built-in modes, scenes migration** (PRESET 3 to 6). Accept:
   PRESET 10 "migration", "duplicate trigger"; four modes present on first start.

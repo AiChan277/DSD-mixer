@@ -27,9 +27,11 @@ namespace dsd
             const uint32_t idx = it->second;
             descriptors[idx].applyTarget = desc.applyTarget;
             descriptors[idx].applyFn = desc.applyFn;
+            descriptors[idx].rampApplyFn = desc.rampApplyFn;
             auto& rt = (*targets)[idx];
             rt.target.store(desc.applyTarget, std::memory_order_release);
             rt.fn.store(desc.applyFn, std::memory_order_release);
+            rt.rampFn.store(desc.rampApplyFn, std::memory_order_release);
             return idx;
         }
 
@@ -54,10 +56,15 @@ namespace dsd
 
         auto& rt = (*targets)[idx];
         rt.type = desc.type;
+        rt.taper = desc.taper;
+        rt.recallClass = desc.recallClass;
+        rt.scope = desc.parsedId.scope;
+        rt.index1Based = static_cast<int16_t>(desc.parsedId.index1Based);
         rt.minValue = desc.minValue;
         rt.maxValue = desc.maxValue;
         rt.target.store(desc.applyTarget, std::memory_order_release);
         rt.fn.store(desc.applyFn, std::memory_order_release);
+        rt.rampFn.store(desc.rampApplyFn, std::memory_order_release);
 
         descriptors.push_back(std::move(desc));
         idToIndex.emplace(descriptors.back().id, idx);
@@ -169,6 +176,68 @@ namespace dsd
             fn(rt.target.load(std::memory_order_acquire), clamped);
 
         return true;
+    }
+
+    bool ParamStore::setFloatWithRamp(uint32_t index,
+                                      float value,
+                                      float rampMs,
+                                      bool dbDomain,
+                                      ParamWriteSource source,
+                                      uint64_t sequence) noexcept
+    {
+        if (index >= paramCount.load(std::memory_order_acquire))
+            return false;
+
+        const float clamped = normalizeAndClamp(index, value);
+        const uint64_t seq = (sequence != 0) ? sequence
+                                             : internalSeqGen.fetch_add(1, std::memory_order_relaxed);
+
+        auto& slot = (*slots)[index];
+        slot.value.store(clamped, std::memory_order_relaxed);
+        slot.sequence.store(seq, std::memory_order_relaxed);
+        slot.source.store(static_cast<uint8_t>(source), std::memory_order_relaxed);
+
+        dirtyBits[index >> 6].fetch_or(1ull << (index & 63u), std::memory_order_release);
+
+        const auto& rt = (*targets)[index];
+        if (const auto rfn = rt.rampFn.load(std::memory_order_acquire))
+            rfn(rt.target.load(std::memory_order_acquire), clamped, rampMs, dbDomain);
+        else if (const auto fn = rt.fn.load(std::memory_order_acquire))
+            fn(rt.target.load(std::memory_order_acquire), clamped);
+
+        return true;
+    }
+
+    bool ParamStore::hasSampleAccurateRamp(uint32_t index) const noexcept
+    {
+        if (index >= paramCount.load(std::memory_order_acquire))
+            return false;
+        return (*targets)[index].rampFn.load(std::memory_order_acquire) != nullptr;
+    }
+
+    ParamType ParamStore::getTypeFast(uint32_t index) const noexcept
+    {
+        return (index < paramCount.load(std::memory_order_acquire)) ? (*targets)[index].type : ParamType::Float;
+    }
+
+    ParamTaper ParamStore::getTaperFast(uint32_t index) const noexcept
+    {
+        return (index < paramCount.load(std::memory_order_acquire)) ? (*targets)[index].taper : ParamTaper::Linear;
+    }
+
+    RecallClass ParamStore::getRecallClassFast(uint32_t index) const noexcept
+    {
+        return (index < paramCount.load(std::memory_order_acquire)) ? (*targets)[index].recallClass : RecallClass::Mix;
+    }
+
+    ParamScope ParamStore::getScopeFast(uint32_t index) const noexcept
+    {
+        return (index < paramCount.load(std::memory_order_acquire)) ? (*targets)[index].scope : ParamScope::Sys;
+    }
+
+    int ParamStore::getScopeIndex1BasedFast(uint32_t index) const noexcept
+    {
+        return (index < paramCount.load(std::memory_order_acquire)) ? static_cast<int>((*targets)[index].index1Based) : 0;
     }
 
     void ParamStore::syncValueWithoutApply(uint32_t index,

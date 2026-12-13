@@ -12,6 +12,7 @@
 #include "Graph/GraphCompiler.h"
 #include "Graph/MixerBusBank.h"
 #include "Params/ParamStore.h"
+#include "Params/SnapshotEngine.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
 #include <atomic>
@@ -59,6 +60,11 @@ namespace dsd
         ParamStore& getParamStore() noexcept { return paramStore; }
         const ParamStore& getParamStore() const noexcept { return paramStore; }
 
+        SnapshotEngine& getSnapshotEngine() noexcept { return snapshotEngine; }
+        const SnapshotEngine& getSnapshotEngine() const noexcept { return snapshotEngine; }
+
+        uint64_t getProcessedSampleCount() const noexcept { return processedSamplePos.load(std::memory_order_acquire); }
+
         EnginePerformanceStats& getPerformanceStats() noexcept { return perfStats; }
 
         // Distribution of callback processing time vs. deadline (p95 / p99).
@@ -87,6 +93,10 @@ namespace dsd
         uint64_t getActivePlanVersion() const noexcept { return activePlanVersion.load(std::memory_order_acquire); }
         size_t getRetiredPlanCount() const { return planReclaimer.getRetiredCount(); }
 
+        uint64_t allocateNextPlanVersion() noexcept { return nextPlanVersion.fetch_add(1, std::memory_order_relaxed); }
+        ExecutionPlan* swapExecutionPlanFromAudioThread(ExecutionPlan* newPlan) noexcept;
+        void retireOldExecutionPlanNonRt(ExecutionPlan* oldPlan);
+
         template <typename Fn>
         void withActiveExecutionPlan(Fn&& fn) const
         {
@@ -111,6 +121,7 @@ namespace dsd
         {
             outputManager.reclaimRetiredSinks();
             channelManager.reclaimRetiredSources();
+            snapshotEngine.reclaimRetiredSnapshots(*this);
             planReclaimer.reclaimReady();
             pollAppCaptureRebindIfDue(500);
         }
@@ -133,7 +144,9 @@ namespace dsd
         OutputManager  outputManager;
         MixerBusBank   busBank;
         ParamStore     paramStore;
+        SnapshotEngine snapshotEngine;
         std::atomic<bool> v2GraphActive{false};
+        std::atomic<uint64_t> processedSamplePos{0};
 
         EnginePerformanceStats perfStats;
         std::atomic<bool> pdcEnabled{false};

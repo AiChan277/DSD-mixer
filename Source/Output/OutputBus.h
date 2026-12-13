@@ -47,6 +47,7 @@ namespace dsd
         void setDeviceChannelOffset(int offset) noexcept { deviceChannelOffset.store(offset, std::memory_order_relaxed); }
 
         void setFaderDb(float db) noexcept;
+        void setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain = false) noexcept;
         float getFaderDb() const noexcept { return faderDb.load(std::memory_order_relaxed); }
 
         void setMute(bool isMuted) noexcept { mute.store(isMuted, std::memory_order_relaxed); }
@@ -80,6 +81,8 @@ namespace dsd
         std::atomic<bool> monitor{false};
 
         GainProcessor faderProcessor;
+        AtomicRampTarget faderRampTarget;
+        uint32_t lastFaderRampGen{0};
         LinearSwitchRamp muteRamp;
         MeterProcessor meterProcessor;
         MeterValues meterValues;

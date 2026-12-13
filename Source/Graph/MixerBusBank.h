@@ -67,6 +67,7 @@ namespace dsd
         void setName(const std::string& n) { name = n; }
 
         void setFaderDb(float db) noexcept;
+        void setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain = false) noexcept;
         float getFaderDb() const noexcept { return faderDb.load(std::memory_order_relaxed); }
 
         void setVcaOffsetDb(float db) noexcept { vcaOffsetDb.store(db, std::memory_order_relaxed); }
@@ -107,6 +108,9 @@ namespace dsd
         std::atomic<bool>  mute{false};
 
         GainProcessor faderProcessor;
+        AtomicRampTarget faderRampTarget;
+        uint32_t lastFaderRampGen{0};
+        float lastAppliedVcaDb{0.0f};
         LinearSwitchRamp muteRamp;
         PluginRack pluginRack;
         TruePeakLimiter limiter;
@@ -179,7 +183,13 @@ namespace dsd
         void setSourceIndex(int idx) noexcept { sourceIndex.store(std::max(0, idx), std::memory_order_relaxed); }
         int getSourceIndex() const noexcept { return sourceIndex.load(std::memory_order_relaxed); }
 
-        void setLevelDb(float db) noexcept { levelDb.store(std::clamp(db, MIN_FADER_DB, MAX_FADER_DB), std::memory_order_relaxed); }
+        void setLevelDb(float db) noexcept { setLevelDbWithRamp(db, -1.0f, false); }
+        void setLevelDbWithRamp(float db, float rampMs, bool rampInDbDomain = false) noexcept
+        {
+            const float clamped = std::clamp(db, MIN_FADER_DB, MAX_FADER_DB);
+            levelDb.store(clamped, std::memory_order_relaxed);
+            levelRampTarget.store(clamped, rampMs, rampInDbDomain);
+        }
         float getLevelDb() const noexcept { return levelDb.load(std::memory_order_relaxed); }
 
         void setDimEnabled(bool d) noexcept { dimEnabled.store(d, std::memory_order_relaxed); }
@@ -222,6 +232,10 @@ namespace dsd
         std::atomic<int> targetOutputIndex{-1};
 
         GainProcessor levelProcessor;
+        AtomicRampTarget levelRampTarget;
+        uint32_t lastLevelRampGen{0};
+        bool lastDimEnabled{false};
+        float lastDimDb{-20.0f};
         LinearSwitchRamp muteRamp;
         LinearSwitchRamp monoRamp;
         LinearSwitchRamp phaseRamp;
