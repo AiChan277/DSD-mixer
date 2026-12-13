@@ -19,6 +19,7 @@
 #include "Output/OutputManager.h"
 #include "Session/SessionManager.h"
 #include "Session/SessionMigrator.h"
+#include "Session/AutosaveManager.h"
 #include "Plugin/PluginRack.h"
 #include <thread>
 #include "Audio/AudioEngine.h"
@@ -5162,6 +5163,134 @@ void testPerChannelDelaySampleExactAndClickFree()
               << worstRatio << "x < 1.5x)." << std::endl;
 }
 
+void testAutosaveAndCrashRestore()
+{
+    std::cout << "[TEST] M2-08 Autosave (30 s / isolated atomic write) and process-kill crash restore..." << std::endl;
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m208_autosave_test");
+    tmpDir.deleteRecursively();
+    CHECK(tmpDir.createDirectory());
+
+    // 1. Unit test: crash leaves sentinel + recovery_pending.dsd safe even across intervening saves
+    {
+        dsd::AutosaveManager mgr(tmpDir.getChildFile("unit_sub"));
+        dsd::AudioEngine eng1;
+        dsd::AudioDeviceManager devMgr;
+        eng1.getChannelManager().getChannel(0)->setName("CrashedMic");
+        eng1.getChannelManager().getChannel(0)->setFaderDb(-8.5f);
+
+        mgr.markSessionStarted();
+        CHECK(mgr.saveAutosaveNow(eng1, devMgr));
+        CHECK(mgr.hasRecoverableAutosave()); // no markCleanShutdown() -> unclean termination simulated
+
+        dsd::AutosaveManager nextRun(tmpDir.getChildFile("unit_sub"));
+        CHECK(nextRun.hasRecoverableAutosave());
+        CHECK(nextRun.stageRecoveryIfNeeded());
+        CHECK(nextRun.hasStagedRecovery());
+        nextRun.markSessionStarted();
+
+        // New session writes fresh blank state while recovery prompt is open -> must not clobber staged recovery
+        dsd::AudioEngine blankEng;
+        CHECK(nextRun.saveAutosaveNow(blankEng, devMgr));
+
+        dsd::AudioEngine restoredEng;
+        CHECK(nextRun.restoreStagedRecovery(restoredEng, devMgr));
+        CHECK(restoredEng.getChannelManager().getChannel(0)->getName() == "CrashedMic");
+        CHECK(std::abs(restoredEng.getChannelManager().getChannel(0)->getFaderDb() - (-8.5f)) < 1.0e-4f);
+
+        nextRun.markCleanShutdown();
+        CHECK(!nextRun.hasRecoverableAutosave());
+    }
+
+    // 2. Real subprocess kill test using DSD Mixer.exe (R-16 safe via --isolated --autosave-dir)
+    const juce::File dsdMixerExe(juce::String(DSD_MIXER_EXE_PATH));
+    CHECK(dsdMixerExe.existsAsFile());
+
+    const juce::File procAutosaveDir = tmpDir.getChildFile("proc_autosave");
+    const juce::File seedSession = tmpDir.getChildFile("seed_session.dsd");
+    {
+        dsd::AudioEngine seedEng;
+        dsd::AudioDeviceManager devMgr;
+        auto* ch0 = seedEng.getChannelManager().getChannel(0);
+        ch0->setName("KilledSessionVocal");
+        ch0->setFaderDb(-11.5f);
+        ch0->setHpfEnabled(true);
+        ch0->setHpfFrequencyHz(160.0f);
+        ch0->setHpfSlopeDbPerOct(18);
+        ch0->setDelayMs(42.0f);
+        CHECK(dsd::SessionManager::saveSessionToFile(seedSession, seedEng, devMgr));
+    }
+
+    juce::ChildProcess proc1;
+    CHECK(proc1.start(juce::StringArray{
+        dsdMixerExe.getFullPathName(),
+        "--isolated",
+        "--autosave-dir=" + procAutosaveDir.getFullPathName(),
+        "--autosave-interval-ms=200",
+        "--load-session=" + seedSession.getFullPathName()
+    }));
+
+    const juce::File autosaveFile = procAutosaveDir.getChildFile("autosave.dsd");
+    const juce::File sentinelFile = procAutosaveDir.getChildFile("active.sentinel");
+    bool autosavedReady = false;
+    for (int i = 0; i < 100 && !autosavedReady; ++i)
+    {
+        if (sentinelFile.existsAsFile() && autosaveFile.existsAsFile()
+            && !procAutosaveDir.getChildFile("autosave.dsd.tmp").existsAsFile())
+        {
+            const auto parsed = juce::JSON::parse(autosaveFile);
+            if (parsed.isObject() && parsed["channels"].isArray())
+                autosavedReady = true;
+        }
+        if (!autosavedReady)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(autosavedReady);
+
+    // Kill Run 1 hard (no clean shutdown) and remove seed file so Run 2 cannot reload it directly
+    proc1.kill();
+    CHECK(proc1.waitForProcessToFinish(5000));
+    CHECK(sentinelFile.existsAsFile());
+    CHECK(seedSession.deleteFile());
+
+    // Launch Run 2 fresh (no --load-session); offers autosave recovery & restores
+    juce::ChildProcess proc2;
+    CHECK(proc2.start(juce::StringArray{
+        dsdMixerExe.getFullPathName(),
+        "--isolated",
+        "--autosave-dir=" + procAutosaveDir.getFullPathName(),
+        "--autosave-interval-ms=200",
+        "--recovery-action=restore",
+        "--quit-after=2"
+    }));
+    CHECK(proc2.waitForProcessToFinish(15000));
+    CHECK(proc2.getExitCode() == 0);
+
+    // Run 2 shut down cleanly -> sentinel & staged file cleared, recovery logged, restored state preserved
+    CHECK(!sentinelFile.existsAsFile());
+    CHECK(!procAutosaveDir.getChildFile("recovery_pending.dsd").existsAsFile());
+    const juce::String logText = procAutosaveDir.getChildFile("autosave.log").loadFileAsString();
+    CHECK(logText.contains("Recovery offered"));
+    CHECK(logText.contains("Restored autosaved session"));
+    CHECK(logText.contains("Clean shutdown"));
+
+    dsd::AudioEngine verifiedEng;
+    dsd::AudioDeviceManager verifiedDevMgr;
+    CHECK(dsd::SessionManager::loadSessionFromFile(autosaveFile, verifiedEng, verifiedDevMgr));
+    const auto* vCh0 = verifiedEng.getChannelManager().getChannel(0);
+    CHECK(vCh0 != nullptr);
+    CHECK(vCh0->getName() == "KilledSessionVocal");
+    CHECK(std::abs(vCh0->getFaderDb() - (-11.5f)) < 1.0e-4f);
+    CHECK(vCh0->getHpfEnabled());
+    CHECK(std::abs(vCh0->getHpfFrequencyHz() - 160.0f) < 1.0e-4f);
+    CHECK(vCh0->getHpfSlopeDbPerOct() == 18);
+    CHECK(std::abs(vCh0->getDelayMs() - 42.0f) < 1.0e-4f);
+
+    tmpDir.deleteRecursively();
+    std::cout << "[PASS] M2-08 Autosave and killed-process crash restore verified end-to-end." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5226,6 +5355,7 @@ int main()
     testVariableHpfButterworth4Slopes5Freqs();
     testSessionSchema2AndV12Migration();
     testPerChannelDelaySampleExactAndClickFree();
+    testAutosaveAndCrashRestore();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

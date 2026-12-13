@@ -3,6 +3,7 @@
 #include "Audio/MultiDeviceManager.h"
 #include "Plugin/PluginManager.h"
 #include "Session/AppSettings.h"
+#include "Session/SessionManager.h"
 #include "UI/MainView.h"
 #include "UI/SnapshotGallery.h"
 #include "Session/SceneManager.h"
@@ -10,14 +11,40 @@
 
 namespace dsd
 {
+    namespace
+    {
+        juce::String extractArgValue(const juce::StringArray& args, const juce::String& prefix)
+        {
+            for (const auto& arg : args)
+            {
+                if (arg.startsWith(prefix))
+                    return arg.fromFirstOccurrenceOf(prefix, false, false).unquoted();
+            }
+            return {};
+        }
+    } // namespace
+
     void DSDApplication::initialise(const juce::String& commandLine)
     {
+        appAlive->store(true, std::memory_order_release);
+
+        const auto args = getCommandLineParameterArray();
         juce::File snapshotOutDir;
-        const bool isSnapshotMode = SnapshotGallery::parseOutputDirectory(getCommandLineParameterArray(), snapshotOutDir);
+        const bool isSnapshotMode = SnapshotGallery::parseOutputDirectory(args, snapshotOutDir);
         snapshotModeActive = isSnapshotMode;
+        isolatedModeActive = args.contains("--isolated");
+
+        const juce::String autosaveDirArg = extractArgValue(args, "--autosave-dir=");
+        const juce::String intervalArg    = extractArgValue(args, "--autosave-interval-ms=");
+        const juce::String loadSessionArg = extractArgValue(args, "--load-session=");
+        const juce::String recoveryArg    = extractArgValue(args, "--recovery-action=").toLowerCase();
+
+        if (intervalArg.isNotEmpty())
+            autosaveIntervalMs = juce::jmax(100, intervalArg.getIntValue());
 
         // 0. Crash reports go to %APPDATA%\DSDMixer\crashes
-        installCrashReporter();
+        if (!isolatedModeActive)
+            installCrashReporter();
 
         // 1. Initialize application preferences
         auto& settings = AppSettings::getInstance();
@@ -25,13 +52,13 @@ namespace dsd
         // 2. Create Audio Engine
         audioEngine = std::make_unique<AudioEngine>();
 
-        // 2b. Restore scene memory saved by the previous run (skipped in snapshot mode for determinism)
-        if (!isSnapshotMode)
+        // 2b. Restore scene memory saved by the previous run (skipped in snapshot / isolated mode)
+        if (!isSnapshotMode && !isolatedModeActive)
             SceneManager::getInstance().loadFromFile(SceneManager::getDefaultFile());
 
-        // 3. Create and initialise Audio Device Manager (deterministic reference device in snapshot mode)
+        // 3. Create and initialise Audio Device Manager (deterministic reference device in snapshot / isolated mode)
         deviceManager = std::make_unique<AudioDeviceManager>();
-        if (isSnapshotMode)
+        if (isSnapshotMode || isolatedModeActive)
         {
             deviceManager->initializeForSnapshot();
         }
@@ -45,19 +72,27 @@ namespace dsd
             MultiDeviceManager::getInstance().initialize(deviceManager->getJuceManager());
         }
 
-        // 5. Auto-scan VST3 plugins in the background (skipped in snapshot mode to avoid scan status races)
-        if (!isSnapshotMode)
+        // 5. Auto-scan VST3 plugins in the background (skipped in snapshot / isolated mode)
+        if (!isSnapshotMode && !isolatedModeActive)
             PluginManager::getInstance().startBackgroundAutoScan();
 
         // 6. Register audio engine as the real-time device callback
-        if (!isSnapshotMode)
+        if (!isSnapshotMode && !isolatedModeActive)
             deviceManager->addAudioCallback(audioEngine.get());
 
-        // 7. Create and start DSD Control Server for remote control surfaces (Samsung A9)
+        // 6b. Optional initial session load via CLI
+        if (!isSnapshotMode && loadSessionArg.isNotEmpty())
+        {
+            const juce::File sessionFile(loadSessionArg);
+            if (sessionFile.existsAsFile())
+                SessionManager::loadSessionFromFile(sessionFile, *audioEngine, *deviceManager);
+        }
+
+        // 7. Create and start DSD Control Server for remote control surfaces (skipped in isolated mode)
         const int serverPort = settings.getRemoteServerPort();
         controlServer = std::make_unique<control::ControlServer>(*audioEngine, serverPort);
 
-        if (isSnapshotMode || settings.getStartRemoteServerAuto())
+        if (!isolatedModeActive && (isSnapshotMode || settings.getStartRemoteServerAuto()))
         {
             std::string bindHost = isSnapshotMode
                 ? control::ControlServer::getDefaultLanBindAddress()
@@ -77,6 +112,63 @@ namespace dsd
 
         // 9. Initialize System Tray Integration
         systemTray = std::make_unique<DSDSystemTray>(*mainWindow, controlServer.get());
+
+        // 9b. Autosave + crash recovery setup (ARCHIVE section 10, skipped in --snapshot)
+        if (!isSnapshotMode)
+        {
+            const juce::File autosaveDir = autosaveDirArg.isNotEmpty()
+                ? juce::File(autosaveDirArg)
+                : AutosaveManager::getDefaultDirectory();
+            autosaveManager = std::make_unique<AutosaveManager>(autosaveDir);
+
+            const bool hasRecovery = autosaveManager->stageRecoveryIfNeeded();
+            autosaveManager->markSessionStarted();
+
+            if (hasRecovery)
+            {
+                if (recoveryArg == "restore")
+                {
+                    applyRecoveredSession();
+                    startTimer(autosaveIntervalMs);
+                }
+                else if (recoveryArg == "discard")
+                {
+                    autosaveManager->discardStagedRecovery();
+                    startTimer(autosaveIntervalMs);
+                }
+                else
+                {
+                    auto aliveToken = appAlive;
+                    juce::MessageManager::callAsync([this, aliveToken]()
+                    {
+                        if (!aliveToken->load(std::memory_order_acquire) || autosaveManager == nullptr)
+                            return;
+
+                        juce::AlertWindow::showOkCancelBox(
+                            juce::MessageBoxIconType::QuestionIcon,
+                            "Recover Unsaved Session",
+                            "DSD Mixer did not shut down cleanly on the previous run. Restore the autosaved session?",
+                            "Restore",
+                            "Discard",
+                            mainWindow.get(),
+                            juce::ModalCallbackFunction::create([this, aliveToken](int result)
+                            {
+                                if (!aliveToken->load(std::memory_order_acquire) || autosaveManager == nullptr)
+                                    return;
+                                if (result == 1)
+                                    applyRecoveredSession();
+                                else
+                                    autosaveManager->discardStagedRecovery();
+                                startTimer(autosaveIntervalMs);
+                            }));
+                    });
+                }
+            }
+            else
+            {
+                startTimer(autosaveIntervalMs);
+            }
+        }
 
         // Smoke-test mode: `--quit-after=<seconds>` runs normally (message loop,
         // audio device, timers) and then quits through the normal shutdown path.
@@ -118,8 +210,39 @@ namespace dsd
         }
     }
 
+    void DSDApplication::applyRecoveredSession()
+    {
+        if (autosaveManager == nullptr || audioEngine == nullptr || deviceManager == nullptr)
+            return;
+
+        if (autosaveManager->restoreStagedRecovery(*audioEngine, *deviceManager))
+        {
+            if (mainWindow != nullptr)
+            {
+                if (auto* mv = dynamic_cast<MainView*>(mainWindow->getContentComponent()))
+                    mv->updateAllUI();
+            }
+            autosaveManager->saveAutosaveNow(*audioEngine, *deviceManager);
+        }
+    }
+
+    void DSDApplication::timerCallback()
+    {
+        if (autosaveManager != nullptr && audioEngine != nullptr && deviceManager != nullptr)
+            autosaveManager->saveAutosaveNow(*audioEngine, *deviceManager);
+    }
+
     void DSDApplication::shutdown()
     {
+        appAlive->store(false, std::memory_order_release);
+        stopTimer();
+
+        if (autosaveManager != nullptr)
+        {
+            autosaveManager->markCleanShutdown();
+            autosaveManager.reset();
+        }
+
         systemTray.reset();
 
         if (controlServer != nullptr)
@@ -133,7 +256,7 @@ namespace dsd
         if (deviceManager != nullptr)
         {
             deviceManager->getJuceManager().removeChangeListener(this);
-            if (!snapshotModeActive)
+            if (!snapshotModeActive && !isolatedModeActive)
             {
                 if (auto deviceXml = deviceManager->createStateXml())
                     AppSettings::getInstance().setAudioDeviceSetupXml(*deviceXml);
@@ -152,7 +275,8 @@ namespace dsd
 
     void DSDApplication::changeListenerCallback(juce::ChangeBroadcaster* source)
     {
-        if (!snapshotModeActive && deviceManager != nullptr && source == &deviceManager->getJuceManager())
+        if (!snapshotModeActive && !isolatedModeActive
+            && deviceManager != nullptr && source == &deviceManager->getJuceManager())
         {
             if (auto deviceXml = deviceManager->createStateXml())
                 AppSettings::getInstance().setAudioDeviceSetupXml(*deviceXml);
