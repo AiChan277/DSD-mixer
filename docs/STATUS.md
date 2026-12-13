@@ -11,7 +11,7 @@
 
 | Milestone | State | Report |
 |---|---|---|
-| M0 Housekeeping and quick fixes | ready for review (gallery baselines awaiting owner approval) | [M0-report.md](phases/M0-report.md) |
+| M0 Housekeeping and quick fixes | waiting for baseline approval (M0-03 unticked pending PR review) | [M0-report.md](phases/M0-report.md) |
 | M1 Defect fixes | not started | |
 | M2 Engine graph and parameter store | not started | |
 | M3 Preset Switcher and network control | not started | |
