@@ -73,7 +73,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M1-07 Remote authentication hardening** (B3, CTRL SEC-1, SEC-4, SEC-5). Bind to the chosen
   interface, reject empty and weak PINs, constant-time compare, lockout, failed-attempt log. Accept:
   `ControlProtocolTests` cases for each rule; existing cases still pass.
-- [ ] **M1-08 Meter integration** (B8, BCAST 4.3 sample peak). Time-based ballistics. Accept: identical
+- [x] **M1-08 Meter integration** (B8, BCAST 4.3 sample peak). Time-based ballistics. Accept: identical
   readings (+/- 0.05 dB) at 64, 128, 256, 512 samples for tone and pink noise.
 - [ ] **M1-09 App capture rebind** (B10). Rebind by exe name when the process appears later. Accept: test
   with a dummy process started after session load.

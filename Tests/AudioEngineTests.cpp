@@ -411,6 +411,127 @@ void testMeterProcessor()
     std::cout << "[PASS] MeterProcessor tests passed." << std::endl;
 }
 
+void testMeterTimeBasedBallisticsBlockSizeInvariant()
+{
+    std::cout << "Testing M1-08: Time-based IEC 60268-18 ballistics (+/- 0.05 dB) at 64/128/256/512 for tone and pink noise..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kTotalSamples = 512 * 190; // 97280 samples (~2.03 s, divisible by 64, 128, 256, 512)
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    const int blockSizes[] = {64, 128, 256, 512};
+
+    // 1. Pre-generate deterministic 1 kHz -12 dBFS sine tone & Paul Kellet pink noise
+    std::vector<float> tone(kTotalSamples);
+    std::vector<float> pink(kTotalSamples);
+    {
+        const float amp = std::pow(10.0f, -12.0f / 20.0f);
+        double phase = 0.0;
+        const double inc = 2.0 * 3.14159265358979323846 * 1000.0 / kSampleRate;
+
+        // Deterministic Paul Kellet pink noise filter over uniform white noise
+        uint64_t rngState = 0x5EED108ULL;
+        double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0;
+
+        for (int i = 0; i < kTotalSamples; ++i)
+        {
+            tone[i] = amp * static_cast<float>(std::sin(phase));
+            phase += inc;
+
+            rngState = rngState * 6364136223846793005ULL + 1442695040888963407ULL;
+            const double white = (static_cast<double>(rngState >> 33) / 1073741824.0) - 1.0;
+            b0 = 0.99886 * b0 + white * 0.0555179;
+            b1 = 0.99332 * b1 + white * 0.0750759;
+            b2 = 0.96900 * b2 + white * 0.1538520;
+            b3 = 0.86650 * b3 + white * 0.3104856;
+            b4 = 0.55000 * b4 + white * 0.5329522;
+            b5 = -0.7616 * b5 - white * 0.0168980;
+            const double pinkRaw = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
+            b6 = white * 0.115926;
+            pink[i] = static_cast<float>(std::clamp(pinkRaw, -0.95, 0.95));
+        }
+    }
+
+    auto toDb = [](float lin) -> double
+    {
+        return 20.0 * std::log10(std::max<double>(lin, 1.0e-12));
+    };
+
+    auto verifySignalAcrossBlockSizes = [&](const std::vector<float>& sig, const char* label)
+    {
+        double refPeakDb = 0.0;
+        double refRmsDb = 0.0;
+        double refHoldDb = 0.0;
+        bool haveRef = false;
+
+        for (int blockSize : blockSizes)
+        {
+            dsd::MeterProcessor meter;
+            meter.prepare(kSampleRate);
+            dsd::MeterValues mv;
+
+            for (int off = 0; off < kTotalSamples; off += blockSize)
+                meter.processBlock(sig.data() + off, sig.data() + off, blockSize, mv);
+
+            const double peakDb = toDb(mv.peakL.load());
+            const double rmsDb  = toDb(mv.rmsL.load());
+            const double holdDb = toDb(mv.peakHoldL.load());
+
+            if (!haveRef)
+            {
+                refPeakDb = peakDb;
+                refRmsDb  = rmsDb;
+                refHoldDb = holdDb;
+                haveRef = true;
+            }
+            else
+            {
+                CHECK(std::abs(peakDb - refPeakDb) <= 0.05);
+                CHECK(std::abs(rmsDb  - refRmsDb)  <= 0.05);
+                CHECK(std::abs(holdDb - refHoldDb) <= 0.05);
+            }
+        }
+        std::cout << "  " << label << ": peak=" << refPeakDb << " dBFS, rms=" << refRmsDb
+                  << " dBFS, hold=" << refHoldDb << " dBFS (all within +/- 0.05 dB across 64..512)" << std::endl;
+    };
+
+    verifySignalAcrossBlockSizes(tone, "1 kHz -12 dBFS tone");
+    verifySignalAcrossBlockSizes(pink, "Pink noise");
+
+    // 2. Verify IEC 60268-18 ballistics: 2.0 s peak hold + 20 dB / 1.7 s logarithmic fall
+    {
+        dsd::MeterProcessor meter;
+        meter.prepare(kSampleRate);
+        dsd::MeterValues mv;
+
+        std::vector<float> impulse(256, 0.0f);
+        impulse[0] = 0.5f; // -6.0206 dBFS
+        meter.processBlock(impulse.data(), impulse.data(), 256, mv);
+        const float initialHold = mv.peakHoldL.load();
+        CHECK(std::abs(initialHold - 0.5f) < 1.0e-5f);
+
+        // Process silence for 1.7 s while hold is active: sample peak falls 20 dB, peakHold stays at 0.5f
+        std::vector<float> silence(256, 0.0f);
+        const int blocks17s = static_cast<int>((1.7 * kSampleRate - 255.0) / 256.0);
+        for (int b = 0; b < blocks17s; ++b)
+            meter.processBlock(silence.data(), silence.data(), 256, mv);
+
+        const double peakDropDb = toDb(mv.peakL.load()) - toDb(0.5f);
+        CHECK(std::abs(peakDropDb - (-20.0)) < 0.2);
+        CHECK(std::abs(mv.peakHoldL.load() - 0.5f) < 1.0e-5f); // still held during 2.0 s hold
+
+        // Advance past 2.0 s hold + another 1.7 s fall: peakHold drops -20 dB (not linearly to 0!)
+        const int blocks2sPlus17s = static_cast<int>(((0.3 + 1.7) * kSampleRate) / 256.0);
+        for (int b = 0; b < blocks2sPlus17s; ++b)
+            meter.processBlock(silence.data(), silence.data(), 256, mv);
+
+        const double holdDropDb = toDb(mv.peakHoldL.load()) - toDb(0.5f);
+        CHECK(std::abs(holdDropDb - (-20.0)) < 0.3);
+    }
+
+    (void)kTwoPi;
+    std::cout << "[PASS] M1-08 Time-based meter ballistics verified within +/- 0.05 dB across 64/128/256/512." << std::endl;
+}
+
 void test16x4RoutingAndOutputs()
 {
     std::cout << "[TEST] Running 16x4 Routing & Configurable Outputs tests..." << std::endl;
@@ -2297,9 +2418,9 @@ void testPreGainMetering()
     CHECK(postGain.peakL.load() > 0.40f);
     CHECK(postGain.peakL.load() > preGain.peakL.load() * 2.5f);
 
-    // Now test extreme cut: Gain = -60 dB
+    // Now test extreme cut: Gain = -60 dB (settle IEC 20 dB / 1.7 s meter decay > 5.5 s)
     ch.setGainDb(-60.0f);
-    for (int b = 0; b < kSettleBlocks; ++b)
+    for (int b = 0; b < 2200; ++b)
         ch.processBlock(devIn, 128);
 
     // Stage A Pre-Gain meter must STILL read ~0.12589f
@@ -2349,9 +2470,9 @@ void testGainAndFaderControls()
     CHECK(std::abs(postGain2 - 1.0f) < 0.05f);
     CHECK(std::abs(postFader2 - 0.5f * kCentrePan) < 0.05f);
 
-    // 3. Gain at -60 dB (silence)
+    // 3. Gain at -60 dB (silence; allow IEC 20 dB / 1.7 s meter fall to drop below -60 dBFS)
     ch.setGainDb(-60.0f);
-    for (int b = 0; b < kSettleBlocks; ++b)
+    for (int b = 0; b < 2200; ++b)
         ch.processBlock(devIn, 128);
     CHECK(ch.getMeterPostGain().peakL.load() < 0.001f);
     CHECK(ch.getMeterPostFader().peakL.load() < 0.001f);
@@ -2393,7 +2514,7 @@ void testOnOffVsMuteSemantics()
     CHECK(ch.getDisableOutput() == false);
     CHECK(ch.getMute() == true);
 
-    for (int b = 0; b < kSettleBlocks; ++b) // mute ramps down
+    for (int b = 0; b < 2200; ++b) // mute ramps down and IEC 20 dB / 1.7 s meter decays < -60 dBFS
         ch.processBlock(devIn, 128);
     // With Mute, PreGain is still active, but PostFader is 0.0f
     CHECK(ch.getMeterPreGain().peakL.load() > 0.4f);
@@ -2487,10 +2608,10 @@ void testPadDsp()
     CHECK(std::abs(preGainOff - 0.5f) < 0.02f);
     CHECK(std::abs(postGainOff - 0.5f) < 0.02f);
 
-    // 2. PAD ON: -20 dB attenuation (~0.1x linear, 0.5 * 0.1 = 0.05) settled after 3 ms crossfade
+    // 2. PAD ON: -20 dB attenuation (~0.1x linear, 0.5 * 0.1 = 0.05) settled after 3 ms crossfade & 20 dB/1.7 s meter decay
     // PRE-GAIN meter must STILL read raw input (~0.5f) before PAD!
     ch.setPadEnabled(true);
-    for (int b = 0; b < 3; ++b)
+    for (int b = 0; b < 750; ++b)
         ch.processBlock(devIn, 128);
 
     float preGainOn = ch.getMeterPreGain().peakL.load();
@@ -3495,6 +3616,7 @@ int main()
     testFaderTaperAndMinusInfinity();
     testPanProcessor();
     testMeterProcessor();
+    testMeterTimeBasedBallisticsBlockSizeInvariant();
     test16x4RoutingAndOutputs();
     testMulticoreScheduler();
     testSchedulerExactlyOnceStress();
