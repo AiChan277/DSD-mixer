@@ -12,8 +12,8 @@
 | Milestone | State | Report |
 |---|---|---|
 | M0 Housekeeping and quick fixes | waiting for baseline approval (M0-03 unticked pending PR review) | [M0-report.md](phases/M0-report.md) |
-| M1 Defect fixes | in progress | |
-| M2 Engine graph and parameter store | not started | |
+| M1 Defect fixes | complete | [M1-report.md](phases/M1-report.md) |
+| M2 Engine graph and parameter store | in progress | |
 | M3 Preset Switcher and network control | not started | |
 | M4 Audio backends and latency | not started | |
 | M5 Rust UI process (ADR-0010) | not started | |
