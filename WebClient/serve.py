@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 DSD Remote — Development HTTP Server
-Serves WebClient files with aggressive no-cache headers so Chrome on the
-Samsung A9 always fetches the latest assets without manual cache clearing.
+Serves WebClient files with aggressive no-cache headers so remote browsers
+always fetch the latest assets without manual cache clearing.
 
 Usage:
     python serve.py [port]      # default port: 8080
@@ -36,7 +36,7 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, format, *args):  # noqa: A002
         # Minimal log: method + path + status
-        print(f"  {self.command} {self.path}  →  {args[1]}")
+        print(f"  {self.command} {self.path}  ->  {args[1]}")
 
 
 class ReusableTCPServer(socketserver.TCPServer):

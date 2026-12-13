@@ -2,91 +2,125 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
-    <meta name="theme-color" content="#000000">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#121417">
     <link rel="manifest" href="manifest.json">
-    <title>DSD Remote — Instrument Surface</title>
-    <link rel="stylesheet" href="style.css?v=0.1.2">
+    <title>DSD Mixer — Remote Control</title>
+    <link rel="stylesheet" href="tokens.css">
+    <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div id="app">
-        <!-- Compact Hardware Header Bar -->
         <header class="top-bar">
-            <div class="brand-section">
-                <span class="brand-logo">DSD Mixer</span>
-                <span class="brand-subtitle">VIRTUAL DIGITAL CONSOLE</span>
-                <span class="brand-version" id="brand-version">v0.1.2</span>
+            <div class="brand-group">
+                <span class="brand-mark">DSD Mixer</span>
+                <span class="preset-pill" id="active-preset-pill">Preset: --</span>
+                <span class="badge-live hidden" id="badge-live">LIVE</span>
+                <span class="badge-rec hidden" id="badge-rec">REC</span>
+                <span class="badge-alarm hidden" id="badge-alarm">ALARM</span>
             </div>
 
-            <!-- Status Indicator & Action Tools -->
-            <div class="top-actions">
-                <div class="status-pill" onclick="openConnectionModal()" style="cursor: pointer;" title="Connection Status">
-                    <div class="status-dot" id="status-dot"></div>
-                    <span class="transport-badge" id="transport-badge">Wi-Fi</span>
-                    <span id="status-text">OFFLINE</span>
-                    <span class="latency-label" id="latency-label">-- ms</span>
+            <div class="telemetry-group">
+                <span class="mono-stat" id="stat-lufs" title="Stream Bus Short-Term Loudness">LUFS --.-</span>
+                <span class="mono-stat" id="stat-dsp" title="Engine DSP Load">DSP --.-%</span>
+                <span class="mono-stat" id="stat-latency" title="WebSocket Ping Latency">RTT -- ms</span>
+            </div>
+
+            <div class="controls-group">
+                <div class="segmented" role="group" aria-label="Layout mode">
+                    <button type="button" class="seg-btn active" id="mode-tablet-btn">Tablet</button>
+                    <button type="button" class="seg-btn" id="mode-deck-btn">Deck</button>
                 </div>
 
-                <button class="icon-btn" id="fullscreen-btn" title="Toggle Fullscreen">⛶</button>
-                <button class="icon-btn" onclick="openConnectionModal()" title="Settings & Connection">⚙</button>
+                <button type="button" class="status-pill" id="open-connect-btn" title="Remote Connection">
+                    <span class="status-dot" id="status-dot"></span>
+                    <span id="status-text">OFFLINE</span>
+                    <span class="role-badge" id="role-badge"></span>
+                </button>
+
+                <button type="button" class="icon-btn" id="fullscreen-btn" title="Toggle Fullscreen">FULL</button>
             </div>
         </header>
 
-        <!-- 4x4 Stream Deck 16-Channel Surface -->
-        <main class="deck-container">
-            <div class="deck-grid" id="deck-grid">
-                <!-- 16 Channel Tiles rendered dynamically -->
+        <section class="preset-actions-bar">
+            <div class="preset-grid" id="preset-grid"></div>
+            <div class="action-buttons" id="action-buttons">
+                <button type="button" class="action-btn" id="btn-mute-mic">MUTE MIC</button>
+                <button type="button" class="action-btn" id="btn-cough">COUGH</button>
+                <button type="button" class="action-btn" id="btn-brb">BRB</button>
+                <button type="button" class="action-btn" id="btn-talkback">TALKBACK</button>
+                <button type="button" class="action-btn" id="btn-rec">REC</button>
             </div>
+        </section>
+
+        <section class="bank-strip-bar">
+            <div class="bank-tabs" id="bank-tabs"></div>
+            <div class="loudness-strip" id="loudness-strip">
+                <span class="loudness-label">STREAM / MASTER LOUDNESS</span>
+                <span class="mono-stat" id="loud-m">M --.- LUFS</span>
+                <span class="mono-stat" id="loud-i">I --.- LUFS</span>
+                <span class="mono-stat" id="loud-tp">TP --.- dBTP</span>
+            </div>
+        </section>
+
+        <main class="surface-main" id="surface-main">
+            <div class="fader-bank" id="fader-bank"></div>
+            <div class="deck-grid hidden" id="deck-grid"></div>
         </main>
+
+        <footer class="status-footer">
+            <span id="footer-message">Ready for DSDCP v2 pairing</span>
+            <span class="mono-stat" id="footer-server">ws://127.0.0.1:9100</span>
+        </footer>
     </div>
 
-    <!-- Connection & PIN Pairing Modal -->
     <div class="modal-overlay hidden" id="connection-modal">
         <div class="modal-box">
             <div class="modal-header">
-                <span class="modal-title">DSD Mixer Connection</span>
-                <button class="modal-close-btn" onclick="hideConnectionModal()">✕</button>
+                <span class="modal-title">Remote Control Connection</span>
+                <button type="button" class="modal-close-btn" id="close-connect-btn">Close</button>
             </div>
             <div class="modal-body">
-                <!-- Transport Mode Selector -->
                 <div class="input-group">
-                    <label class="input-label">Connection Transport</label>
-                    <div class="transport-selector">
-                        <button type="button" class="transport-btn active" id="transport-wifi-btn" onclick="setTransportMode('wifi')">Wi-Fi (LAN)</button>
-                        <button type="button" class="transport-btn" id="transport-usb-btn" onclick="setTransportMode('usb')">USB (ADB Reverse)</button>
+                    <label class="input-label">Transport</label>
+                    <div class="segmented" style="width: 100%;">
+                        <button type="button" class="seg-btn active" id="transport-wifi-btn" style="flex:1;">Wi-Fi / LAN (wss/ws)</button>
+                        <button type="button" class="seg-btn" id="transport-usb-btn" style="flex:1;">USB (ADB Reverse)</button>
                     </div>
                 </div>
 
-                <div class="input-group" id="ws-url-group">
-                    <label class="input-label" for="ws-url-input" id="ws-url-label">Server WebSocket URL</label>
-                    <input type="text" class="text-input" id="ws-url-input" placeholder="ws://192.168.1.xxx:9100">
-                    <span class="input-hint" id="ws-url-hint">Enter your PC's LAN IP address shown in the desktop DSD Mixer REMOTE dialog.</span>
+                <div class="input-group">
+                    <label class="input-label" for="qr-input">QR Pairing JSON (optional)</label>
+                    <input type="text" class="text-input" id="qr-input" placeholder='{"url":"wss://...","fingerprint":"...","code":"..."}'>
                 </div>
 
                 <div class="input-group">
-                    <label class="input-label">6-Digit Pairing PIN</label>
-                    <div class="pin-inputs">
-                        <input type="tel" maxlength="1" class="pin-digit" autofocus>
-                        <input type="tel" maxlength="1" class="pin-digit">
-                        <input type="tel" maxlength="1" class="pin-digit">
-                        <input type="tel" maxlength="1" class="pin-digit">
-                        <input type="tel" maxlength="1" class="pin-digit">
-                        <input type="tel" maxlength="1" class="pin-digit">
-                    </div>
+                    <label class="input-label" for="ws-url-input">WebSocket URL</label>
+                    <input type="text" class="text-input" id="ws-url-input" placeholder="wss://192.168.1.100:9100">
                 </div>
 
-                <button class="primary-btn" id="connect-btn">CONNECT & SYNC</button>
+                <div class="input-group">
+                    <label class="input-label" for="pin-input">6-Digit PIN or One-Time Code</label>
+                    <input type="text" class="text-input" id="pin-input" placeholder="Enter PIN or pairing code">
+                </div>
+
+                <div class="input-group">
+                    <label class="input-label" for="fp-input">TLS Certificate Fingerprint (SHA-256)</label>
+                    <input type="text" class="text-input mono-stat" id="fp-input" placeholder="Populated from QR payload when using wss://">
+                </div>
+
+                <div class="modal-actions">
+                    <button type="button" class="action-btn" id="unpair-btn">Clear Paired Token</button>
+                    <button type="button" class="primary-btn" id="connect-btn">Connect</button>
+                </div>
             </div>
         </div>
     </div>
 
-    <!-- Scripts with Cache-Busting Version Query -->
-    <script src="dsdcp.js?v=0.1.2"></script>
-    <script src="app.js?v=0.1.2"></script>
+    <script src="dsdcp.js"></script>
+    <script src="app.js"></script>
 </body>
 </html>

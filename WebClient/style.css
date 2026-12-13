@@ -1,44 +1,4 @@
-/* ==========================================================================
-   DSD A9 Remote — VFD Instrument Display
-   Principle: THE TILE DOES NOT LIGHT UP. THE STATE LIGHTS UP.
-   Foundation: absolute black. Green = ON. Red = MUTED.
-   ========================================================================== */
-
-:root {
-    /* Foundation */
-    --black:            #000000;
-    --border-idle:      #222222;   /* nearly-black inactive border */
-    --border-hover:     #333333;
-
-    /* Text */
-    --text-name:        #cccccc;   /* channel name — neutral */
-    --text-dim:         #555555;   /* subdued / inactive labels */
-    --text-label:       #888888;   /* secondary labels */
-
-    /* DSD Amber accent (identity only) */
-    --amber:            #FFA000;
-    --amber-dim:        #7a4e00;
-
-    /* Active — ON */
-    --green:            #22c55e;
-    --green-dim:        #0d3320;   /* very dark green — barely visible bg tint */
-    --green-glow:       rgba(34, 197, 94, 0.18);
-
-    /* Muted — OFF */
-    --red:              #ef4444;
-    --red-dim:          #330f0f;
-    --red-glow:         rgba(239, 68, 68, 0.16);
-
-    /* Meter */
-    --meter-off:        #111111;
-    --meter-green:      #22c55e;
-    --meter-amber:      #eab308;
-    --meter-red:        #ef4444;
-
-    /* Typography */
-    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-    --font-mono: 'SF Mono', 'Fira Code', 'Consolas', 'Courier New', monospace;
-}
+/* DSD Mixer Web Client — Strict Token Shell Styling */
 
 * {
     box-sizing: border-box;
@@ -46,436 +6,570 @@
     padding: 0;
     user-select: none;
     -webkit-user-select: none;
-    -webkit-touch-callout: none;
-    -webkit-tap-highlight-color: transparent;
 }
 
 html, body {
     width: 100%;
     height: 100%;
-    overflow: hidden;
-    background: var(--black);
-    color: var(--text-name);
+    background: var(--shell-bg-base);
+    color: var(--shell-text-primary);
     font-family: var(--font-sans);
     font-size: 12px;
-    touch-action: none;
+    line-height: 1.35;
+    overflow: hidden;
 }
 
 #app {
     display: flex;
     flex-direction: column;
-    width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    background: var(--black);
-    overflow: hidden;
-    padding: 5px 8px 7px 8px;
-    gap: 4px;
+    width: 100%;
+    height: 100%;
+    padding: var(--grid-px) calc(var(--grid-px) * 2);
+    gap: var(--grid-px);
 }
 
-/* ==========================================================================
-   Header — Instrument Fascia
-   ========================================================================== */
+.mono-stat {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    color: var(--shell-text-secondary);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.hidden {
+    display: none !important;
+}
+
+/* Top Bar */
 .top-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 28px;
-    padding: 0 2px;
-    flex-shrink: 0;
-    border-bottom: 1px solid #1a1a1a;
+    gap: calc(var(--grid-px) * 2);
+    padding: var(--grid-px) calc(var(--grid-px) * 2);
+    background: var(--shell-bg-panel);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    flex-wrap: wrap;
 }
 
-.brand-section {
+.brand-group,
+.controls-group {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
+    gap: calc(var(--grid-px) * 2);
+    flex-wrap: wrap;
 }
 
-/* DSD brand — amber accent, otherwise plain */
-.brand-logo {
-    font-family: var(--font-sans);
-    font-weight: 900;
-    font-size: 13px;
-    letter-spacing: 0.5px;
-    color: var(--amber);
-    text-transform: uppercase;
+.telemetry-group {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
 }
 
-.brand-subtitle {
-    font-size: 8px;
+.brand-mark {
     font-weight: 700;
-    letter-spacing: 1.5px;
-    color: #444444;
-    text-transform: uppercase;
+    font-size: 14px;
+    color: var(--shell-accent);
+    letter-spacing: 0.02em;
 }
 
-.brand-version {
-    font-family: var(--font-mono);
-    font-size: 8px;
-    color: #444444;
-    letter-spacing: 0.3px;
+.preset-pill {
+    font-size: 12px;
+    color: var(--shell-text-primary);
+    background: var(--shell-bg-raised);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 2px 8px;
 }
 
-.top-actions {
-    display: flex;
+.badge-live,
+.badge-rec,
+.badge-alarm {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: var(--corner-radius-px);
+    border: 1px solid var(--shell-state-alarm);
+    color: var(--shell-state-alarm);
+    background: var(--shell-bg-base);
+}
+
+.segmented {
+    display: inline-flex;
+    background: var(--shell-bg-base);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    overflow: hidden;
+}
+
+.seg-btn {
+    background: transparent;
+    color: var(--shell-text-secondary);
+    border: none;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.seg-btn.active {
+    background: var(--shell-accent);
+    color: var(--shell-bg-base);
+}
+
+.status-pill,
+.icon-btn {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-}
-
-/* Status pill — minimal, black */
-.status-pill {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    background: var(--black);
-    border: 1px solid var(--border-idle);
-    border-radius: 2px;
-    padding: 3px 7px;
-    font-family: var(--font-mono);
-    font-size: 9px;
-    color: var(--text-dim);
+    background: var(--shell-bg-raised);
+    color: var(--shell-text-primary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
     cursor: pointer;
 }
 
 .status-dot {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: #3a1010;  /* dark red = offline indicator */
-    flex-shrink: 0;
+    background: var(--shell-text-disabled);
 }
 
 .status-dot.connected {
-    background: var(--green);
+    background: var(--shell-state-ok);
 }
 
-.transport-badge {
-    font-size: 8.5px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    color: var(--amber);
-    text-transform: uppercase;
+.status-dot.alarm {
+    background: var(--shell-state-alarm);
 }
 
-.latency-label {
-    font-size: 8.5px;
-    color: var(--text-dim);
+.role-badge {
+    font-family: var(--font-mono);
+    color: var(--shell-text-secondary);
+    font-size: 11px;
 }
 
-/* Minimal icon buttons */
-.icon-btn {
-    background: var(--black);
-    border: 1px solid var(--border-idle);
-    color: var(--text-dim);
-    width: 26px;
-    height: 26px;
-    border-radius: 2px;
+/* Preset Grid + Broadcast Actions */
+.preset-actions-bar {
     display: flex;
     align-items: center;
-    justify-content: center;
-    font-size: 11px;
+    justify-content: space-between;
+    gap: calc(var(--grid-px) * 2);
+    padding: var(--grid-px) calc(var(--grid-px) * 2);
+    background: var(--shell-bg-panel);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    flex-wrap: wrap;
+}
+
+.preset-grid {
+    display: flex;
+    align-items: center;
+    gap: var(--grid-px);
+    flex-wrap: wrap;
+}
+
+.preset-btn {
+    background: var(--shell-bg-raised);
+    color: var(--shell-text-primary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
 }
 
-.icon-btn:active {
-    border-color: #555555;
-    color: var(--text-name);
+.preset-btn.active {
+    background: var(--shell-accent);
+    color: var(--shell-bg-base);
+    border-color: var(--shell-accent);
 }
 
-/* ==========================================================================
-   Grid Container
-   ========================================================================== */
-.deck-container {
-    flex: 1;
+.action-buttons {
     display: flex;
-    width: 100%;
+    align-items: center;
+    gap: var(--grid-px);
+    flex-wrap: wrap;
+}
+
+.action-btn {
+    background: var(--shell-bg-raised);
+    color: var(--shell-text-primary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 6px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.action-btn.active-alarm {
+    border-color: var(--shell-state-alarm);
+    color: var(--shell-state-alarm);
+}
+
+.action-btn.active-warn {
+    border-color: var(--shell-state-warn);
+    color: var(--shell-state-warn);
+}
+
+.action-btn.disabled-state {
+    color: var(--shell-text-disabled);
+}
+
+/* Bank Bar & Loudness */
+.bank-strip-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--grid-px) * 2);
+    padding: var(--grid-px) calc(var(--grid-px) * 2);
+    background: var(--shell-bg-panel);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    flex-wrap: wrap;
+}
+
+.bank-tabs {
+    display: flex;
+    gap: var(--grid-px);
+    flex-wrap: wrap;
+}
+
+.bank-tab {
+    background: var(--shell-bg-base);
+    color: var(--shell-text-secondary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.bank-tab.active {
+    background: var(--shell-bg-raised);
+    color: var(--shell-accent);
+    border-color: var(--shell-accent);
+}
+
+.loudness-strip {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--grid-px) * 2);
+    flex-wrap: wrap;
+}
+
+.loudness-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--shell-text-secondary);
+}
+
+/* Main Mixing Workspace */
+.surface-main {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+
+.fader-bank {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(112px, 1fr));
+    gap: var(--grid-px);
+    height: 100%;
+    min-height: 300px;
+}
+
+.strip-card {
+    display: flex;
+    flex-direction: column;
+    background: var(--shell-bg-panel);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: calc(var(--grid-px) * 1.5);
+    gap: var(--grid-px);
+}
+
+.strip-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid var(--shell-line);
+    padding-bottom: 4px;
+}
+
+.strip-id {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--shell-text-secondary);
+}
+
+.strip-name {
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--shell-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.strip-buttons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--grid-px);
+}
+
+.mini-btn {
+    padding: 4px 2px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--shell-bg-raised);
+    color: var(--shell-text-secondary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    cursor: pointer;
+}
+
+.mini-btn.on-mute {
+    border-color: var(--shell-state-alarm);
+    color: var(--shell-state-alarm);
+}
+
+.mini-btn.on-solo {
+    border-color: var(--shell-state-warn);
+    color: var(--shell-state-warn);
+}
+
+.mini-btn.on-pfl {
+    border-color: var(--shell-state-info);
+    color: var(--shell-state-info);
+}
+
+.mini-btn.on-active {
+    border-color: var(--shell-state-ok);
+    color: var(--shell-state-ok);
+}
+
+.strip-body {
+    flex: 1 1 auto;
+    display: flex;
+    gap: 8px;
+    align-items: stretch;
+    justify-content: center;
+    min-height: 150px;
+}
+
+.fader-track {
+    position: relative;
+    width: 34px;
+    background: var(--shell-bg-base);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    touch-action: none;
+    cursor: ns-resize;
+}
+
+.fader-fill {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--shell-accent);
+    opacity: 0.3;
+    pointer-events: none;
+}
+
+.fader-thumb {
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    height: 14px;
+    background: var(--shell-text-primary);
+    border: 1px solid var(--shell-bg-base);
+    border-radius: var(--corner-radius-px);
+    transform: translateY(50%);
+    pointer-events: none;
+}
+
+.meter-col {
+    display: flex;
+    gap: 3px;
+    padding: 2px;
+    background: var(--shell-bg-base);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+}
+
+.meter-bar-bg {
+    position: relative;
+    width: 6px;
+    height: 100%;
+    background: var(--shell-bg-raised);
     overflow: hidden;
 }
 
+.meter-bar-fill {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--shell-state-ok);
+    transition: height 40ms linear;
+}
+
+.meter-bar-fill.hot {
+    background: var(--shell-state-warn);
+}
+
+.meter-bar-fill.clip {
+    background: var(--shell-state-alarm);
+}
+
+.strip-readout {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.strip-db {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--shell-text-primary);
+    text-align: right;
+}
+
+/* Button Deck View */
 .deck-grid {
-    flex: 1;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    grid-template-rows: repeat(4, 1fr);
-    gap: 5px;
-    width: 100%;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: calc(var(--grid-px) * 1.5);
     height: 100%;
 }
 
-/* ==========================================================================
-   Channel Tile — Instrument Cell
-   THE TILE DOES NOT LIGHT UP. THE STATE LIGHTS UP.
-   ========================================================================== */
 .deck-tile {
-    position: relative;
-    background: var(--black);
-    border: 1px solid var(--border-idle);
-    border-radius: 3px;
-    padding: 4px 7px 4px 7px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    align-items: stretch;
+    background: var(--shell-bg-panel);
+    border: 2px solid var(--shell-state-ok);
+    border-radius: var(--corner-radius-px);
+    padding: calc(var(--grid-px) * 2);
     cursor: pointer;
-    overflow: hidden;
-    /* No box-shadow. No gradient. No depth. */
-    transition: border-color 0.1s ease;
+    min-height: 82px;
 }
 
-.deck-tile:active {
-    border-color: #333333;
+.deck-tile.muted {
+    border-color: var(--shell-state-alarm);
 }
 
-/* ON state: green illuminated border + subtle inner glow */
-.deck-tile.is-on {
-    border-color: var(--green);
-    box-shadow: inset 0 0 6px rgba(34, 197, 94, 0.06), 0 0 4px rgba(34, 197, 94, 0.15);
-}
-
-/* MUTED state: red illuminated border */
-.deck-tile.is-muted {
-    border-color: var(--red);
-    box-shadow: inset 0 0 6px rgba(239, 68, 68, 0.06), 0 0 4px rgba(239, 68, 68, 0.15);
-}
-
-/* ON + MUTED — muted takes priority on border */
-.deck-tile.is-on.is-muted {
-    border-color: var(--red);
-    box-shadow: inset 0 0 6px rgba(239, 68, 68, 0.06), 0 0 4px rgba(239, 68, 68, 0.15);
-}
-
-/* ==========================================================================
-   Tile Top Row: CH number + status dot
-   ========================================================================== */
-.tile-top-row {
+.deck-tile-top {
     display: flex;
-    align-items: center;
     justify-content: space-between;
-    flex-shrink: 0;
-}
-
-/* Channel number — key state indicator */
-.tile-ch-num {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    font-weight: 700;
-    color: var(--text-dim);
-    letter-spacing: 0.5px;
-    line-height: 1;
-    transition: color 0.1s ease;
-}
-
-.deck-tile.is-on .tile-ch-num {
-    color: var(--green);
-}
-
-.deck-tile.is-muted .tile-ch-num {
-    color: var(--red);
-}
-
-.deck-tile.is-on.is-muted .tile-ch-num {
-    color: var(--red);
-}
-
-/* Status indicator — tiny circle */
-.tile-status-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: #1e1e1e;
-    border: 1px solid var(--border-idle);
-    flex-shrink: 0;
-    transition: background 0.1s ease, border-color 0.1s ease;
-}
-
-.deck-tile.is-on .tile-status-dot {
-    background: var(--green);
-    border-color: var(--green);
-}
-
-.deck-tile.is-muted .tile-status-dot {
-    background: var(--red);
-    border-color: var(--red);
-}
-
-.deck-tile.is-on.is-muted .tile-status-dot {
-    background: var(--red);
-    border-color: var(--red);
-}
-
-/* ==========================================================================
-   Tile Center: Channel name
-   ========================================================================== */
-.tile-center {
-    display: flex;
-    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    flex: 1;
-    pointer-events: none;
-    padding: 1px 0;
 }
 
-.tile-name {
-    font-family: var(--font-sans);
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--text-name);
-    white-space: nowrap;
+.deck-tile-name {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--shell-text-primary);
+}
+
+.deck-tile-state {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--shell-state-ok);
+}
+
+.deck-tile.muted .deck-tile-state {
+    color: var(--shell-state-alarm);
+}
+
+.deck-tile-meter {
+    height: 6px;
+    background: var(--shell-bg-base);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
     overflow: hidden;
-    text-overflow: ellipsis;
-    text-align: center;
-    width: 100%;
-    letter-spacing: 0.2px;
-    line-height: 1.2;
 }
 
-/* Dim name when neither on nor muted */
-.tile-name {
-    color: #909090;
+.deck-tile-meter-fill {
+    height: 100%;
+    background: var(--shell-state-ok);
 }
 
-.deck-tile.is-on .tile-name {
-    color: #c8c8c8;
+.deck-tile.muted .deck-tile-meter-fill {
+    background: var(--shell-state-alarm);
 }
 
-.deck-tile.is-muted .tile-name {
-    color: #884444;
-}
-
-/* ==========================================================================
-   Vertical Segmented Meter — right edge, discrete segments
-   ========================================================================== */
-.tile-meter-vertical {
-    position: absolute;
-    right: 5px;
-    top: 50%;
-    transform: translateY(-50%);
+/* Footer */
+.status-footer {
     display: flex;
-    flex-direction: column-reverse;
-    gap: 2px;
-    width: 3px;
-    height: 44px;
-    pointer-events: none;
-}
-
-.meter-seg {
-    width: 100%;
-    height: 4px;
-    background: var(--meter-off);
-    border-radius: 0;
-    /* No transition on meter — must update at 50ms, transitions add latency */
-}
-
-/* Lit segments — clean, no glow */
-.meter-seg.lit.green  { background: var(--meter-green); }
-.meter-seg.lit.yellow { background: var(--meter-amber); }
-.meter-seg.lit.red    { background: var(--meter-red);   }
-
-/* ==========================================================================
-   MUTE Button — instrument control
-   THE BUTTON DOES NOT BECOME A RED BLOCK.
-   Only its border and text illuminate.
-   ========================================================================== */
-.tile-mute-btn {
-    width: 100%;
-    height: 20px;
-    min-height: 20px;
-    border-radius: 2px;
-    background: var(--black);       /* always black interior */
-    border: 1px solid #2a2a2a;     /* thin dark border when neutral */
-    display: flex;
+    justify-content: space-between;
     align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    gap: 3px;
-    transition: border-color 0.1s ease;
+    padding: var(--grid-px) calc(var(--grid-px) * 2);
+    background: var(--shell-bg-panel);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    font-size: 11px;
+    color: var(--shell-text-secondary);
 }
 
-.tile-mute-label {
-    font-family: var(--font-mono);
-    font-size: 8px;
-    font-weight: 700;
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    color: var(--text-dim);         /* subdued when not muted */
-    line-height: 1;
-}
-
-.tile-mute-btn:active {
-    border-color: #444444;
-}
-
-/* MUTED — border and text become red. Interior stays black. */
-.deck-tile.is-muted .tile-mute-btn {
-    background: var(--black);
-    border-color: var(--red);
-    box-shadow: 0 0 3px rgba(239, 68, 68, 0.2);
-}
-
-.deck-tile.is-muted .tile-mute-label {
-    color: var(--red);
-}
-
-/* ==========================================================================
-   Connection Modal
-   ========================================================================== */
+/* Pairing Modal */
 .modal-overlay {
     position: fixed;
-    top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0, 0, 0, 0.92);
+    inset: 0;
+    background: var(--shell-bg-base);
+    opacity: 0.96;
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 100;
     padding: 16px;
+    z-index: 50;
 }
 
-.modal-overlay.hidden { display: none; }
-
 .modal-box {
-    background: #080808;
-    border: 1px solid #2a2a2a;
-    border-radius: 4px;
     width: 100%;
-    max-width: 380px;
+    max-width: 460px;
+    background: var(--shell-bg-panel);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    gap: 12px;
 }
 
 .modal-header {
     display: flex;
-    align-items: center;
     justify-content: space-between;
-    padding: 9px 13px;
-    background: #050505;
-    border-bottom: 1px solid #1e1e1e;
+    align-items: center;
+    border-bottom: 1px solid var(--shell-line);
+    padding-bottom: 8px;
 }
 
 .modal-title {
-    font-size: 11px;
+    font-size: 14px;
     font-weight: 700;
-    color: #aaaaaa;
-    text-transform: uppercase;
-    letter-spacing: 0.8px;
 }
 
 .modal-close-btn {
-    background: transparent;
-    border: none;
-    color: #555555;
-    font-size: 14px;
+    background: var(--shell-bg-raised);
+    color: var(--shell-text-primary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 4px 10px;
     cursor: pointer;
-    line-height: 1;
-}
-
-.modal-body {
-    padding: 13px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
 }
 
 .input-group {
@@ -485,134 +579,60 @@ html, body {
 }
 
 .input-label {
-    font-size: 9.5px;
-    font-weight: 700;
-    color: #777777;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-}
-
-.input-hint {
-    font-size: 9px;
-    color: #444444;
-    line-height: 1.4;
-}
-
-.transport-selector {
-    display: flex;
-    gap: 4px;
-    background: #000000;
-    border: 1px solid #222222;
-    border-radius: 2px;
-    padding: 3px;
-}
-
-.transport-btn {
-    flex: 1;
-    background: transparent;
-    border: none;
-    color: #444444;
-    font-size: 10.5px;
-    font-weight: 700;
-    padding: 7px 5px;
-    border-radius: 2px;
-    cursor: pointer;
-    letter-spacing: 0.3px;
-    text-transform: uppercase;
-}
-
-.transport-btn.active {
-    background: #111111;
-    border: 1px solid #333333;
-    color: #bbbbbb;
-}
-
-.transport-btn#transport-usb-btn.active {
-    border-color: var(--amber-dim);
-    color: var(--amber);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--shell-text-secondary);
 }
 
 .text-input {
-    background: var(--black);
-    border: 1px solid #2a2a2a;
-    border-radius: 2px;
-    padding: 7px 9px;
-    font-family: var(--font-mono);
+    width: 100%;
+    background: var(--shell-bg-base);
+    color: var(--shell-text-primary);
+    border: 1px solid var(--shell-line);
+    border-radius: var(--corner-radius-px);
+    padding: 6px 8px;
     font-size: 12px;
-    color: #cccccc;
-    outline: none;
 }
 
-.text-input:focus {
-    border-color: var(--amber);
-}
-
-.pin-inputs {
+.modal-actions {
     display: flex;
-    gap: 5px;
-    justify-content: center;
+    justify-content: flex-end;
+    gap: 8px;
 }
 
-.pin-digit {
-    width: 38px;
-    height: 44px;
-    text-align: center;
-    font-family: var(--font-mono);
-    font-size: 20px;
-    font-weight: 700;
-    background: var(--black);
-    border: 1px solid #2a2a2a;
-    border-radius: 2px;
-    color: var(--amber);
-    outline: none;
-}
-
-.pin-digit:focus {
-    border-color: var(--amber);
-}
-
-/* Connect button — amber accent, restrained */
 .primary-btn {
-    background: var(--black);
-    border: 1px solid var(--amber);
-    color: var(--amber);
-    font-size: 11px;
-    font-weight: 800;
-    padding: 10px;
-    border-radius: 2px;
+    background: var(--shell-accent);
+    color: var(--shell-bg-base);
+    border: 1px solid var(--shell-accent);
+    border-radius: var(--corner-radius-px);
+    padding: 6px 14px;
+    font-weight: 700;
     cursor: pointer;
-    letter-spacing: 1.2px;
-    text-transform: uppercase;
-    margin-top: 2px;
 }
 
-.primary-btn:active {
-    background: #1a0d00;
-}
-
-/* ==========================================================================
-   Responsive — landscape (Samsung A9) and portrait
-   ========================================================================== */
-@media (max-height: 520px) {
-    #app { padding: 3px 6px 5px 6px; gap: 3px; }
-    .top-bar { height: 24px; }
-    .brand-logo { font-size: 11px; }
-    .deck-grid { gap: 3px; }
-    .deck-tile { padding: 3px 5px 3px 5px; border-radius: 2px; }
-    .tile-name { font-size: 9px; }
-    .tile-mute-btn { height: 16px; min-height: 16px; }
-    .tile-mute-label { font-size: 7px; }
-    .tile-meter-vertical { height: 34px; right: 4px; }
-    .meter-seg { height: 3px; }
-    .tile-ch-num { font-size: 9px; }
-    .tile-status-dot { width: 4px; height: 4px; }
-}
-
-@media (orientation: portrait) {
-    .deck-grid {
-        grid-template-columns: repeat(2, 1fr);
-        grid-template-rows: repeat(8, 1fr);
-        gap: 4px;
+/* Responsive Phone Breakpoint */
+@media (max-width: 767px) {
+    html, body {
+        overflow: auto;
     }
-    .tile-meter-vertical { height: 34px; }
+
+    #app {
+        height: auto;
+        min-height: 100vh;
+    }
+
+    .fader-bank {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        height: auto;
+    }
+
+    .deck-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        height: auto;
+    }
+
+    .telemetry-group {
+        width: 100%;
+        justify-content: space-between;
+    }
 }

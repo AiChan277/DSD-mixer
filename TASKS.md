@@ -203,7 +203,7 @@ the UI (AGENTS R-18).
   run (AGENTS R-16).
 - [ ] **M5-14 Strip rendering fixes** (UI 2). Source selector typeface, in both UIs until M5-16. Accept:
   before/after crops; owner approval.
-- [ ] **M5-15 Web client parity** (UI 10). Accept: web client screenshots at phone and tablet width;
+- [x] **M5-15 Web client parity** (UI 10). Accept: web client screenshots at phone and tablet width;
   protocol tests.
 - [ ] **M5-16 Retire the JUCE UI** (ADR-0010 item 6). Parity checklist of every v1.2 window and action
   (from the UI audit) ticked in the Rust UI; owner sign-off; remove the JUCE main window, dialogs and

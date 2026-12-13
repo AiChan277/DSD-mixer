@@ -1,0 +1,41 @@
+/* AUTO-GENERATED FROM ui/dsd-tokens/tokens.toml by tools/generate_tokens.ps1. */
+/* Do not edit manually; update ui/dsd-tokens/tokens.toml and re-run tools/generate_tokens.ps1. */
+
+:root {
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;
+    --grid-px: 4px;
+    --corner-radius-px: 3px;
+    --shell-bg-base: #121417;
+    --shell-bg-panel: #1A1D21;
+    --shell-bg-raised: #22262B;
+    --shell-line: #2E343D;
+    --shell-text-primary: #E2E8F0;
+    --shell-text-secondary: #94A3B8;
+    --shell-text-disabled: #64748B;
+    --shell-accent: #FF9100;
+    --shell-state-ok: #10B981;
+    --shell-state-warn: #F59E0B;
+    --shell-state-alarm: #EF4444;
+    --shell-state-info: #3B82F6;
+    --shell-state-rec: #EF4444;
+    --metal-console-dark-bg: #C5C8CE;
+    --metal-console-panel-bg: #B8BBC2;
+    --metal-console-strip-bg: #D0D2D6;
+    --metal-console-bevel: #9DA0A8;
+    --metal-oled-black: #0A0B0D;
+    --metal-text-primary: #2A2D33;
+    --metal-text-secondary: #6B6F78;
+    --metal-text-on-oled: #E8EAED;
+    --metal-button-off-bg: #DCDEE3;
+    --metal-amber-bulb-core: #FFBF36;
+    --metal-amber-bulb-mid: #FF8F00;
+    --metal-amber-bulb-edge: #D84315;
+    --metal-accent-red: #D32F2F;
+    --metal-accent-green: #2E7D32;
+    --metal-accent-blue: #1565C0;
+    --metal-accent-amber: #FFA000;
+    --metal-meter-green: #22C55E;
+    --metal-meter-yellow: #EAB308;
+    --metal-meter-red: #EF4444;
+}

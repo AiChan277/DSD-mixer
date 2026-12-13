@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $TokensTomlPath = Join-Path $RepoRoot 'ui\dsd-tokens\tokens.toml'
 $HeaderOutPath = Join-Path $RepoRoot 'Source\UI\DSDTokens.h'
+$CssOutPath    = Join-Path $RepoRoot 'WebClient\tokens.css'
 
 if (-not (Test-Path -LiteralPath $TokensTomlPath))
 {
@@ -132,6 +133,47 @@ $null = $sb.AppendLine('} // namespace dsd::tokens')
 
 $generatedText = $sb.ToString() -replace "`r`n", "`n"
 
+$cssSb = New-Object System.Text.StringBuilder
+$null = $cssSb.AppendLine('/* AUTO-GENERATED FROM ui/dsd-tokens/tokens.toml by tools/generate_tokens.ps1. */')
+$null = $cssSb.AppendLine('/* Do not edit manually; update ui/dsd-tokens/tokens.toml and re-run tools/generate_tokens.ps1. */')
+$null = $cssSb.AppendLine('')
+$null = $cssSb.AppendLine(':root {')
+if ($sections.Contains('typography'))
+{
+    $t = $sections['typography']
+    $sans = $t['sans_family'].Trim('"')
+    $mono = $t['mono_family'].Trim('"')
+    $null = $cssSb.AppendLine("    --font-sans: '$sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;")
+    $null = $cssSb.AppendLine("    --font-mono: '$mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;")
+}
+if ($sections.Contains('layout'))
+{
+    $l = $sections['layout']
+    $null = $cssSb.AppendLine("    --grid-px: $($l['grid_px'])px;")
+    $null = $cssSb.AppendLine("    --corner-radius-px: $($l['corner_radius_px'])px;")
+}
+foreach ($entry in @(@{ Section = 'shell.colors'; Prefix = 'shell' }, @{ Section = 'console_metal.colors'; Prefix = 'metal' }))
+{
+    if (-not $sections.Contains($entry.Section)) { continue }
+    foreach ($kv in $sections[$entry.Section].GetEnumerator())
+    {
+        $hexClean = $kv.Value.Trim().Trim('"').TrimStart('#').ToUpperInvariant()
+        if ($hexClean.Length -eq 8)
+        {
+            # tokens.toml stores #AARRGGBB -> convert to CSS #RRGGBBAA
+            $hexCss = '#' + $hexClean.Substring(2, 6) + $hexClean.Substring(0, 2)
+        }
+        else
+        {
+            $hexCss = '#' + $hexClean
+        }
+        $kebab = $kv.Key.Replace('_', '-')
+        $null = $cssSb.AppendLine("    --$($entry.Prefix)-$kebab`: $hexCss;")
+    }
+}
+$null = $cssSb.AppendLine('}')
+$generatedCss = $cssSb.ToString() -replace "`r`n", "`n"
+
 if ($Check)
 {
     if (-not (Test-Path -LiteralPath $HeaderOutPath))
@@ -143,9 +185,19 @@ if ($Check)
     {
         throw "Source/UI/DSDTokens.h is out of sync with ui/dsd-tokens/tokens.toml (run .\tools\generate_tokens.ps1)."
     }
-    Write-Host '[PASS] Source/UI/DSDTokens.h matches ui/dsd-tokens/tokens.toml'
+    if (-not (Test-Path -LiteralPath $CssOutPath))
+    {
+        throw "Generated WebClient stylesheet missing: $CssOutPath (run .\tools\generate_tokens.ps1)"
+    }
+    $existingCss = [System.IO.File]::ReadAllText($CssOutPath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n"
+    if ($existingCss -ne $generatedCss)
+    {
+        throw "WebClient/tokens.css is out of sync with ui/dsd-tokens/tokens.toml (run .\tools\generate_tokens.ps1)."
+    }
+    Write-Host '[PASS] Source/UI/DSDTokens.h and WebClient/tokens.css match ui/dsd-tokens/tokens.toml'
     exit 0
 }
 
 [System.IO.File]::WriteAllText($HeaderOutPath, $generatedText, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "Generated $HeaderOutPath from $TokensTomlPath"
+[System.IO.File]::WriteAllText($CssOutPath, $generatedCss, (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "Generated $HeaderOutPath and $CssOutPath from $TokensTomlPath"

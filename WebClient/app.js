@@ -1,346 +1,812 @@
 /**
- * DSD A9 Remote — VFD Instrument Control Surface
- * 4×4 Grid, 16 channels. Green = ON. Red = MUTED. Black = everything else.
+ * DSD Mixer Web Client (Tablet Mixer + Button Deck over DSDCP v2)
  */
 
-// =============================================================================
-// Global State
-// =============================================================================
+const BANKS = [
+    { id: 'ch1', label: 'Ch 1-8', kind: 'channel', start: 0, count: 8 },
+    { id: 'ch2', label: 'Ch 9-16', kind: 'channel', start: 8, count: 8 },
+    { id: 'ch3', label: 'Ch 17-24', kind: 'channel', start: 16, count: 8 },
+    { id: 'ch4', label: 'Ch 25-32', kind: 'channel', start: 24, count: 8 },
+    { id: 'grp', label: 'Groups', kind: 'grp', start: 0, count: 4 },
+    { id: 'vca', label: 'VCAs', kind: 'vca', start: 0, count: 4 },
+    { id: 'aux', label: 'Aux', kind: 'aux', start: 0, count: 8 },
+    { id: 'mtx', label: 'Matrix', kind: 'mtx', start: 0, count: 8 },
+    { id: 'out', label: 'Outputs', kind: 'out', start: 0, count: 8 },
+    { id: 'master', label: 'Master/Mon', kind: 'masterMon', start: 0, count: 2 }
+];
+
 const state = {
-    client: new DSDCPClient(),
-    transportMode: 'wifi', // 'wifi' | 'usb'
-    channels: [],
-    dom: { grid: null, tiles: [] }
+    client: new DSDCPClient({ clientName: 'DSD Web Remote', clientType: 'tablet' }),
+    layout: 'tablet', // 'tablet' | 'deck'
+    bankId: 'ch1',
+    channelCount: 16,
+    transportMode: 'wifi',
+    presets: [
+        { id: 'mode.singing', name: 'Singing', isBuiltInMode: true, active: false },
+        { id: 'mode.chat', name: 'Chat', isBuiltInMode: true, active: false },
+        { id: 'mode.narrator', name: 'Narrator', isBuiltInMode: true, active: false },
+        { id: 'mode.radio', name: 'Radio', isBuiltInMode: true, active: false }
+    ],
+    activePresetId: '',
+    activePresetModified: false,
+    mainMicChannel: 1,
+    coughPriorMuted: null,
+    brbActive: false,
+    talkbackActive: false,
+    recActive: false,
+    liveActive: false,
+    alarmState: 'normal',
+    isDragging: false,
+    channels: Array.from({ length: 32 }, (_, i) => makeSlot('ch', i + 1, 'CH ' + String(i + 1).padStart(2, '0'))),
+    groups: Array.from({ length: 4 }, (_, i) => makeSlot('grp', i + 1, 'GRP ' + (i + 1))),
+    vcas: Array.from({ length: 4 }, (_, i) => makeSlot('vca', i + 1, 'VCA ' + (i + 1))),
+    auxes: Array.from({ length: 8 }, (_, i) => makeSlot('aux', i + 1, 'AUX ' + (i + 1))),
+    matrices: Array.from({ length: 8 }, (_, i) => makeSlot('mtx', i + 1, 'MTX ' + (i + 1))),
+    outputs: Array.from({ length: 8 }, (_, i) => makeSlot('out', i + 1, 'OUT ' + (i + 1))),
+    master: makeSlot('master', 1, 'MASTER'),
+    monitor: makeSlot('mon', 1, 'MONITOR'),
+    loudness: { momentaryLufs: null, integratedLufs: null, truePeakDb: null },
+    system: { dspLoadPercent: null, xrunCount: 0 }
 };
 
-// Initialize 16 channel default state
-for (let i = 0; i < 16; ++i) {
-    state.channels.push({
-        index: i,
-        name: 'CH ' + String(i + 1).padStart(2, '0'),
+function makeSlot(kind, num, defaultName) {
+    return {
+        kind,
+        num,
+        name: defaultName,
+        fader: 0.0,
         mute: false,
-        on:   true,   // DSD channels default to ON (green active border)
-        peakL: -60.0,
-        peakR: -60.0,
-        clip:  false,
+        solo: false,
+        pfl: false,
+        on: true,
+        pan: 0.0,
+        peakL: 0.0,
+        peakR: 0.0,
+        clip: false
+    };
+}
+
+function faderRatioFromDb(db) {
+    const clamped = Math.max(-60.0, Math.min(12.0, Number(db) || 0.0));
+    return (clamped + 60.0) / 72.0;
+}
+
+function dbFromFaderRatio(ratio) {
+    const clamped = Math.max(0.0, Math.min(1.0, ratio));
+    const db = -60.0 + clamped * 72.0;
+    return Math.abs(db) < 0.35 ? 0.0 : Math.round(db * 10.0) / 10.0;
+}
+
+function formatDb(db) {
+    if (db <= -59.9) return '-inf dB';
+    return (db > 0 ? '+' : '') + db.toFixed(1) + ' dB';
+}
+
+function formatLufsValue(val) {
+    if (val === null || val === undefined) return '--.-';
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= -199.0) return '-inf';
+    return n.toFixed(1);
+}
+
+function linearToMeterPercent(lin) {
+    if (!lin || lin <= 0.0001) return 0;
+    const db = 20.0 * Math.log10(Math.max(1e-4, lin));
+    return Math.max(0, Math.min(100, ((db + 60.0) / 60.0) * 100.0));
+}
+
+function setFooter(msg) {
+    const el = document.getElementById('footer-message');
+    if (el) el.textContent = msg;
+}
+
+function slotForParamPrefix(prefix, index1) {
+    if (prefix === 'ch' && index1 >= 1 && index1 <= 32) return state.channels[index1 - 1];
+    if (prefix === 'grp' && index1 >= 1 && index1 <= 4) return state.groups[index1 - 1];
+    if (prefix === 'vca' && index1 >= 1 && index1 <= 4) return state.vcas[index1 - 1];
+    if (prefix === 'aux' && index1 >= 1 && index1 <= 8) return state.auxes[index1 - 1];
+    if (prefix === 'mtx' && index1 >= 1 && index1 <= 8) return state.matrices[index1 - 1];
+    if (prefix === 'out' && index1 >= 1 && index1 <= 8) return state.outputs[index1 - 1];
+    if (prefix === 'master') return state.master;
+    if (prefix === 'mon') return state.monitor;
+    return null;
+}
+
+function applyParamEntry(id, value) {
+    if (id.startsWith('mon.')) {
+        const key = id.slice(4);
+        if (key === 'level') state.monitor.fader = Number(value);
+        else if (key === 'mute') state.monitor.mute = Boolean(value);
+        return;
+    }
+
+    if (id.startsWith('master.')) {
+        const key = id.slice(7);
+        if (key === 'fader') state.master.fader = Number(value);
+        else if (key === 'mute') state.master.mute = Boolean(value);
+        else if (key === 'name' && typeof value === 'string' && value.trim()) state.master.name = value.trim();
+        return;
+    }
+
+    const parts = id.split('.');
+    if (parts.length !== 3) return;
+    const slot = slotForParamPrefix(parts[0], Number(parts[1]));
+    if (!slot) return;
+
+    const field = parts[2];
+    if (field === 'fader') slot.fader = Number(value);
+    else if (field === 'mute') slot.mute = Boolean(value);
+    else if (field === 'solo') slot.solo = Boolean(value);
+    else if (field === 'pfl') slot.pfl = Boolean(value);
+    else if (field === 'on') slot.on = Boolean(value);
+    else if (field === 'pan') slot.pan = Number(value);
+    else if (field === 'name' && typeof value === 'string' && value.trim()) slot.name = value.trim();
+}
+
+function faderParamId(slot) {
+    if (slot.kind === 'mon') return 'mon.level';
+    if (slot.kind === 'master') return 'master.fader';
+    return `${slot.kind}.${slot.num}.fader`;
+}
+
+function boolParamId(slot, field) {
+    if (slot.kind === 'mon' || slot.kind === 'master') return `${slot.kind}.${field}`;
+    return `${slot.kind}.${slot.num}.${field}`;
+}
+
+function currentBankSlots() {
+    const bank = BANKS.find(b => b.id === state.bankId) || BANKS[0];
+    if (bank.kind === 'channel') return state.channels.slice(bank.start, Math.min(state.channelCount, bank.start + bank.count));
+    if (bank.kind === 'grp') return state.groups;
+    if (bank.kind === 'vca') return state.vcas;
+    if (bank.kind === 'aux') return state.auxes;
+    if (bank.kind === 'mtx') return state.matrices;
+    if (bank.kind === 'out') return state.outputs;
+    return [state.master, state.monitor];
+}
+
+function renderPresets() {
+    const container = document.getElementById('preset-grid');
+    if (!container) return;
+    container.innerHTML = '';
+
+    for (const p of state.presets) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isActive = (p.id === state.activePresetId) || Boolean(p.active);
+        btn.className = 'preset-btn' + (isActive ? ' active' : '');
+        btn.textContent = p.name + (isActive && state.activePresetModified ? ' *' : '');
+        btn.addEventListener('click', () => {
+            if (!state.client.isAuthenticated) {
+                setFooter('Connect to recall presets');
+                return;
+            }
+            const t0 = performance.now();
+            state.client.presetRecall(p.id).then(resp => {
+                state.activePresetId = p.id;
+                state.activePresetModified = false;
+                const recallMs = resp.result?.recallMs ?? (performance.now() - t0);
+                setFooter(`Recalled ${p.name} (${Number(recallMs).toFixed(2)} ms)`);
+                updateTopBar();
+                renderPresets();
+            }).catch(err => setFooter(err.message));
+        });
+        container.appendChild(btn);
+    }
+}
+
+function visibleBanks() {
+    return BANKS.filter(b => b.kind !== 'channel' || b.start < state.channelCount);
+}
+
+function renderBankTabs() {
+    const tabsEl = document.getElementById('bank-tabs');
+    if (!tabsEl) return;
+    const banks = visibleBanks();
+    if (!banks.some(b => b.id === state.bankId)) {
+        state.bankId = 'ch1';
+    }
+    tabsEl.innerHTML = '';
+    for (const bank of banks) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'bank-tab' + (bank.id === state.bankId ? ' active' : '');
+        btn.textContent = bank.label;
+        btn.addEventListener('click', () => {
+            state.bankId = bank.id;
+            renderBankTabs();
+            renderSurface();
+        });
+        tabsEl.appendChild(btn);
+    }
+}
+
+function attachFaderDrag(trackEl, slot, valueEl, fillEl, thumbEl) {
+    const updateFromClientY = (clientY) => {
+        const rect = trackEl.getBoundingClientRect();
+        if (rect.height <= 0) return;
+        const ratio = 1.0 - (clientY - rect.top) / rect.height;
+        const nextDb = dbFromFaderRatio(ratio);
+        slot.fader = nextDb;
+        const norm = faderRatioFromDb(nextDb);
+        fillEl.style.height = (norm * 100).toFixed(1) + '%';
+        thumbEl.style.bottom = (norm * 100).toFixed(1) + '%';
+        valueEl.textContent = formatDb(nextDb);
+        if (state.client.isAuthenticated) {
+            state.client.paramSet(faderParamId(slot), nextDb, 5.0).catch(err => setFooter(err.message));
+        }
+    };
+
+    let dragging = false;
+    const stopDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        state.isDragging = false;
+    };
+    trackEl.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        state.isDragging = true;
+        trackEl.setPointerCapture(e.pointerId);
+        updateFromClientY(e.clientY);
+    });
+    trackEl.addEventListener('pointermove', (e) => {
+        if (dragging) updateFromClientY(e.clientY);
+    });
+    trackEl.addEventListener('pointerup', stopDrag);
+    trackEl.addEventListener('pointercancel', stopDrag);
+    trackEl.addEventListener('dblclick', () => {
+        slot.fader = 0.0;
+        const norm = faderRatioFromDb(0.0);
+        fillEl.style.height = (norm * 100).toFixed(1) + '%';
+        thumbEl.style.bottom = (norm * 100).toFixed(1) + '%';
+        valueEl.textContent = formatDb(0.0);
+        if (state.client.isAuthenticated) {
+            state.client.paramSet(faderParamId(slot), 0.0, 5.0).catch(() => {});
+        }
     });
 }
 
-const CLIENT_VERSION = 'v0.1.2';
+function renderMixerBank() {
+    const bankEl = document.getElementById('fader-bank');
+    if (!bankEl) return;
+    bankEl.innerHTML = '';
 
-// =============================================================================
-// Development Cache Purge (Service Worker + CacheStorage)
-// =============================================================================
-(function purgeDevCache() {
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(regs => {
-            regs.forEach(r => r.unregister().catch(() => {}));
+    for (const slot of currentBankSlots()) {
+        const card = document.createElement('div');
+        card.className = 'strip-card';
+
+        const header = document.createElement('div');
+        header.className = 'strip-header';
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'strip-name';
+        nameSpan.textContent = slot.name;
+        const idSpan = document.createElement('span');
+        idSpan.className = 'strip-id';
+        idSpan.textContent = `${slot.kind.toUpperCase()} ${slot.num}`;
+        header.append(nameSpan, idSpan);
+
+        const btns = document.createElement('div');
+        btns.className = 'strip-buttons';
+
+        const muteBtn = document.createElement('button');
+        muteBtn.type = 'button';
+        muteBtn.className = 'mini-btn' + (slot.mute ? ' on-mute' : '');
+        muteBtn.textContent = 'MUTE';
+        muteBtn.addEventListener('click', () => {
+            slot.mute = !slot.mute;
+            muteBtn.className = 'mini-btn' + (slot.mute ? ' on-mute' : '');
+            if (state.client.isAuthenticated) {
+                state.client.paramSet(boolParamId(slot, 'mute'), slot.mute).catch(err => setFooter(err.message));
+            }
+        });
+        btns.appendChild(muteBtn);
+
+        if (slot.kind === 'ch') {
+            const pflBtn = document.createElement('button');
+            pflBtn.type = 'button';
+            pflBtn.className = 'mini-btn' + (slot.pfl ? ' on-pfl' : '');
+            pflBtn.textContent = 'PFL';
+            pflBtn.addEventListener('click', () => {
+                slot.pfl = !slot.pfl;
+                pflBtn.className = 'mini-btn' + (slot.pfl ? ' on-pfl' : '');
+                if (state.client.isAuthenticated) {
+                    state.client.paramSet(boolParamId(slot, 'pfl'), slot.pfl).catch(err => setFooter(err.message));
+                }
+            });
+            btns.appendChild(pflBtn);
+        } else {
+            const stBtn = document.createElement('button');
+            stBtn.type = 'button';
+            stBtn.className = 'mini-btn' + (slot.mute ? '' : ' on-active');
+            stBtn.textContent = slot.mute ? 'OFF' : 'ON';
+            stBtn.disabled = true;
+            btns.appendChild(stBtn);
+        }
+
+        const body = document.createElement('div');
+        body.className = 'strip-body';
+
+        const track = document.createElement('div');
+        track.className = 'fader-track';
+        const fill = document.createElement('div');
+        fill.className = 'fader-fill';
+        const thumb = document.createElement('div');
+        thumb.className = 'fader-thumb';
+        const norm = faderRatioFromDb(slot.fader);
+        fill.style.height = (norm * 100).toFixed(1) + '%';
+        thumb.style.bottom = (norm * 100).toFixed(1) + '%';
+        track.append(fill, thumb);
+
+        const slotKey = `${slot.kind}:${slot.num}`;
+        const meterCol = document.createElement('div');
+        meterCol.className = 'meter-col';
+        const barLBg = document.createElement('div');
+        barLBg.className = 'meter-bar-bg';
+        const barL = document.createElement('div');
+        barL.className = 'meter-bar-fill' + (slot.clip ? ' clip' : '');
+        barL.dataset.meterL = slotKey;
+        barL.style.height = linearToMeterPercent(slot.peakL) + '%';
+        barLBg.appendChild(barL);
+
+        const barRBg = document.createElement('div');
+        barRBg.className = 'meter-bar-bg';
+        const barR = document.createElement('div');
+        barR.className = 'meter-bar-fill' + (slot.clip ? ' clip' : '');
+        barR.dataset.meterR = slotKey;
+        barR.style.height = linearToMeterPercent(slot.peakR) + '%';
+        barRBg.appendChild(barR);
+
+        meterCol.append(barLBg, barRBg);
+        body.append(track, meterCol);
+
+        const readout = document.createElement('div');
+        readout.className = 'strip-readout';
+        const dbSpan = document.createElement('span');
+        dbSpan.className = 'strip-db';
+        dbSpan.textContent = formatDb(slot.fader);
+        const clipSpan = document.createElement('span');
+        clipSpan.className = 'mono-stat';
+        clipSpan.dataset.clipKey = slotKey;
+        clipSpan.textContent = slot.clip ? 'CLIP' : 'OK';
+        readout.append(clipSpan, dbSpan);
+
+        attachFaderDrag(track, slot, dbSpan, fill, thumb);
+        card.append(header, btns, body, readout);
+        bankEl.appendChild(card);
+    }
+}
+
+function renderButtonDeck() {
+    const grid = document.getElementById('deck-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    const tiles = currentBankSlots();
+    for (const slot of tiles) {
+        const tile = document.createElement('button');
+        tile.type = 'button';
+        tile.className = 'deck-tile' + (slot.mute ? ' muted' : '');
+
+        const top = document.createElement('div');
+        top.className = 'deck-tile-top';
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'deck-tile-name';
+        nameSpan.textContent = slot.name;
+        const stSpan = document.createElement('span');
+        stSpan.className = 'deck-tile-state';
+        stSpan.textContent = (slot.mute ? 'MUTED' : 'ON') + ' | ' + formatDb(slot.fader);
+        top.append(nameSpan, stSpan);
+
+        const meter = document.createElement('div');
+        meter.className = 'deck-tile-meter';
+        const meterFill = document.createElement('div');
+        meterFill.className = 'deck-tile-meter-fill';
+        meterFill.dataset.deckMeter = `${slot.kind}:${slot.num}`;
+        meterFill.style.width = linearToMeterPercent(Math.max(slot.peakL, slot.peakR)) + '%';
+        meter.appendChild(meterFill);
+
+        tile.addEventListener('click', () => {
+            slot.mute = !slot.mute;
+            tile.className = 'deck-tile' + (slot.mute ? ' muted' : '');
+            stSpan.textContent = (slot.mute ? 'MUTED' : 'ON') + ' | ' + formatDb(slot.fader);
+            if (state.client.isAuthenticated) {
+                state.client.paramSet(boolParamId(slot, 'mute'), slot.mute).catch(err => setFooter(err.message));
+            }
+        });
+
+        tile.append(top, meter);
+        grid.appendChild(tile);
+    }
+}
+
+function renderSurface() {
+    const faderBank = document.getElementById('fader-bank');
+    const deckGrid = document.getElementById('deck-grid');
+    const tabBtn = document.getElementById('mode-tablet-btn');
+    const deckBtn = document.getElementById('mode-deck-btn');
+
+    if (state.layout === 'deck') {
+        faderBank.classList.add('hidden');
+        deckGrid.classList.remove('hidden');
+        tabBtn.classList.remove('active');
+        deckBtn.classList.add('active');
+        renderButtonDeck();
+    } else {
+        deckGrid.classList.add('hidden');
+        faderBank.classList.remove('hidden');
+        deckBtn.classList.remove('active');
+        tabBtn.classList.add('active');
+        renderMixerBank();
+    }
+}
+
+function updateTopBar() {
+    const presetObj = state.presets.find(p => p.id === state.activePresetId || p.active);
+    const pName = presetObj ? presetObj.name : (state.activePresetId || '--');
+    const pill = document.getElementById('active-preset-pill');
+    if (pill) pill.textContent = `Preset: ${pName}${state.activePresetModified ? '*' : ''}`;
+
+    document.getElementById('badge-live')?.classList.toggle('hidden', !state.liveActive);
+    document.getElementById('badge-rec')?.classList.toggle('hidden', !state.recActive);
+    document.getElementById('badge-alarm')?.classList.toggle('hidden', state.alarmState === 'normal');
+
+    const dspEl = document.getElementById('stat-dsp');
+    if (dspEl) {
+        dspEl.textContent = state.system.dspLoadPercent !== null
+            ? `DSP ${Number(state.system.dspLoadPercent).toFixed(1)}%`
+            : 'DSP --.-%';
+    }
+
+    const lufs = state.loudness;
+    if (lufs.momentaryLufs !== null) {
+        document.getElementById('stat-lufs').textContent = `LUFS ${formatLufsValue(lufs.momentaryLufs)}`;
+        document.getElementById('loud-m').textContent = `M ${formatLufsValue(lufs.momentaryLufs)} LUFS`;
+        document.getElementById('loud-i').textContent = `I ${formatLufsValue(lufs.integratedLufs ?? -200)} LUFS`;
+        document.getElementById('loud-tp').textContent = `TP ${formatLufsValue(lufs.truePeakDb ?? -200)} dBTP`;
+    }
+
+    const micSlot = state.channels[state.mainMicChannel - 1];
+    const muteBtn = document.getElementById('btn-mute-mic');
+    if (muteBtn && micSlot) {
+        muteBtn.className = 'action-btn' + (micSlot.mute ? ' active-alarm' : '');
+        muteBtn.textContent = micSlot.mute ? 'MIC MUTED' : 'MUTE MIC';
+    }
+}
+
+function fetchInitialBusAndPresetState() {
+    const client = state.client;
+    if (!client.isAuthenticated) return;
+
+    client.presetList().then(resp => {
+        if (resp.result?.presets) {
+            state.presets = resp.result.presets;
+            state.activePresetId = resp.result.activeId || '';
+            state.activePresetModified = Boolean(resp.result.activeModified);
+            renderPresets();
+            updateTopBar();
+        }
+    }).catch(() => {});
+
+    client.systemInfo().then(resp => {
+        if (resp.result) {
+            state.system.dspLoadPercent = resp.result.dspLoadPercent ?? null;
+            state.system.xrunCount = resp.result.xrunCount ?? 0;
+            if (state.system.xrunCount > 0) state.alarmState = 'alarm';
+            updateTopBar();
+        }
+    }).catch(() => {});
+
+    for (const pattern of ['ch.*.fader', 'ch.*.mute', 'ch.*.pfl', 'ch.*.name', 'grp.*', 'vca.*', 'aux.*', 'mtx.*', 'out.*', 'master.*', 'mon.*']) {
+        client.paramGet(pattern).then(resp => {
+            const vals = resp.result?.values;
+            if (vals && typeof vals === 'object') {
+                if (pattern === 'ch.*.fader') {
+                    const count = Object.keys(vals).length;
+                    if (count > 0) {
+                        state.channelCount = Math.min(32, Math.max(8, count));
+                        renderBankTabs();
+                    }
+                }
+                for (const [k, v] of Object.entries(vals)) {
+                    applyParamEntry(k, v);
+                }
+                renderSurface();
+                updateTopBar();
+            }
         }).catch(() => {});
     }
-    if ('caches' in window) {
-        caches.keys().then(keys => {
-            keys.forEach(k => caches.delete(k).catch(() => {}));
-        }).catch(() => {});
-    }
-})();
+}
 
-// =============================================================================
-// Startup
-// =============================================================================
-document.addEventListener('DOMContentLoaded', () => {
-    console.log(`[DSD Remote] ${CLIENT_VERSION}`);
-    const verBadge = document.getElementById('brand-version');
-    if (verBadge) verBadge.textContent = CLIENT_VERSION;
-
-    initDSDCP();
-    renderDeckSurface();
-    setupConnectionModal();
-    setupFullscreenToggle();
-
-    const savedTransport = localStorage.getItem('dsd_transport_mode') || 'wifi';
-    const savedWifiUrl   = localStorage.getItem('dsd_wifi_url') || ('ws://' + (window.location.hostname || '127.0.0.1') + ':9100');
-    const savedPin       = localStorage.getItem('dsd_pin') || '123456';
-
-    setTransportMode(savedTransport, false);
-    if (savedTransport === 'wifi') {
-        const urlInput = document.getElementById('ws-url-input');
-        if (urlInput) urlInput.value = savedWifiUrl;
-    }
-    setPinInputs(savedPin);
-
-    const targetUrl = (savedTransport === 'usb') ? 'ws://127.0.0.1:9100' : savedWifiUrl;
-    state.client.connect(targetUrl, savedPin, 'Samsung Galaxy A9');
-});
-
-// =============================================================================
-// DSDCP Handlers — Bidirectional State Sync
-// =============================================================================
-function initDSDCP() {
+function initClient() {
     const client = state.client;
 
     client.onConnect = () => {
         document.getElementById('status-dot').className = 'status-dot';
-        document.getElementById('status-text').textContent = 'PAIRING...';
+        document.getElementById('status-text').textContent = 'PAIRING';
     };
 
-    client.onWelcome = () => {
+    client.onWelcome = (msg) => {
         document.getElementById('status-dot').className = 'status-dot connected';
         document.getElementById('status-text').textContent = 'ONLINE';
-        hideConnectionModal();
+        document.getElementById('role-badge').textContent = msg.session?.role || '';
+        document.getElementById('connection-modal')?.classList.add('hidden');
+        document.getElementById('footer-server').textContent = client.url;
+        setFooter(`Connected via DSDCP v${client.protocolVersion}`);
+        fetchInitialBusAndPresetState();
+    };
+
+    client.onDeviceTokenIssued = (tok) => {
+        localStorage.setItem('dsd_device_token', tok.deviceToken);
+        localStorage.setItem('dsd_ws_url', tok.url);
     };
 
     client.onDisconnect = () => {
         document.getElementById('status-dot').className = 'status-dot';
         document.getElementById('status-text').textContent = 'OFFLINE';
-        document.getElementById('latency-label').textContent = '-- ms';
+        document.getElementById('stat-latency').textContent = 'RTT -- ms';
+        setFooter('Disconnected; reconnecting...');
     };
 
-    client.onLatency = (latencyMs) => {
-        document.getElementById('latency-label').textContent = latencyMs + ' ms';
+    client.onError = (msg) => {
+        const errMsg = msg?.error?.message || msg?.message || 'Error';
+        setFooter(`Protocol error: ${errMsg}`);
     };
 
-    // Full snapshot sync
+    client.onLatency = (ms) => {
+        document.getElementById('stat-latency').textContent = `RTT ${ms} ms`;
+    };
+
     client.onSync = (syncMsg) => {
-        if (syncMsg.channels && Array.isArray(syncMsg.channels)) {
-            syncMsg.channels.forEach(ch => {
-                const s = state.channels[ch.index];
-                if (!s) return;
-                if (ch.name  !== undefined) s.name = ch.name;
-                if (ch.mute  !== undefined) s.mute = Boolean(ch.mute);
-                if (ch.on    !== undefined) s.on   = Boolean(ch.on);
-            });
+        if (Array.isArray(syncMsg.channels)) {
+            for (const ch of syncMsg.channels) {
+                const slot = state.channels[ch.index];
+                if (!slot) continue;
+                slot.name = ch.name || slot.name;
+                slot.mute = Boolean(ch.mute);
+                slot.solo = Boolean(ch.solo);
+                slot.pfl = Boolean(ch.pfl);
+                slot.fader = Number(ch.fader ?? 0);
+            }
         }
-        updateAllUI();
+        if (Array.isArray(syncMsg.outputs)) {
+            for (const o of syncMsg.outputs) {
+                const slot = state.outputs[o.index];
+                if (!slot) continue;
+                slot.name = o.name || slot.name;
+                slot.mute = Boolean(o.mute);
+                slot.fader = Number(o.fader ?? 0);
+            }
+        }
+        renderSurface();
+        updateTopBar();
     };
 
-    // Delta channel state (from desktop mixer or remote command feedback)
-    client.onChannelState = (channelIndex, chState) => {
-        const s = state.channels[channelIndex];
-        if (!s) return;
-        if (chState.name !== undefined) s.name = chState.name;
-        if (chState.mute !== undefined) s.mute = chState.mute;
-        if (chState.on   !== undefined) s.on   = chState.on;
-        updateChannelUI(channelIndex);
+    client.onParamChanges = (changes) => {
+        for (const ev of changes) {
+            applyParamEntry(ev.id, ev.value);
+        }
+        if (!state.isDragging) renderSurface();
+        updateTopBar();
     };
 
-    // 50ms metering
-    client.onMeters = (chMeters) => {
-        if (!chMeters || !Array.isArray(chMeters)) return;
-        for (let i = 0; i < chMeters.length; ++i) {
-            const m = chMeters[i];
-            updateTileMeterFast(m.ch, Math.max(m.peakL, m.peakR), m.clip);
+    client.onPresetEvent = (ev) => {
+        if (ev.id) state.activePresetId = ev.id;
+        state.activePresetModified = Boolean(ev.modified);
+        renderPresets();
+        updateTopBar();
+    };
+
+    client.onLoudness = (buses) => {
+        const masterOrOut = buses.master || buses['out.1'];
+        if (masterOrOut) {
+            state.loudness = masterOrOut;
+            updateTopBar();
         }
+    };
+
+    client.onSystemTelemetry = (sys) => {
+        if (sys.dspLoadPercent !== undefined) state.system.dspLoadPercent = sys.dspLoadPercent;
+        if (sys.xrunCount !== undefined) {
+            state.system.xrunCount = sys.xrunCount;
+            if (sys.xrunCount > 0) state.alarmState = 'alarm';
+        }
+        updateTopBar();
+    };
+
+    client.onMeters = (channels, outputs) => {
+        if (Array.isArray(channels)) {
+            for (const m of channels) {
+                const slot = state.channels[m.ch];
+                if (!slot) continue;
+                slot.peakL = Number(m.peakL || 0);
+                slot.peakR = Number(m.peakR || 0);
+                slot.clip = Boolean(m.clip);
+            }
+        }
+        if (Array.isArray(outputs)) {
+            for (const m of outputs) {
+                const slot = state.outputs[m.out];
+                if (!slot) continue;
+                slot.peakL = Number(m.peakL || 0);
+                slot.peakR = Number(m.peakR || 0);
+                slot.clip = Boolean(m.clip);
+            }
+        }
+        updateMetersDom();
     };
 }
 
-// =============================================================================
-// DOM — 4×4 Instrument Grid
-// =============================================================================
-function renderDeckSurface() {
-    const grid = document.getElementById('deck-grid');
-    grid.innerHTML = '';
-    state.dom.tiles = [];
-    for (let i = 0; i < 16; ++i) {
-        grid.appendChild(createChannelTile(i));
+function updateMetersDom() {
+    for (const slot of currentBankSlots()) {
+        const key = `${slot.kind}:${slot.num}`;
+        const pctL = linearToMeterPercent(slot.peakL).toFixed(1) + '%';
+        const pctR = linearToMeterPercent(slot.peakR).toFixed(1) + '%';
+        const lEl = document.querySelector(`[data-meter-l="${key}"]`);
+        const rEl = document.querySelector(`[data-meter-r="${key}"]`);
+        const clipEl = document.querySelector(`[data-clip-key="${key}"]`);
+        const deckEl = document.querySelector(`[data-deck-meter="${key}"]`);
+        if (lEl) {
+            lEl.style.height = pctL;
+            lEl.className = 'meter-bar-fill' + (slot.clip ? ' clip' : (slot.peakL > 0.7 ? ' hot' : ''));
+        }
+        if (rEl) {
+            rEl.style.height = pctR;
+            rEl.className = 'meter-bar-fill' + (slot.clip ? ' clip' : (slot.peakR > 0.7 ? ' hot' : ''));
+        }
+        if (clipEl) clipEl.textContent = slot.clip ? 'CLIP' : 'OK';
+        if (deckEl) deckEl.style.width = linearToMeterPercent(Math.max(slot.peakL, slot.peakR)).toFixed(1) + '%';
     }
 }
 
-function createChannelTile(chIndex) {
-    const ch   = state.channels[chIndex];
-    const tile = document.createElement('div');
-
-    tile.id        = 'channel-tile-' + chIndex;
-    tile.className = tileClass(ch);
-
-    // Channel number — zero-padded, matches instrument numbering
-    const chNum = String(chIndex + 1).padStart(2, '0');
-
-    tile.innerHTML = `
-        <div class="tile-top-row">
-            <span class="tile-ch-num" id="tile-chnum-${chIndex}">${chNum}</span>
-            <span class="tile-status-dot" id="tile-dot-${chIndex}"></span>
-        </div>
-
-        <div class="tile-center">
-            <span class="tile-name" id="tile-name-${chIndex}">${ch.name}</span>
-        </div>
-
-        <div class="tile-meter-vertical" id="tile-meter-${chIndex}">
-            <div class="meter-seg green"  data-seg="0"></div>
-            <div class="meter-seg green"  data-seg="1"></div>
-            <div class="meter-seg green"  data-seg="2"></div>
-            <div class="meter-seg green"  data-seg="3"></div>
-            <div class="meter-seg green"  data-seg="4"></div>
-            <div class="meter-seg yellow" data-seg="5"></div>
-            <div class="meter-seg yellow" data-seg="6"></div>
-            <div class="meter-seg red"    data-seg="7"></div>
-        </div>
-
-        <button type="button" class="tile-mute-btn" id="tile-mute-${chIndex}" title="Toggle MUTE">
-            <span class="tile-mute-label">MUTE</span>
-        </button>
-    `;
-
-    // Cache references for fast update
-    state.dom.tiles[chIndex] = {
-        tile,
-        segments: tile.querySelectorAll('.meter-seg'),
-        muteBtn:  tile.querySelector('#tile-mute-'  + chIndex),
-        nameEl:   tile.querySelector('#tile-name-'  + chIndex),
-    };
-
-    // Tap anywhere on tile → toggle mute
-    tile.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        toggleChannelMute(chIndex);
+function wireControls() {
+    document.getElementById('mode-tablet-btn')?.addEventListener('click', () => {
+        state.layout = 'tablet';
+        renderSurface();
+    });
+    document.getElementById('mode-deck-btn')?.addEventListener('click', () => {
+        state.layout = 'deck';
+        renderSurface();
     });
 
-    return tile;
-}
-
-// Build tile class string from channel state
-function tileClass(ch) {
-    let cls = 'deck-tile';
-    if (ch.on)   cls += ' is-on';
-    if (ch.mute) cls += ' is-muted';
-    return cls;
-}
-
-// =============================================================================
-// UI Synchronization
-// =============================================================================
-function updateAllUI() {
-    for (let i = 0; i < 16; ++i) updateChannelUI(i);
-}
-
-function updateChannelUI(chIndex) {
-    const ch  = state.channels[chIndex];
-    const dom = state.dom.tiles[chIndex];
-    if (!ch || !dom) return;
-
-    // Update class: is-on / is-muted drive all visual state
-    dom.tile.className = tileClass(ch);
-
-    // Update name
-    if (dom.nameEl) dom.nameEl.textContent = ch.name;
-}
-
-// =============================================================================
-// High-performance Meter (no DOM recreation, no classList churn beyond 'lit')
-// =============================================================================
-function updateTileMeterFast(chIndex, peakDb, clip) {
-    const dom = state.dom.tiles[chIndex];
-    if (!dom || !dom.segments) return;
-
-    // Segment thresholds (dBFS): 5 green, 2 amber, 1 red
-    const thresholds = [-48, -36, -24, -18, -12, -6, -2, 0];
-    const n = dom.segments.length;
-
-    for (let s = 0; s < n; ++s) {
-        const isLit = (peakDb >= thresholds[s]) || (s === 7 && clip);
-        const seg   = dom.segments[s];
-        if (isLit) {
-            if (!seg.classList.contains('lit')) seg.classList.add('lit');
-        } else {
-            if (seg.classList.contains('lit'))  seg.classList.remove('lit');
+    document.getElementById('btn-mute-mic')?.addEventListener('click', () => {
+        const micSlot = state.channels[state.mainMicChannel - 1];
+        if (!micSlot) return;
+        micSlot.mute = !micSlot.mute;
+        updateTopBar();
+        renderSurface();
+        if (state.client.isAuthenticated) {
+            state.client.paramSet(`ch.${state.mainMicChannel}.mute`, micSlot.mute).catch(err => setFooter(err.message));
         }
+    });
+
+    // Momentary Cough button: mutes main mic on press, restores on release
+    const coughBtn = document.getElementById('btn-cough');
+    if (coughBtn) {
+        const engageCough = () => {
+            const micSlot = state.channels[state.mainMicChannel - 1];
+            if (!micSlot || state.coughPriorMuted !== null) return;
+            state.coughPriorMuted = micSlot.mute;
+            micSlot.mute = true;
+            coughBtn.classList.add('active-alarm');
+            updateTopBar();
+            if (state.client.isAuthenticated) state.client.paramSet(`ch.${state.mainMicChannel}.mute`, true).catch(() => {});
+        };
+        const releaseCough = () => {
+            const micSlot = state.channels[state.mainMicChannel - 1];
+            if (!micSlot || state.coughPriorMuted === null) return;
+            const restore = state.coughPriorMuted;
+            state.coughPriorMuted = null;
+            micSlot.mute = restore;
+            coughBtn.classList.remove('active-alarm');
+            updateTopBar();
+            if (state.client.isAuthenticated) state.client.paramSet(`ch.${state.mainMicChannel}.mute`, restore).catch(() => {});
+        };
+        coughBtn.addEventListener('pointerdown', engageCough);
+        coughBtn.addEventListener('pointerup', releaseCough);
+        coughBtn.addEventListener('pointercancel', releaseCough);
     }
-}
 
-// =============================================================================
-// MUTE Toggle
-// =============================================================================
-function toggleChannelMute(chIndex) {
-    const ch = state.channels[chIndex];
-    ch.mute = !ch.mute;
-    updateChannelUI(chIndex);
-    state.client.setChannelMute(chIndex, ch.mute);
-    if (navigator.vibrate) navigator.vibrate(10);
-}
+    document.getElementById('btn-brb')?.addEventListener('click', () => {
+        setFooter('BRB mode completes in M7-13; toggle Mute Mic for immediate mute');
+    });
+    document.getElementById('btn-talkback')?.addEventListener('click', () => {
+        if (!state.client.isAuthenticated) return setFooter('Talkback requires engine connection (M6-04)');
+        state.client.talkbackSet(!state.talkbackActive).catch(err => setFooter(err.message));
+    });
+    document.getElementById('btn-rec')?.addEventListener('click', () => {
+        if (!state.client.isAuthenticated) return setFooter('Recording requires engine connection (M6-07)');
+        state.client.recStart().catch(err => setFooter(err.message));
+    });
 
-// =============================================================================
-// Transport & Connection Modal
-// =============================================================================
-function setTransportMode(mode, save = true) {
-    state.transportMode = mode;
-    if (save) localStorage.setItem('dsd_transport_mode', mode);
+    document.getElementById('open-connect-btn')?.addEventListener('click', () => {
+        document.getElementById('connection-modal')?.classList.remove('hidden');
+    });
+    document.getElementById('close-connect-btn')?.addEventListener('click', () => {
+        document.getElementById('connection-modal')?.classList.add('hidden');
+    });
 
-    const wifiBtn  = document.getElementById('transport-wifi-btn');
-    const usbBtn   = document.getElementById('transport-usb-btn');
-    const urlInput = document.getElementById('ws-url-input');
-    const urlHint  = document.getElementById('ws-url-hint');
-    const badge    = document.getElementById('transport-badge');
+    document.getElementById('transport-wifi-btn')?.addEventListener('click', () => {
+        state.transportMode = 'wifi';
+        document.getElementById('transport-wifi-btn').classList.add('active');
+        document.getElementById('transport-usb-btn').classList.remove('active');
+    });
+    document.getElementById('transport-usb-btn')?.addEventListener('click', () => {
+        state.transportMode = 'usb';
+        document.getElementById('transport-usb-btn').classList.add('active');
+        document.getElementById('transport-wifi-btn').classList.remove('active');
+        document.getElementById('ws-url-input').value = 'ws://127.0.0.1:9100';
+    });
 
-    if (!wifiBtn || !usbBtn) return;
+    document.getElementById('qr-input')?.addEventListener('input', (e) => {
+        const parsed = DSDCPClient.parseQrPairingPayload(e.target.value);
+        if (parsed) {
+            document.getElementById('ws-url-input').value = parsed.url;
+            if (parsed.code) document.getElementById('pin-input').value = parsed.code;
+            if (parsed.fingerprint) document.getElementById('fp-input').value = parsed.fingerprint;
+        }
+    });
 
-    if (mode === 'usb') {
-        wifiBtn.classList.remove('active');
-        usbBtn.classList.add('active');
-        if (urlInput) { urlInput.value = 'ws://127.0.0.1:9100'; urlInput.disabled = true; urlInput.style.opacity = '0.5'; }
-        if (urlHint)  { urlHint.textContent = 'USB mode: ADB reverse loopback to ws://127.0.0.1:9100'; urlHint.style.color = '#FFA000'; }
-        if (badge)    { badge.textContent = 'USB'; badge.className = 'transport-badge'; }
-    } else {
-        usbBtn.classList.remove('active');
-        wifiBtn.classList.add('active');
-        const savedUrl = localStorage.getItem('dsd_wifi_url') || ('ws://' + (window.location.hostname || '127.0.0.1') + ':9100');
-        if (urlInput) { urlInput.value = savedUrl; urlInput.disabled = false; urlInput.style.opacity = '1'; }
-        if (urlHint)  { urlHint.textContent = "Enter PC's LAN IP shown in the DSD Mixer REMOTE dialog."; urlHint.style.color = ''; }
-        if (badge)    { badge.textContent = 'Wi-Fi'; badge.className = 'transport-badge'; }
-    }
-}
+    document.getElementById('unpair-btn')?.addEventListener('click', () => {
+        localStorage.removeItem('dsd_device_token');
+        state.client.deviceToken = '';
+        setFooter('Cleared stored pairing token');
+    });
 
-function setupConnectionModal() {
-    const connectBtn = document.getElementById('connect-btn');
-    const pinInputs  = document.querySelectorAll('.pin-digit');
-
-    pinInputs.forEach((input, i) => {
-        input.addEventListener('input', () => {
-            if (input.value.length === 1 && i < pinInputs.length - 1)
-                pinInputs[i + 1].focus();
+    document.getElementById('connect-btn')?.addEventListener('click', () => {
+        const url = document.getElementById('ws-url-input').value.trim();
+        const pinOrCode = document.getElementById('pin-input').value.trim();
+        const fp = document.getElementById('fp-input').value.trim();
+        localStorage.setItem('dsd_ws_url', url);
+        const isOneTimeCode = pinOrCode.length > 6;
+        state.client.connect({
+            url,
+            pin: isOneTimeCode ? '' : pinOrCode,
+            code: isOneTimeCode ? pinOrCode : '',
+            token: localStorage.getItem('dsd_device_token') || '',
+            fingerprint: fp
         });
-        input.addEventListener('keydown', (e) => {
-            if (e.key === 'Backspace' && input.value.length === 0 && i > 0)
-                pinInputs[i - 1].focus();
-        });
     });
 
-    connectBtn.addEventListener('click', () => {
-        const pin = getPinFromInputs();
-        localStorage.setItem('dsd_pin', pin);
-
-        let targetUrl = 'ws://127.0.0.1:9100';
-        if (state.transportMode === 'wifi') {
-            const raw = document.getElementById('ws-url-input').value.trim();
-            targetUrl = raw.startsWith('ws://') ? raw : ('ws://' + raw);
-            localStorage.setItem('dsd_wifi_url', targetUrl);
-        }
-
-        document.getElementById('status-text').textContent = 'CONNECTING...';
-        state.client.connect(targetUrl, pin, 'Samsung Galaxy A9');
-    });
-}
-
-function openConnectionModal()  { document.getElementById('connection-modal').classList.remove('hidden'); }
-function hideConnectionModal()  { document.getElementById('connection-modal').classList.add('hidden'); }
-
-function getPinFromInputs() {
-    let pin = '';
-    document.querySelectorAll('.pin-digit').forEach(i => pin += i.value);
-    return pin;
-}
-
-function setPinInputs(pin) {
-    const inputs = document.querySelectorAll('.pin-digit');
-    for (let i = 0; i < inputs.length; ++i) inputs[i].value = pin[i] || '';
-}
-
-function setupFullscreenToggle() {
-    const btn = document.getElementById('fullscreen-btn');
-    btn.addEventListener('click', () => {
+    document.getElementById('fullscreen-btn')?.addEventListener('click', () => {
         if (!document.fullscreenElement) {
-            document.documentElement.requestFullscreen().catch(() => {});
+            document.documentElement.requestFullscreen?.().catch(() => {});
         } else {
-            document.exitFullscreen().catch(() => {});
+            document.exitFullscreen?.().catch(() => {});
         }
     });
 }
+
+document.addEventListener('DOMContentLoaded', () => {
+    initClient();
+    wireControls();
+    renderPresets();
+    renderBankTabs();
+    renderSurface();
+    updateTopBar();
+
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('layout') === 'deck') {
+        state.layout = 'deck';
+        renderSurface();
+    }
+
+    const savedUrl = q.get('url') || localStorage.getItem('dsd_ws_url') || ('ws://' + (window.location.hostname || '127.0.0.1') + ':9100');
+    const savedPin = q.get('pin') || '';
+    const savedCode = q.get('code') || '';
+    const savedFp = q.get('fingerprint') || '';
+    const savedToken = localStorage.getItem('dsd_device_token') || '';
+
+    document.getElementById('ws-url-input').value = savedUrl;
+    document.getElementById('pin-input').value = savedCode || savedPin;
+    document.getElementById('fp-input').value = savedFp;
+
+    if (savedToken || savedPin || savedCode) {
+        state.client.connect({
+            url: savedUrl,
+            pin: savedPin,
+            code: savedCode,
+            token: (savedPin || savedCode) ? '' : savedToken,
+            fingerprint: savedFp
+        });
+    }
+});

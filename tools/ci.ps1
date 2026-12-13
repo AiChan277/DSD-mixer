@@ -379,8 +379,8 @@ function Invoke-NoEmojiGrepGate
     $emojiPattern = '[\uD800-\uDBFF][\uDC00-\uDFFF]|\uFE0F|\u200D|[\u231A-\u231B\u23E9-\u23FA]|[\u2600-\u26FF]|[\u2700-\u2714\u2716-\u27BF]'
     $extensions = @('.h', '.hpp', '.c', '.cpp', '.rs', '.toml', '.md', '.ps1', '.js', '.ts', '.css', '.html', '.py', '.json', '.txt', '.bat')
 
-    # WebClient/ is added to scanRoots in M5-15 once v2 tokens replace its legacy v1.2 glyphs.
-    $scanRoots = @('Source', 'Tests', 'tools', 'ui', 'docs')
+    # WebClient/ is scanned for emoji/pictographs (M5-15).
+    $scanRoots = @('Source', 'Tests', 'tools', 'ui', 'WebClient', 'docs')
     $filesToScan = New-Object System.Collections.Generic.List[System.IO.FileInfo]
 
     foreach ($relRoot in $scanRoots)
