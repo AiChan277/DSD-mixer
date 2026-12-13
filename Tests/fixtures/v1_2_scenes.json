@@ -1,0 +1,83 @@
+[
+  {
+    "slot": 0,
+    "name": "Chat Baseline",
+    "used": true,
+    "stored": 1731840000000,
+    "state": {
+      "channels": [
+        {
+          "gainDb": 3.0,
+          "faderDb": -1.5,
+          "pan": -0.25,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": true,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": true
+        },
+        {
+          "gainDb": 24.0,
+          "faderDb": -14.0,
+          "pan": 0.5,
+          "mute": true,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": true,
+          "phaseInvert": true,
+          "forceMono": true,
+          "directMonitor": false,
+          "pfl": false
+        }
+      ],
+      "routes": [
+        { "ch": 0, "out": 0, "enabled": true, "gainDb": 0.0, "preFader": false },
+        { "ch": 1, "out": 1, "enabled": true, "gainDb": -6.0, "preFader": true }
+      ],
+      "outputs": [
+        { "faderDb": -2.0, "mute": false, "limiter": true, "ceilingDb": -1.0, "limiterReleaseMs": 120.0 }
+      ],
+      "pdcEnabled": true
+    }
+  },
+  {
+    "slot": 1,
+    "name": "Singing Scene",
+    "used": true,
+    "stored": 1731840600000,
+    "state": {
+      "channels": [
+        {
+          "gainDb": 0.0,
+          "faderDb": 2.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": true,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": true,
+          "pfl": false
+        }
+      ],
+      "routes": [],
+      "outputs": [
+        { "faderDb": 0.0, "mute": false, "limiter": true, "ceilingDb": -1.5, "limiterReleaseMs": 80.0 }
+      ],
+      "pdcEnabled": true
+    }
+  },
+  { "slot": 2, "name": "Scene 3", "used": false, "stored": 0 },
+  { "slot": 3, "name": "Scene 4", "used": false, "stored": 0 },
+  { "slot": 4, "name": "Scene 5", "used": false, "stored": 0 },
+  { "slot": 5, "name": "Scene 6", "used": false, "stored": 0 },
+  { "slot": 6, "name": "Scene 7", "used": false, "stored": 0 },
+  { "slot": 7, "name": "Scene 8", "used": false, "stored": 0 }
+]

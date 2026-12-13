@@ -101,7 +101,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   ARCH 5.1. Accept: tests per node; VCA scales member faders in dB.
 - [x] **M2-05 Variable HPF** (D7, BCAST 4.1). Accept: responses within 0.1 dB of reference at 4 slopes x
   5 frequencies.
-- [ ] **M2-06 Session schema 2 and migration** (ARCH 10, COMPAT 5). Accept: v1.2 `.dsd`, `scenes.json`,
+- [x] **M2-06 Session schema 2 and migration** (ARCH 10, COMPAT 5). Accept: v1.2 `.dsd`, `scenes.json`,
   `.dsdroute` fixtures load; schema-2 save and load round-trip.
 - [ ] **M2-07 Per-channel delay** (CREATOR 7). Accept: sample-exact delay at 0, 1, 480, 24000 samples;
   ramped change without clicks (M1-03 metric).

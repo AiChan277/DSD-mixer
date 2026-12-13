@@ -18,6 +18,7 @@
 #include "Routing/RoutingEngine.h"
 #include "Output/OutputManager.h"
 #include "Session/SessionManager.h"
+#include "Session/SessionMigrator.h"
 #include "Plugin/PluginRack.h"
 #include <thread>
 #include "Audio/AudioEngine.h"
@@ -4823,6 +4824,224 @@ void testVariableHpfButterworth4Slopes5Freqs()
               << worstErrDb << " dB < 0.1 dB)." << std::endl;
 }
 
+void testSessionSchema2AndV12Migration()
+{
+    std::cout << "[TEST] M2-06 Session schema 2 round-trip and v1.2 .dsd, scenes.json, .dsdroute migration..." << std::endl;
+
+    auto findFixtureFile = [](const juce::String& rel) -> juce::File
+    {
+        juce::File cwd = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+        if (cwd.existsAsFile()) return cwd;
+        juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int up = 0; up < 5; ++up)
+        {
+            juce::File cand = dir.getChildFile(rel);
+            if (cand.existsAsFile()) return cand;
+            dir = dir.getParentDirectory();
+        }
+        return cwd;
+    };
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m206_migration_test");
+    tmpDir.deleteRecursively();
+    CHECK(tmpDir.createDirectory());
+
+    // 1. v1.2 .dsd fixture load + migration detection
+    const juce::File dsdFixture = findFixtureFile("Tests/fixtures/v1_2_session.dsd");
+    CHECK(dsdFixture.existsAsFile());
+    const juce::var parsedV1 = juce::JSON::parse(dsdFixture);
+    CHECK(dsd::SessionMigrator::detectSessionSchemaVersion(parsedV1) == 1);
+    const juce::var upgradedV1 = dsd::SessionMigrator::migrateSessionVarToSchema2(parsedV1);
+    CHECK(dsd::SessionMigrator::detectSessionSchemaVersion(upgradedV1) == 2);
+    CHECK(upgradedV1["graphMode"].toString() == "v1_compat");
+
+    dsd::AudioEngine v1Engine;
+    dsd::AudioDeviceManager devMgr;
+    v1Engine.prepare(48000.0, 128, 2);
+    CHECK(dsd::SessionManager::loadSessionFromFile(dsdFixture, v1Engine, devMgr));
+    CHECK(dsd::SessionManager::getLastMigrationWarnings().isEmpty()); // v1_2_session gains fit [-20, +20]
+    CHECK(v1Engine.getChannelManager().getChannel(0)->getName() == "Vocal");
+    CHECK(v1Engine.getChannelManager().getChannel(0)->getHpfEnabled());
+
+    // 2. v1.2 scenes.json fixture migration -> scenes.v1.json backup + Presets + gain clamp warning
+    const juce::File scenesFixture = findFixtureFile("Tests/fixtures/v1_2_scenes.json");
+    CHECK(scenesFixture.existsAsFile());
+    const juce::File scenesWork = tmpDir.getChildFile("scenes.json");
+    CHECK(scenesFixture.copyFileTo(scenesWork));
+
+    dsd::SessionManager::clearMigrationWarnings();
+    const auto scenesRes = dsd::SessionMigrator::migrateScenesFile(scenesWork, true);
+    CHECK(scenesRes.success);
+    CHECK(scenesRes.createdBackup);
+    CHECK(scenesRes.backupFile.existsAsFile());
+    CHECK(scenesRes.backupFile.getFileName() == "scenes.v1.json");
+    CHECK(scenesRes.backupFile.loadFileAsString() == scenesFixture.loadFileAsString());
+    CHECK(scenesRes.presets.size() == 2);
+    CHECK(scenesRes.presets[0].name == "Chat Baseline");
+    CHECK(scenesRes.presets[1].name == "Singing Scene");
+    CHECK(!dsd::SessionManager::getLastMigrationWarnings().isEmpty());
+
+    dsd::AudioEngine presetEngine;
+    presetEngine.prepare(48000.0, 128, 2);
+    CHECK(dsd::SessionMigrator::applyMigratedPreset(presetEngine, scenesRes.presets[0]));
+    CHECK(std::abs(presetEngine.getChannelManager().getChannel(0)->getFaderDb() - (-1.5f)) < 1.0e-4f);
+    CHECK(presetEngine.getChannelManager().getChannel(0)->getPfl());
+    CHECK(std::abs(presetEngine.getChannelManager().getChannel(1)->getGainDb() - 20.0f) < 1.0e-4f); // clamped from 24.0
+    CHECK(presetEngine.getChannelManager().getChannel(1)->getMute());
+    CHECK(presetEngine.getOutputManager().getOutput(0)->getLimiter().isEnabled());
+
+    // 3. v1.2 .dsdroute fixture import -> routing-only preset (leaves mix faders untouched)
+    const juce::File routeFixture = findFixtureFile("Tests/fixtures/v1_2_routing.dsdroute");
+    CHECK(routeFixture.existsAsFile());
+    dsd::MigratedPreset routePreset;
+    CHECK(dsd::SessionMigrator::importRoutingPresetFile(routeFixture, routePreset));
+    CHECK(routePreset.name == "Broadcast & Stream Fixture");
+    CHECK(routePreset.scope.size() == 1 && routePreset.scope[0] == dsd::RecallClass::Routing);
+    CHECK(dsd::SessionMigrator::applyMigratedPreset(presetEngine, routePreset));
+
+    const auto& router = presetEngine.getRoutingEngine();
+    CHECK(router.isRouteEnabled(0, 1));
+    CHECK(std::abs(router.getRouteGainDb(0, 1) - (-3.0f)) < 1.0e-4f);
+    CHECK(std::abs(router.getRoutePan(0, 1) - (-0.5f)) < 1.0e-4f);
+    CHECK(!router.isRouteEnabled(1, 0));
+    CHECK(router.isRouteEnabled(1, 2));
+    CHECK(router.isRoutePreFader(1, 2));
+    CHECK(std::abs(router.getRouteGainDb(1, 2) - (-6.0f)) < 1.0e-4f);
+    CHECK(std::abs(router.getRoutePan(1, 2) - 0.75f) < 1.0e-4f);
+    CHECK(std::abs(presetEngine.getChannelManager().getChannel(0)->getFaderDb() - (-1.5f)) < 1.0e-4f);
+
+    // 4. Schema-2 V2 full round-trip (32 ch, 8 out, Group, VCA, Aux, Master, Matrix, Monitor, HPF slope/freq)
+    dsd::AudioEngine v2Src;
+    v2Src.initializeV2Defaults();
+    auto& srcCh = v2Src.getChannelManager();
+    auto& srcBank = v2Src.getBusBank();
+
+    srcCh.getChannel(19)->setName("Guest Synth");
+    srcCh.getChannel(19)->setGainDb(4.5f);
+    srcCh.getChannel(19)->setFaderDb(-5.25f);
+    srcCh.getChannel(19)->setHpfEnabled(true);
+    srcCh.getChannel(19)->setHpfFrequencyHz(140.0f);
+    srcCh.getChannel(19)->setHpfSlopeDbPerOct(18);
+
+    srcBank.getGroup(2)->setName("Instr Bus");
+    srcBank.getGroup(2)->setFaderDb(-4.5f);
+    srcBank.getGroup(2)->setMute(true);
+    srcBank.setGroupMasterAssign(2, false);
+    srcBank.setChannelGroupAssign(19, 2, true);
+    srcBank.setChannelMasterAssign(19, false);
+
+    srcBank.getVca(1)->setName("VCA Music");
+    srcBank.getVca(1)->setFaderDb(-3.0f);
+    srcBank.getVca(1)->setChannelMember(19, true);
+    srcBank.getVca(1)->setGroupMember(2, true);
+
+    srcBank.getAux(5)->setName("FX Verb");
+    srcBank.getAux(5)->setFaderDb(2.5f);
+    auto* c20Aux6 = srcBank.getChannelAuxSend(19, 5);
+    c20Aux6->enabled.store(true, std::memory_order_relaxed);
+    c20Aux6->preFader.store(true, std::memory_order_relaxed);
+    c20Aux6->sendGainDb.store(-7.0f, std::memory_order_relaxed);
+    c20Aux6->sendPan.store(0.6f, std::memory_order_relaxed);
+
+    srcBank.getMaster(0)->setFaderDb(-1.0f);
+    srcBank.getMaster(0)->getLimiter().setEnabled(true);
+    srcBank.getMaster(0)->getLimiter().setCeilingDb(-1.5f);
+
+    srcBank.getMatrix(4)->setName("Record Mix");
+    srcBank.getMatrix(4)->setFaderDb(-2.0f);
+    srcBank.setMatrixOutputIndex(4, 7);
+    auto* g3Mtx5 = srcBank.getGroupMatrixSend(2, 4);
+    g3Mtx5->enabled.store(true, std::memory_order_relaxed);
+    g3Mtx5->sendGainDb.store(-4.0f, std::memory_order_relaxed);
+    g3Mtx5->sendPan.store(-0.4f, std::memory_order_relaxed);
+
+    auto* srcMon = srcBank.getMonitor(0);
+    srcMon->setLevelDb(-8.0f);
+    srcMon->setDimEnabled(true);
+    srcMon->setDimDb(-15.0f);
+    srcMon->setMono(true);
+    srcMon->setPhaseCheck(true);
+    srcMon->setPflLevelDb(-4.0f);
+    srcMon->setSourceKind(dsd::MonitorBusNode::SourceKind::Matrix);
+    srcMon->setSourceIndex(4);
+    srcMon->setTargetOutputIndex(6);
+
+    v2Src.getOutputManager().getOutput(7)->setName("Recorder Out 8");
+    v2Src.getOutputManager().getOutput(7)->setFaderDb(-3.5f);
+
+    const juce::File schema2File = tmpDir.getChildFile("v2_console_roundtrip.dsd");
+    CHECK(dsd::SessionManager::saveSessionToFile(schema2File, v2Src, devMgr));
+
+    const juce::var savedVar = juce::JSON::parse(schema2File);
+    CHECK(dsd::SessionMigrator::detectSessionSchemaVersion(savedVar) == 2);
+    CHECK(savedVar["graphMode"].toString() == "v2");
+
+    dsd::AudioEngine v2Loaded; // starts in v1 default size; schema-2 load auto-initializes V2 defaults
+    CHECK(dsd::SessionManager::loadSessionFromFile(schema2File, v2Loaded, devMgr));
+    CHECK(v2Loaded.isV2GraphActive());
+    CHECK(v2Loaded.getChannelManager().getNumChannels() == 32);
+    CHECK(v2Loaded.getOutputManager().getNumOutputs() == 8);
+
+    const auto* ldCh19 = v2Loaded.getChannelManager().getChannel(19);
+    CHECK(ldCh19 != nullptr && ldCh19->getName() == "Guest Synth");
+    CHECK(std::abs(ldCh19->getGainDb() - 4.5f) < 1.0e-4f);
+    CHECK(std::abs(ldCh19->getFaderDb() - (-5.25f)) < 1.0e-4f);
+    CHECK(ldCh19->getHpfEnabled());
+    CHECK(std::abs(ldCh19->getHpfFrequencyHz() - 140.0f) < 1.0e-4f);
+    CHECK(ldCh19->getHpfSlopeDbPerOct() == 18);
+
+    const auto& ldBank = v2Loaded.getBusBank();
+    CHECK(ldBank.getGroup(2)->getName() == "Instr Bus");
+    CHECK(std::abs(ldBank.getGroup(2)->getFaderDb() - (-4.5f)) < 1.0e-4f);
+    CHECK(ldBank.getGroup(2)->getMute());
+    CHECK(!ldBank.isGroupToMaster(2));
+    CHECK(ldBank.isChannelInGroup(19, 2));
+    CHECK(!ldBank.isChannelToMaster(19));
+
+    CHECK(ldBank.getVca(1)->getName() == "VCA Music");
+    CHECK(std::abs(ldBank.getVca(1)->getFaderDb() - (-3.0f)) < 1.0e-4f);
+    CHECK(ldBank.getVca(1)->isChannelMember(19));
+    CHECK(ldBank.getVca(1)->isGroupMember(2));
+
+    CHECK(ldBank.getAux(5)->getName() == "FX Verb");
+    CHECK(std::abs(ldBank.getAux(5)->getFaderDb() - 2.5f) < 1.0e-4f);
+    CHECK(ldBank.getChannelAuxSend(19, 5)->enabled.load());
+    CHECK(ldBank.getChannelAuxSend(19, 5)->preFader.load());
+    CHECK(std::abs(ldBank.getChannelAuxSend(19, 5)->sendGainDb.load() - (-7.0f)) < 1.0e-4f);
+    CHECK(std::abs(ldBank.getChannelAuxSend(19, 5)->sendPan.load() - 0.6f) < 1.0e-4f);
+
+    CHECK(std::abs(ldBank.getMaster(0)->getFaderDb() - (-1.0f)) < 1.0e-4f);
+    CHECK(ldBank.getMaster(0)->getLimiter().isEnabled());
+    CHECK(std::abs(ldBank.getMaster(0)->getLimiter().getCeilingDb() - (-1.5f)) < 1.0e-4f);
+
+    CHECK(ldBank.getMatrix(4)->getName() == "Record Mix");
+    CHECK(std::abs(ldBank.getMatrix(4)->getFaderDb() - (-2.0f)) < 1.0e-4f);
+    CHECK(ldBank.getMatrixOutputIndex(4) == 7);
+    const auto* ldG3Mtx5 = const_cast<dsd::MixerBusBank&>(ldBank).getGroupMatrixSend(2, 4);
+    CHECK(ldG3Mtx5->enabled.load());
+    CHECK(std::abs(ldG3Mtx5->sendGainDb.load() - (-4.0f)) < 1.0e-4f);
+    CHECK(std::abs(ldG3Mtx5->sendPan.load() - (-0.4f)) < 1.0e-4f);
+
+    const auto* ldMon = ldBank.getMonitor(0);
+    CHECK(std::abs(ldMon->getLevelDb() - (-8.0f)) < 1.0e-4f);
+    CHECK(ldMon->getDimEnabled());
+    CHECK(std::abs(ldMon->getDimDb() - (-15.0f)) < 1.0e-4f);
+    CHECK(ldMon->getMono());
+    CHECK(ldMon->getPhaseCheck());
+    CHECK(std::abs(ldMon->getPflLevelDb() - (-4.0f)) < 1.0e-4f);
+    CHECK(ldMon->getSourceKind() == dsd::MonitorBusNode::SourceKind::Matrix);
+    CHECK(ldMon->getSourceIndex() == 4);
+    CHECK(ldMon->getTargetOutputIndex() == 6);
+
+    CHECK(v2Loaded.getOutputManager().getOutput(7)->getName() == "Recorder Out 8");
+    CHECK(std::abs(v2Loaded.getOutputManager().getOutput(7)->getFaderDb() - (-3.5f)) < 1.0e-4f);
+    CHECK(std::abs(v2Loaded.getParamStore().getFloat(v2Loaded.getParamStore().findIndex("grp.3.fader").value()) - (-4.5f)) < 1.0e-4f);
+
+    tmpDir.deleteRecursively();
+    std::cout << "[PASS] M2-06 Session schema 2 round-trip and v1.2 (.dsd, scenes.json, .dsdroute) migration verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -4885,6 +5104,7 @@ int main()
     testAuxAndRouteSendPanLaw();
     testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor();
     testVariableHpfButterworth4Slopes5Freqs();
+    testSessionSchema2AndV12Migration();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

@@ -596,6 +596,11 @@ namespace dsd
         return (mtxIdx >= 0 && mtxIdx < kMaxMatrices) ? &masterMatrixSends[static_cast<size_t>(mtxIdx)] : nullptr;
     }
 
+    const RouteMatrixCell* MixerBusBank::getMasterMatrixSend(int mtxIdx) const noexcept
+    {
+        return (mtxIdx >= 0 && mtxIdx < kMaxMatrices) ? &masterMatrixSends[static_cast<size_t>(mtxIdx)] : nullptr;
+    }
+
     RouteMatrixCell* MixerBusBank::getGroupMatrixSend(int grpIdx, int mtxIdx) noexcept
     {
         if (grpIdx >= 0 && grpIdx < kMaxGroups && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
@@ -603,7 +608,21 @@ namespace dsd
         return nullptr;
     }
 
+    const RouteMatrixCell* MixerBusBank::getGroupMatrixSend(int grpIdx, int mtxIdx) const noexcept
+    {
+        if (grpIdx >= 0 && grpIdx < kMaxGroups && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            return &groupMatrixSends[static_cast<size_t>(grpIdx)][static_cast<size_t>(mtxIdx)];
+        return nullptr;
+    }
+
     RouteMatrixCell* MixerBusBank::getAuxMatrixSend(int auxIdx, int mtxIdx) noexcept
+    {
+        if (auxIdx >= 0 && auxIdx < kMaxAux && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            return &auxMatrixSends[static_cast<size_t>(auxIdx)][static_cast<size_t>(mtxIdx)];
+        return nullptr;
+    }
+
+    const RouteMatrixCell* MixerBusBank::getAuxMatrixSend(int auxIdx, int mtxIdx) const noexcept
     {
         if (auxIdx >= 0 && auxIdx < kMaxAux && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
             return &auxMatrixSends[static_cast<size_t>(auxIdx)][static_cast<size_t>(mtxIdx)];

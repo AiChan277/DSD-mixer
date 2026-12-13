@@ -292,8 +292,11 @@ namespace dsd
 
         // Master / Group / Aux -> Matrix crosspoints
         RouteMatrixCell* getMasterMatrixSend(int mtxIdx) noexcept;
+        const RouteMatrixCell* getMasterMatrixSend(int mtxIdx) const noexcept;
         RouteMatrixCell* getGroupMatrixSend(int grpIdx, int mtxIdx) noexcept;
+        const RouteMatrixCell* getGroupMatrixSend(int grpIdx, int mtxIdx) const noexcept;
         RouteMatrixCell* getAuxMatrixSend(int auxIdx, int mtxIdx) noexcept;
+        const RouteMatrixCell* getAuxMatrixSend(int auxIdx, int mtxIdx) const noexcept;
 
         // Matrix -> Output bus mapping (-1 if unassigned)
         void setMatrixOutputIndex(int mtxIdx, int outputIdx) noexcept;

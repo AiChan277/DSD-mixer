@@ -97,6 +97,8 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Plugin/BuiltInPlugins.cpp
     Source/Session/SessionManager.h
     Source/Session/SessionManager.cpp
+    Source/Session/SessionMigrator.h
+    Source/Session/SessionMigrator.cpp
     Source/Session/SceneManager.cpp
     Source/Session/AppSettings.h
     Source/Session/AppSettings.cpp
@@ -234,6 +236,7 @@ add_executable(AudioEngineTests
     Source/Audio/AudioEngine.cpp
     Source/Audio/ProcessCpuTracker.cpp
     Source/Session/SessionManager.cpp
+    Source/Session/SessionMigrator.cpp
     Source/Session/SceneManager.cpp
     Source/Audio/AudioDeviceManager.cpp
     Source/Audio/MultiDeviceManager.cpp
@@ -296,6 +299,7 @@ add_executable(ControlProtocolTests
     Source/Plugin/PluginManager.cpp
     Source/Plugin/BuiltInPlugins.cpp
     Source/Session/SessionManager.cpp
+    Source/Session/SessionMigrator.cpp
     Source/Session/SceneManager.cpp
     Source/DSP/MeterProcessor.cpp
 )
