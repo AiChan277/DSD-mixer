@@ -523,6 +523,7 @@ namespace dsd
         for (auto& m : masters)  if (m) m->prepare(sampleRate, maxBlockSize);
         for (auto& x : matrices) if (x) x->prepare(sampleRate, maxBlockSize);
         for (auto& n : monitors) if (n) n->prepare(sampleRate, maxBlockSize);
+        for (auto& mm : mixMinusNodes) mm.prepare(sampleRate, maxBlockSize);
 
         for (auto& row : channelAuxRamps)
             for (auto& cell : row)
@@ -547,6 +548,7 @@ namespace dsd
         for (auto& m : masters)  if (m) m->releaseResources();
         for (auto& x : matrices) if (x) x->releaseResources();
         for (auto& n : monitors) if (n) n->releaseResources();
+        for (auto& mm : mixMinusNodes) mm.releaseResources();
     }
 
     MixBusNode* MixerBusBank::getGroup(int i) noexcept { return (i >= 0 && i < getNumGroups()) ? groups[static_cast<size_t>(i)].get() : nullptr; }
@@ -898,6 +900,170 @@ namespace dsd
         mon->processMonitor(sel, channels, numSamples);
     }
 
+    void MixerBusBank::processMixMinusNode(int guestChIdx,
+                                           const ChannelManager& channels,
+                                           const RoutingEngine* routing,
+                                           bool useV2Graph,
+                                           int numSamples) noexcept
+    {
+        if (guestChIdx < 0 || guestChIdx >= kMaxChannels || numSamples <= 0)
+            return;
+
+        auto& mm = mixMinusNodes[static_cast<size_t>(guestChIdx)];
+        const auto* guestCh = channels.getChannel(guestChIdx);
+        if (guestCh == nullptr || !guestCh->isGuest())
+        {
+            mm.setActive(false);
+            mm.setTargetOutputIndex(-1);
+            return;
+        }
+
+        const int outIdx = guestCh->getMixMinusOutputIndex();
+        mm.setActive(true);
+        mm.setTargetOutputIndex(outIdx);
+
+        const int safeN = std::min(numSamples, mm.getPreparedBlockCapacity());
+        mm.clearBuffer(safeN);
+
+        const bool excludeMusic = guestCh->getMixMinusExcludeMusic();
+        const int srcKind = guestCh->getMixMinusSourceKind(); // 0=Master, 1=Aux, 2=Group
+        const int srcIdx = guestCh->getMixMinusSourceIndex();
+        const int numCh = std::min(channels.getNumChannels(), kMaxChannels);
+
+        const auto* mst = getMaster(0);
+        const float mstGain = (mst == nullptr || mst->getMute()) ? 0.0f : GainProcessor::dbToLinear(mst->getFaderDb());
+
+        for (int c = 0; c < numCh; ++c)
+        {
+            // Strict N-1 exclusion: the guest's own signal is never read or summed.
+            if (c == guestChIdx)
+                continue;
+
+            const auto* ch = channels.getChannel(c);
+            if (ch == nullptr)
+                continue;
+            if (excludeMusic && ch->isMusic())
+                continue;
+
+            if (srcKind == 1) // Aux bus N-1
+            {
+                const auto* aux = getAux(srcIdx);
+                const float auxGain = (aux == nullptr || aux->getMute()) ? 0.0f : GainProcessor::dbToLinear(aux->getFaderDb());
+                if (auxGain <= 0.0f || srcIdx < 0 || srcIdx >= getNumAux())
+                    continue;
+
+                if (const auto* cell = getChannelAuxSend(c, srcIdx); cell != nullptr && cell->enabled.load(std::memory_order_relaxed))
+                {
+                    const bool pre = cell->preFader.load(std::memory_order_relaxed);
+                    if (!(!pre && ch->getDisableOutput()))
+                    {
+                        const auto& srcBuf = pre ? ch->getPflBuffer() : ch->getOutputBuffer();
+                        const float sendLin = (pre && ch->getMute()) ? 0.0f
+                                            : GainProcessor::dbToLinear(cell->sendGainDb.load(std::memory_order_relaxed));
+                        float panL = 1.0f, panR = 1.0f;
+                        RoutingEngine::computeSendPanGains(cell->sendPan.load(std::memory_order_relaxed), panL, panR);
+                        mm.accumulateScaled(srcBuf, sendLin * auxGain * panL, sendLin * auxGain * panR, safeN);
+                    }
+                }
+
+                for (int g = 0; g < getNumGroups(); ++g)
+                {
+                    if (!isChannelInGroup(c, g))
+                        continue;
+                    const auto* grp = getGroup(g);
+                    const auto* gCell = getGroupAuxSend(g, srcIdx);
+                    if (grp != nullptr && !grp->getMute() && !ch->getDisableOutput()
+                        && gCell != nullptr && gCell->enabled.load(std::memory_order_relaxed))
+                    {
+                        const float grpGain = GainProcessor::dbToLinear(grp->getFaderDb());
+                        const float sendLin = GainProcessor::dbToLinear(gCell->sendGainDb.load(std::memory_order_relaxed));
+                        float panL = 1.0f, panR = 1.0f;
+                        RoutingEngine::computeSendPanGains(gCell->sendPan.load(std::memory_order_relaxed), panL, panR);
+                        mm.accumulateScaled(ch->getOutputBuffer(),
+                                            grpGain * sendLin * auxGain * panL,
+                                            grpGain * sendLin * auxGain * panR,
+                                            safeN);
+                    }
+                }
+            }
+            else if (srcKind == 2) // Group bus N-1
+            {
+                const auto* grp = getGroup(srcIdx);
+                if (grp != nullptr && !grp->getMute() && !ch->getDisableOutput() && isChannelInGroup(c, srcIdx))
+                {
+                    const float grpGain = GainProcessor::dbToLinear(grp->getFaderDb());
+                    mm.accumulateScaled(ch->getOutputBuffer(), grpGain, grpGain, safeN);
+                }
+            }
+            else // Master bus N-1 (default)
+            {
+                if (useV2Graph)
+                {
+                    if (!ch->getDisableOutput() && mstGain > 0.0f)
+                    {
+                        float gain = isChannelToMaster(c) ? 1.0f : 0.0f;
+                        for (int g = 0; g < getNumGroups(); ++g)
+                        {
+                            if (isChannelInGroup(c, g) && isGroupToMaster(g))
+                            {
+                                if (const auto* grp = getGroup(g); grp != nullptr && !grp->getMute())
+                                    gain += GainProcessor::dbToLinear(grp->getFaderDb());
+                            }
+                        }
+                        if (gain > 0.0f)
+                            mm.accumulateScaled(ch->getOutputBuffer(), gain * mstGain, gain * mstGain, safeN);
+                    }
+                }
+                else if (routing != nullptr && routing->isRouteEnabled(c, 0))
+                {
+                    const bool pre = routing->isRoutePreFader(c, 0);
+                    if (!ch->getDisableOutput() || pre)
+                    {
+                        const auto& srcBuf = pre ? ch->getPflBuffer() : ch->getOutputBuffer();
+                        const float sendLin = (pre && ch->getMute()) ? 0.0f
+                                            : GainProcessor::dbToLinear(routing->getRouteGainDb(c, 0));
+                        float panL = 1.0f, panR = 1.0f;
+                        RoutingEngine::computeSendPanGains(routing->getRoutePan(c, 0), panL, panR);
+                        mm.accumulateScaled(srcBuf, sendLin * panL, sendLin * panR, safeN);
+                    }
+                }
+            }
+        }
+
+        mm.applyReturnGainAndMute(safeN, guestCh->getMixMinusLevelDb(), guestCh->getMixMinusMute());
+    }
+
+    void MixerBusBank::processAllActiveMixMinusNodes(const ChannelManager& channels,
+                                                     const RoutingEngine* routing,
+                                                     bool useV2Graph,
+                                                     int numSamples) noexcept
+    {
+        const int numCh = std::min(channels.getNumChannels(), kMaxChannels);
+        for (int c = 0; c < numCh; ++c)
+            processMixMinusNode(c, channels, routing, useV2Graph, numSamples);
+    }
+
+    void MixerBusBank::accumulateMixMinusToOutput(int outIdx, OutputManager& outputs, int numSamples) noexcept
+    {
+        auto* outBus = outputs.getOutput(outIdx);
+        if (outBus == nullptr || numSamples <= 0)
+            return;
+
+        for (const auto& mm : mixMinusNodes)
+        {
+            if (mm.isActive() && mm.getTargetOutputIndex() == outIdx)
+            {
+                const auto& src = mm.getBuffer();
+                const int safeN = std::min({ numSamples, outBus->getBuffer().getNumSamples(), src.getNumSamples() });
+                if (safeN > 0)
+                {
+                    outBus->getBuffer().addFrom(0, 0, src, 0, 0, safeN);
+                    outBus->getBuffer().addFrom(1, 0, src, 1, 0, safeN);
+                }
+            }
+        }
+    }
+
     void MixerBusBank::routeV2ToOutputNode(int outIdx, OutputManager& outputs, int numSamples) noexcept
     {
         auto* outBus = outputs.getOutput(outIdx);
@@ -932,6 +1098,8 @@ namespace dsd
                 }
             }
         }
+
+        accumulateMixMinusToOutput(outIdx, outputs, numSamples);
 
         outBus->processBlock(numSamples);
     }

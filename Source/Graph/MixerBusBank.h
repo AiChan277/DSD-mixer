@@ -262,6 +262,107 @@ namespace dsd
         int preparedBlockCap{DEFAULT_BUFFER_SIZE};
     };
 
+    // Per-guest N-1 mix-minus bus node (SPEC_BROADCAST 5, M6-03).
+    // Preallocated and lock-free on the audio thread (AGENTS R-04).
+    class MixMinusNode
+    {
+    public:
+        void prepare(double sampleRate, int maxBlockSize)
+        {
+            const double safeRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
+            const int safeBlock = std::max(512, maxBlockSize);
+            preparedBlockCap = safeBlock;
+            busBuffer.setSize(2, safeBlock, false, true, true);
+            busBuffer.clear();
+            levelProcessor.prepare(safeRate);
+            levelProcessor.reset(GainProcessor::dbToLinear(0.0f));
+            muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
+            muteRamp.reset(1.0f);
+            targetOutputIndex.store(-1, std::memory_order_relaxed);
+            active.store(false, std::memory_order_relaxed);
+        }
+
+        void releaseResources()
+        {
+            busBuffer.setSize(0, 0);
+            preparedBlockCap = 0;
+            active.store(false, std::memory_order_relaxed);
+        }
+
+        int getPreparedBlockCapacity() const noexcept { return preparedBlockCap; }
+
+        void setTargetOutputIndex(int outIdx) noexcept { targetOutputIndex.store(outIdx, std::memory_order_relaxed); }
+        int getTargetOutputIndex() const noexcept { return targetOutputIndex.load(std::memory_order_relaxed); }
+
+        void setActive(bool a) noexcept { active.store(a, std::memory_order_relaxed); }
+        bool isActive() const noexcept { return active.load(std::memory_order_relaxed); }
+
+        void clearBuffer(int numSamples) noexcept
+        {
+            const int safeN = std::min(numSamples, busBuffer.getNumSamples());
+            if (safeN > 0)
+                busBuffer.clear(0, safeN);
+        }
+
+        void accumulateScaled(const juce::AudioBuffer<float>& src, float gainL, float gainR, int numSamples) noexcept
+        {
+            const int safeN = std::min({ numSamples, busBuffer.getNumSamples(), src.getNumSamples() });
+            if (safeN <= 0)
+                return;
+            if (src.getNumChannels() >= 2)
+            {
+                if (gainL != 0.0f)
+                    busBuffer.addFrom(0, 0, src, 0, 0, safeN, gainL);
+                if (gainR != 0.0f)
+                    busBuffer.addFrom(1, 0, src, 1, 0, safeN, gainR);
+            }
+            else if (src.getNumChannels() == 1)
+            {
+                if (gainL != 0.0f)
+                    busBuffer.addFrom(0, 0, src, 0, 0, safeN, gainL);
+                if (gainR != 0.0f)
+                    busBuffer.addFrom(1, 0, src, 0, 0, safeN, gainR);
+            }
+        }
+
+        void applyReturnGainAndMute(int numSamples, float levelDb, bool muted) noexcept
+        {
+            const int safeN = std::min(numSamples, busBuffer.getNumSamples());
+            if (safeN <= 0)
+                return;
+            levelProcessor.setTargetGainDb(std::clamp(levelDb, MIN_FADER_DB, MAX_FADER_DB));
+            levelProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, safeN);
+
+            muteRamp.setTarget(muted ? 0.0f : 1.0f);
+            float* dL = busBuffer.getWritePointer(0);
+            float* dR = busBuffer.getWritePointer(1);
+            if (muteRamp.isRamping())
+            {
+                for (int i = 0; i < safeN; ++i)
+                {
+                    const float g = muteRamp.nextSample();
+                    dL[i] *= g;
+                    dR[i] *= g;
+                }
+            }
+            else if (muteRamp.getCurrent() <= 0.0f)
+            {
+                busBuffer.clear(0, safeN);
+            }
+        }
+
+        const juce::AudioBuffer<float>& getBuffer() const noexcept { return busBuffer; }
+        juce::AudioBuffer<float>& getBuffer() noexcept { return busBuffer; }
+
+    private:
+        GainProcessor levelProcessor;
+        LinearSwitchRamp muteRamp;
+        juce::AudioBuffer<float> busBuffer;
+        int preparedBlockCap{DEFAULT_BUFFER_SIZE};
+        std::atomic<int> targetOutputIndex{-1};
+        std::atomic<bool> active{false};
+    };
+
     // Owns the Graph node buses (Group, VCA, Aux, Master, Matrix, Monitor) and
     // cross-bus send state with preallocated RT-safe storage (ARCH 5.1, BCAST 2).
     class MixerBusBank
@@ -340,6 +441,20 @@ namespace dsd
         void processMasterNode(int mstIdx, const ChannelManager& channels, int numSamples) noexcept;
         void processMatrixNode(int mtxIdx, int numSamples) noexcept;
         void processMonitorNode(int monIdx, const ChannelManager& channels, int numSamples) noexcept;
+        void processMixMinusNode(int guestChIdx,
+                                 const ChannelManager& channels,
+                                 const RoutingEngine* routing,
+                                 bool useV2Graph,
+                                 int numSamples) noexcept;
+        void processAllActiveMixMinusNodes(const ChannelManager& channels,
+                                           const RoutingEngine* routing,
+                                           bool useV2Graph,
+                                           int numSamples) noexcept;
+        void accumulateMixMinusToOutput(int outIdx, OutputManager& outputs, int numSamples) noexcept;
+        const MixMinusNode* getMixMinusNode(int guestChIdx) const noexcept
+        {
+            return (guestChIdx >= 0 && guestChIdx < kMaxChannels) ? &mixMinusNodes[static_cast<size_t>(guestChIdx)] : nullptr;
+        }
         void routeV2ToOutputNode(int outIdx, OutputManager& outputs, int numSamples) noexcept;
 
     private:
@@ -370,5 +485,6 @@ namespace dsd
         std::array<std::array<BusSendRampState, kMaxMatrices>, kMaxAux> auxMatrixRamps{};
 
         std::array<std::atomic<int>, kMaxMatrices> matrixToOutput{};
+        std::array<MixMinusNode, kMaxChannels> mixMinusNodes{};
     };
 } // namespace dsd

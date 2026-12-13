@@ -7143,6 +7143,190 @@ void testM602MeterModesBallisticsAtFourBlockSizes()
     std::cout << "[PASS] M6-02 all broadcast meter modes and 4-block-size ballistics passed." << std::endl;
 }
 
+void testM603MixMinusRejectionAndMusicExclusion()
+{
+    std::cout << "[TEST] M6-03 Mix-minus (N-1) node graph, >90 dB guest rejection, music exclusion, multi-guest, Aux N-1, v1 fallback..." << std::endl;
+
+    auto toneMagDbfs = [](const float* data, int nSamples, double freqHz, double sr) -> double
+    {
+        // Hann-windowed single-bin DFT (Goertzel equivalent) over captured blocks
+        double re = 0.0, im = 0.0, winSum = 0.0;
+        const double twoPi = 6.28318530717958647692;
+        for (int n = 0; n < nSamples; ++n)
+        {
+            const double w = 0.5 * (1.0 - std::cos(twoPi * static_cast<double>(n) / static_cast<double>(nSamples - 1)));
+            const double ang = twoPi * freqHz * static_cast<double>(n) / sr;
+            const double x = static_cast<double>(data[n]) * w;
+            re += x * std::cos(ang);
+            im -= x * std::sin(ang);
+            winSum += w;
+        }
+        const double amp = 2.0 * std::sqrt(re * re + im * im) / std::max(winSum, 1.0);
+        return 20.0 * std::log10(std::max(amp, 1.0e-12));
+    };
+
+    // 1. V2 graph console with Group + Master + 2 Guests + Music channel
+    {
+        dsd::AudioEngine engine;
+        engine.initializeV2Defaults();
+        constexpr double kSr = 48000.0;
+        constexpr int kBs = 128;
+        engine.prepare(kSr, kBs, 2);
+
+        bool seenMixMinus = false;
+        engine.withActiveExecutionPlan([&](const dsd::ExecutionPlan* plan)
+        {
+            CHECK(plan != nullptr);
+            for (const auto& n : plan->nodes)
+                if (n.type == dsd::NodeType::MixMinus)
+                    seenMixMinus = true;
+        });
+        CHECK(seenMixMinus);
+
+        auto& chMgr = engine.getChannelManager();
+        auto& busBank = engine.getBusBank();
+        auto& outMgr = engine.getOutputManager();
+
+        auto attachSine = [&](int chIdx, float freqHz, float amp)
+        {
+            auto s = std::make_unique<dsd::SineGeneratorSource>(freqHz, amp);
+            s->setEnabled(true);
+            chMgr.getChannel(chIdx)->setInputSource(std::move(s));
+        };
+        attachSine(0, 1000.0f, 0.40f); // CH 1 Host
+        attachSine(1, 1500.0f, 0.50f); // CH 2 Guest 1
+        attachSine(2, 2500.0f, 0.30f); // CH 3 Music
+        attachSine(3, 3500.0f, 0.45f); // CH 4 Guest 2
+
+        // Route CH 2 via Group 1 -> Master too, verifying N-1 excludes guest even across Group summing
+        busBank.setChannelMasterAssign(1, false);
+        busBank.setChannelGroupAssign(1, 0, true);
+        busBank.setGroupMasterAssign(0, true);
+
+        auto* guest1 = chMgr.getChannel(1);
+        guest1->setGuest(true);
+        guest1->setMixMinusOutputIndex(3); // Out 4 ("DSD Chat" / Guest 1 return)
+
+        auto* musicCh = chMgr.getChannel(2);
+        musicCh->setMusic(true);
+
+        auto* guest2 = chMgr.getChannel(3);
+        guest2->setGuest(true);
+        guest2->setMixMinusOutputIndex(4); // Out 5 (Guest 2 return)
+
+        auto captureOutputs = [&](std::vector<float>& capOut1,
+                                    std::vector<float>& capOut4,
+                                    std::vector<float>& capOut5)
+        {
+            juce::AudioBuffer<float> hwOut(8, kBs);
+            juce::AudioIODeviceCallbackContext ctx{};
+            // Settle 8 blocks (1024 samples) then capture 32 blocks (4096 samples)
+            for (int b = 0; b < 40; ++b)
+            {
+                hwOut.clear();
+                float* ptrs[8]{};
+                for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+                engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+                if (b >= 8)
+                {
+                    const auto* b1 = outMgr.getOutput(0)->getBuffer().getReadPointer(0);
+                    const auto* b4 = outMgr.getOutput(3)->getBuffer().getReadPointer(0);
+                    const auto* b5 = outMgr.getOutput(4)->getBuffer().getReadPointer(0);
+                    capOut1.insert(capOut1.end(), b1, b1 + kBs);
+                    capOut4.insert(capOut4.end(), b4, b4 + kBs);
+                    capOut5.insert(capOut5.end(), b5, b5 + kBs);
+                }
+            }
+        };
+
+        std::vector<float> o1, o4, o5;
+        captureOutputs(o1, o4, o5);
+        const int nCap = static_cast<int>(o1.size());
+
+        // Main Master output has ALL 4 tones
+        const double mstGuest1 = toneMagDbfs(o1.data(), nCap, 1500.0, kSr);
+        CHECK(toneMagDbfs(o1.data(), nCap, 1000.0, kSr) > -12.0);
+        CHECK(mstGuest1 > -10.0);
+        CHECK(toneMagDbfs(o1.data(), nCap, 2500.0, kSr) > -14.0);
+        CHECK(toneMagDbfs(o1.data(), nCap, 3500.0, kSr) > -11.0);
+
+        // Guest 1 return (Out 4): contains Host + Music + Guest 2, rejects Guest 1 by > 90 dB!
+        const double ret1Guest1 = toneMagDbfs(o4.data(), nCap, 1500.0, kSr);
+        CHECK((mstGuest1 - ret1Guest1) > 90.0);
+        CHECK(toneMagDbfs(o4.data(), nCap, 1000.0, kSr) > -12.0);
+        CHECK(toneMagDbfs(o4.data(), nCap, 2500.0, kSr) > -14.0);
+        CHECK(toneMagDbfs(o4.data(), nCap, 3500.0, kSr) > -11.0);
+
+        // Guest 2 return (Out 5): rejects Guest 2 by > 90 dB while carrying Guest 1 & Host!
+        const double mstGuest2 = toneMagDbfs(o1.data(), nCap, 3500.0, kSr);
+        const double ret2Guest2 = toneMagDbfs(o5.data(), nCap, 3500.0, kSr);
+        CHECK((mstGuest2 - ret2Guest2) > 90.0);
+        CHECK(toneMagDbfs(o5.data(), nCap, 1000.0, kSr) > -12.0);
+        CHECK(toneMagDbfs(o5.data(), nCap, 1500.0, kSr) > -10.0);
+
+        // Licence-safe music exclusion on Guest 1: removes 2500 Hz music by > 90 dB, keeps Host 1000 Hz
+        guest1->setMixMinusExcludeMusic(true);
+        o1.clear(); o4.clear(); o5.clear();
+        captureOutputs(o1, o4, o5);
+        const double mstMusic = toneMagDbfs(o1.data(), nCap, 2500.0, kSr);
+        const double ret1MusicExcluded = toneMagDbfs(o4.data(), nCap, 2500.0, kSr);
+        CHECK((mstMusic - ret1MusicExcluded) > 90.0);
+        CHECK(toneMagDbfs(o4.data(), nCap, 1000.0, kSr) > -12.0);
+
+        // Alternate N-1 source bus: Aux 1 (sourceKind = 1, sourceIndex = 0)
+        busBank.getChannelAuxSend(0, 0)->enabled.store(true, std::memory_order_relaxed);
+        busBank.getChannelAuxSend(1, 0)->enabled.store(true, std::memory_order_relaxed);
+        guest1->setMixMinusSourceKind(1);
+        guest1->setMixMinusSourceIndex(0);
+        o1.clear(); o4.clear(); o5.clear();
+        captureOutputs(o1, o4, o5);
+        CHECK((mstGuest1 - toneMagDbfs(o4.data(), nCap, 1500.0, kSr)) > 90.0);
+        CHECK(toneMagDbfs(o4.data(), nCap, 1000.0, kSr) > -12.0);
+        CHECK(toneMagDbfs(o4.data(), nCap, 3500.0, kSr) < -90.0); // CH 4 wasn't sent to Aux 1
+    }
+
+    // 2. Legacy v1 RoutingEngine fallback (usesExtendedBuses == false)
+    {
+        dsd::AudioEngine v1Engine;
+        constexpr double kSr = 48000.0;
+        constexpr int kBs = 128;
+        v1Engine.prepare(kSr, kBs, 2);
+
+        auto& chMgr = v1Engine.getChannelManager();
+        auto& routing = v1Engine.getRoutingEngine();
+        auto& outMgr = v1Engine.getOutputManager();
+
+        auto s0 = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.4f); s0->setEnabled(true);
+        auto s1 = std::make_unique<dsd::SineGeneratorSource>(2000.0f, 0.5f); s1->setEnabled(true);
+        chMgr.getChannel(0)->setInputSource(std::move(s0));
+        chMgr.getChannel(1)->setInputSource(std::move(s1));
+        routing.setRouteEnabled(0, 0, true);
+        routing.setRouteEnabled(1, 0, true);
+        chMgr.getChannel(1)->setGuest(true);
+        chMgr.getChannel(1)->setMixMinusOutputIndex(2); // Out 3
+
+        std::vector<float> out3Cap;
+        juce::AudioBuffer<float> hwOut(4, kBs);
+        juce::AudioIODeviceCallbackContext ctx{};
+        for (int b = 0; b < 40; ++b)
+        {
+            hwOut.clear();
+            float* ptrs[4]{};
+            for (int o = 0; o < 4; ++o) ptrs[o] = hwOut.getWritePointer(o);
+            v1Engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 4, kBs, ctx);
+            if (b >= 8)
+            {
+                const auto* b3 = outMgr.getOutput(2)->getBuffer().getReadPointer(0);
+                out3Cap.insert(out3Cap.end(), b3, b3 + kBs);
+            }
+        }
+        CHECK(toneMagDbfs(out3Cap.data(), static_cast<int>(out3Cap.size()), 1000.0, kSr) > -12.0);
+        CHECK(toneMagDbfs(out3Cap.data(), static_cast<int>(out3Cap.size()), 2000.0, kSr) < -96.0);
+    }
+
+    std::cout << "[PASS] M6-03 mix-minus >90 dB rejection, music exclusion, multi-guest, Aux source, and v1 fallback passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -7236,6 +7420,7 @@ int main(int argc, char* argv[])
     maybeRun("testDeviceDeduplicationH12", testDeviceDeduplicationH12);
     maybeRun("testM601LoudnessBS1770_5AndEbuVectors", testM601LoudnessBS1770_5AndEbuVectors);
     maybeRun("testM602MeterModesBallisticsAtFourBlockSizes", testM602MeterModesBallisticsAtFourBlockSizes);
+    maybeRun("testM603MixMinusRejectionAndMusicExclusion", testM603MixMinusRejectionAndMusicExclusion);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

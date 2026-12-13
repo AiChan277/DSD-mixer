@@ -196,6 +196,7 @@ namespace dsd::control
         LoudnessControl,
         LimiterSet,
         MeterModeSet,
+        MixMinusSet,
         DuckRuleSet,
         RecStart,
         RecStop,
@@ -251,6 +252,7 @@ namespace dsd::control
             case CommandMethod::LoudnessControl: return "loudness.control";
             case CommandMethod::LimiterSet:      return "limiter.set";
             case CommandMethod::MeterModeSet:    return "meter.mode.set";
+            case CommandMethod::MixMinusSet:     return "mixminus.set";
             case CommandMethod::DuckRuleSet:     return "duck.rule.set";
             case CommandMethod::RecStart:       return "rec.start";
             case CommandMethod::RecStop:        return "rec.stop";
@@ -306,6 +308,7 @@ namespace dsd::control
         if (s == "loudness.control") return CommandMethod::LoudnessControl;
         if (s == "limiter.set")     return CommandMethod::LimiterSet;
         if (s == "meter.mode.set")  return CommandMethod::MeterModeSet;
+        if (s == "mixminus.set")    return CommandMethod::MixMinusSet;
         if (s == "duck.rule.set")   return CommandMethod::DuckRuleSet;
         if (s == "rec.start")       return CommandMethod::RecStart;
         if (s == "rec.stop")        return CommandMethod::RecStop;

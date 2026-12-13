@@ -74,6 +74,15 @@ namespace dsd
                         ctx->busBank->processMonitorNode(node.entityIndex, *ctx->channelManager, ctx->numSamples);
                     break;
 
+                case NodeType::MixMinus:
+                    if (ctx->busBank != nullptr)
+                        ctx->busBank->processMixMinusNode(node.entityIndex,
+                                                          *ctx->channelManager,
+                                                          ctx->routingEngine,
+                                                          ctx->plan->usesExtendedBuses,
+                                                          ctx->numSamples);
+                    break;
+
                 case NodeType::Output:
                     if (ctx->plan->usesExtendedBuses && ctx->busBank != nullptr)
                     {
@@ -89,6 +98,8 @@ namespace dsd
                             ctx->anyPfl,
                             ctx->anyDirectMonitor,
                             ctx->numSamples);
+                        if (ctx->busBank != nullptr)
+                            ctx->busBank->accumulateMixMinusToOutput(node.entityIndex, *ctx->outputManager, ctx->numSamples);
                         if (auto* outBus = ctx->outputManager->getOutput(node.entityIndex))
                             outBus->processBlock(ctx->numSamples);
                     }
@@ -277,6 +288,8 @@ namespace dsd
                         anySolo = channelManager.hasAnySoloChannel();
                         anyPfl = channelManager.hasAnyPflChannel();
                         anyDirectMonitor = channelManager.hasAnyDirectMonitorChannel();
+                        if (!plan->usesExtendedBuses)
+                            busBank.processAllActiveMixMinusNodes(channelManager, &routingEngine, false, safeChunk);
                         autoDuckApplied = true;
                     }
 

@@ -110,6 +110,16 @@ namespace dsd
         void applyBusMeterMode(void* p, float v) noexcept { static_cast<MixBusNode*>(p)->setMeterModeOverride(static_cast<int>(std::lround(v))); }
         void applyMonMeterMode(void* p, float v) noexcept { static_cast<MonitorBusNode*>(p)->setMeterModeOverride(static_cast<int>(std::lround(v))); }
 
+        void applyChGuest(void* p, float v) noexcept          { static_cast<AudioChannel*>(p)->setGuest(v >= 0.5f); }
+        void applyChMusic(void* p, float v) noexcept          { static_cast<AudioChannel*>(p)->setMusic(v >= 0.5f); }
+        void applyChMmExclMusic(void* p, float v) noexcept    { static_cast<AudioChannel*>(p)->setMixMinusExcludeMusic(v >= 0.5f); }
+        void applyChMmSrcKind(void* p, float v) noexcept      { static_cast<AudioChannel*>(p)->setMixMinusSourceKind(static_cast<int>(std::lround(v))); }
+        void applyChMmSrcIdx(void* p, float v) noexcept       { static_cast<AudioChannel*>(p)->setMixMinusSourceIndex(static_cast<int>(std::lround(v))); }
+        void applyChMmOutput(void* p, float v) noexcept       { static_cast<AudioChannel*>(p)->setMixMinusOutputIndex(static_cast<int>(std::lround(v))); }
+        void applyChMmLevel(void* p, float v) noexcept        { static_cast<AudioChannel*>(p)->setMixMinusLevelDb(v); }
+        void applyChMmMute(void* p, float v) noexcept         { static_cast<AudioChannel*>(p)->setMixMinusMute(v >= 0.5f); }
+        void applyChMmTalkback(void* p, float v) noexcept     { static_cast<AudioChannel*>(p)->setMixMinusTalkbackEnabled(v >= 0.5f); }
+
         enum class BuiltInParamKind
         {
             GateThresh = 0, GateRange, GateAttack, GateHold, GateRelease,
@@ -275,7 +285,16 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "comp.release",   ParamType::Float, 10.0f,  2000.0f, 150.0f, "ms", ParamTaper::Linear, 5.0f, RecallClass::Processing, ch, &applyBuiltIn<BuiltInParamKind::CompRelease>));
             store.registerParam(makeDesc(prefix + "comp.knee",      ParamType::Float, 0.0f,   12.0f,   6.0f,   "dB", ParamTaper::Linear, 5.0f, RecallClass::Processing, ch, &applyBuiltIn<BuiltInParamKind::CompKnee>));
             store.registerParam(makeDesc(prefix + "comp.makeup",    ParamType::Float, 0.0f,   24.0f,   0.0f,   "dB", ParamTaper::Linear, 5.0f, RecallClass::Processing, ch, &applyBuiltIn<BuiltInParamKind::CompMakeup>));
-            store.registerParam(makeDesc(prefix + "meter.mode",     ParamType::Int,  -1.0f,   static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, ch, &applyChMeterMode));
+            store.registerParam(makeDesc(prefix + "meter.mode",              ParamType::Int,   -1.0f,  static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, ch, &applyChMeterMode));
+            store.registerParam(makeDesc(prefix + "guest",                   ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChGuest));
+            store.registerParam(makeDesc(prefix + "music",                   ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMusic));
+            store.registerParam(makeDesc(prefix + "mix_minus.exclude_music", ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmExclMusic));
+            store.registerParam(makeDesc(prefix + "mix_minus.source_kind",   ParamType::Int,    0.0f,  2.0f,  0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmSrcKind));
+            store.registerParam(makeDesc(prefix + "mix_minus.source_index",  ParamType::Int,    0.0f, 15.0f,  0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmSrcIdx));
+            store.registerParam(makeDesc(prefix + "mix_minus.output",        ParamType::Int,   -1.0f,  7.0f, -1.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmOutput));
+            store.registerParam(makeDesc(prefix + "mix_minus.level",         ParamType::Float,  MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB", ParamTaper::Fader, 5.0f, RecallClass::Mix, ch, &applyChMmLevel));
+            store.registerParam(makeDesc(prefix + "mix_minus.mute",          ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix, ch, &applyChMmMute));
+            store.registerParam(makeDesc(prefix + "mix_minus.talkback",      ParamType::Bool,   0.0f,  1.0f,  1.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmTalkback));
         }
 
         for (int o = 0; o < numOut; ++o)
@@ -435,7 +454,16 @@ namespace dsd
             syncNum(prefix + "pad",       ch->getPadEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "loudness.enabled", ch->isLoudnessEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "loudness.target",  ch->getLoudnessTargetLufs());
-            syncNum(prefix + "meter.mode",       static_cast<float>(ch->getMeterModeOverride()));
+            syncNum(prefix + "meter.mode",              static_cast<float>(ch->getMeterModeOverride()));
+            syncNum(prefix + "guest",                   ch->isGuest() ? 1.0f : 0.0f);
+            syncNum(prefix + "music",                   ch->isMusic() ? 1.0f : 0.0f);
+            syncNum(prefix + "mix_minus.exclude_music", ch->getMixMinusExcludeMusic() ? 1.0f : 0.0f);
+            syncNum(prefix + "mix_minus.source_kind",   static_cast<float>(ch->getMixMinusSourceKind()));
+            syncNum(prefix + "mix_minus.source_index",  static_cast<float>(ch->getMixMinusSourceIndex()));
+            syncNum(prefix + "mix_minus.output",        static_cast<float>(ch->getMixMinusOutputIndex()));
+            syncNum(prefix + "mix_minus.level",         ch->getMixMinusLevelDb());
+            syncNum(prefix + "mix_minus.mute",          ch->getMixMinusMute() ? 1.0f : 0.0f);
+            syncNum(prefix + "mix_minus.talkback",      ch->getMixMinusTalkbackEnabled() ? 1.0f : 0.0f);
             store.syncStringWithoutApply(prefix + "name", ch->getName(), ParamWriteSource::Session);
         }
 

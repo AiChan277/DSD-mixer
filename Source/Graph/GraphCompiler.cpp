@@ -16,8 +16,9 @@ namespace dsd
         constexpr NodeId kAuxBaseId     = 4001u;
         constexpr NodeId kVcaBaseId     = 5001u;
         constexpr NodeId kMasterBaseId  = 6001u;
-        constexpr NodeId kMatrixBaseId  = 7001u;
-        constexpr NodeId kMonitorBaseId = 8001u;
+        constexpr NodeId kMatrixBaseId   = 7001u;
+        constexpr NodeId kMonitorBaseId  = 8001u;
+        constexpr NodeId kMixMinusBaseId = 9001u;
     } // namespace
 
     SignalGraph GraphCompiler::buildV2ConsoleGraph(const V2ConsoleGraphConfig& cfg)
@@ -103,6 +104,20 @@ namespace dsd
                 graph.addEdge(kMatrixBaseId + static_cast<NodeId>(x), outId, false, x);
             for (int n = 0; n < monCount; ++n)
                 graph.addEdge(kMonitorBaseId + static_cast<NodeId>(n), outId, false, n);
+        }
+
+        if (cfg.includeMixMinus && outCount > 0)
+        {
+            for (int c = 0; c < chCount; ++c)
+            {
+                const NodeId mmId = kMixMinusBaseId + static_cast<NodeId>(c);
+                graph.addNode({ mmId, NodeType::MixMinus, c, 2, 0, "MixMinus " + std::to_string(c + 1) });
+                if (mstCount > 0)
+                    graph.addEdge(kMasterBaseId, mmId, false, c);
+                else
+                    graph.addEdge(kChannelBaseId + static_cast<NodeId>(c), mmId, false, c);
+                graph.addEdge(mmId, kOutputBaseId, false, c);
+            }
         }
 
         return graph;

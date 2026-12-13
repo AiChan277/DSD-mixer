@@ -24,6 +24,7 @@ namespace dsd
         int numMatrices{8};
         int numMonitors{1};
         int numOutputs{8};
+        bool includeMixMinus{true};
         std::vector<int> channelLatencies;
     };
 

@@ -5730,6 +5730,61 @@ void testMeterModeSetAndParamRegistryM602()
     std::cout << "[PASS] M6-02 meter.mode.set and ParamStore inheritance passed." << std::endl;
 }
 
+void testMixMinusCommandAndParamsM603()
+{
+    std::cout << "[TEST] M6-03 mixminus.set command and ParamStore integration..." << std::endl;
+
+    auto engine = makeTestEngine();
+    CommandDispatcher dispatcher(*engine);
+    juce::int64 nextSeq = 1;
+    auto runCmd = [&](const char* method, const char* paramsJson)
+    {
+        DSDCPCommand cmd;
+        cmd.seq = nextSeq++;
+        cmd.protocolVersion = DSDCP_VERSION_V2;
+        cmd.method = commandMethodFromString(method);
+        cmd.params = juce::JSON::parse(paramsJson);
+        return dispatcher.execute(cmd, 1, static_cast<uint64_t>(*cmd.seq), false);
+    };
+
+    auto r1 = runCmd("mixminus.set",
+                     "{\"ch\":2,\"guest\":true,\"excludeMusic\":true,\"sourceBus\":\"master\",\"output\":\"out.4\",\"level\":-3.0,\"mute\":false,\"talkback\":true}");
+    CHECK(r1.success);
+    const auto* ch2 = engine->getChannelManager().getChannel(1);
+    CHECK(ch2 != nullptr);
+    CHECK(ch2->isGuest());
+    CHECK(ch2->getMixMinusExcludeMusic());
+    CHECK(ch2->getMixMinusSourceKind() == 0);
+    CHECK(ch2->getMixMinusOutputIndex() == 3);
+    CHECK(std::abs(ch2->getMixMinusLevelDb() - (-3.0f)) < 0.01f);
+    CHECK(!ch2->getMixMinusMute());
+    CHECK(ch2->getMixMinusTalkbackEnabled());
+
+    CHECK(runCmd("mixminus.set", "{\"ch\":\"ch.3\",\"music\":true}").success);
+    CHECK(engine->getChannelManager().getChannel(2)->isMusic());
+
+    CHECK(runCmd("mixminus.set", "{\"ch\":2,\"sourceBus\":\"aux.2\",\"output\":\"none\",\"talkback\":false}").success);
+    CHECK(ch2->getMixMinusSourceKind() == 1);
+    CHECK(ch2->getMixMinusSourceIndex() == 1);
+    CHECK(ch2->getMixMinusOutputIndex() == -1);
+    CHECK(!ch2->getMixMinusTalkbackEnabled());
+
+    // Output name resolution ("Monitor", etc.)
+    const auto out2Name = engine->getOutputManager().getOutput(1)->getName();
+    const juce::String nameCmd = juce::String("{\"ch\":2,\"output\":\"") + juce::String(out2Name) + "\"}";
+    CHECK(runCmd("mixminus.set", nameCmd.toRawUTF8()).success);
+    CHECK(ch2->getMixMinusOutputIndex() == 1);
+
+    // Validation errors
+    CHECK(!runCmd("mixminus.set", "{\"guest\":true}").success);
+    CHECK(!runCmd("mixminus.set", "{\"ch\":2}").success);
+    CHECK(!runCmd("mixminus.set", "{\"ch\":99,\"guest\":true}").success);
+    CHECK(!runCmd("mixminus.set", "{\"ch\":2,\"sourceBus\":\"bogus\"}").success);
+    CHECK(!runCmd("mixminus.set", "{\"ch\":2,\"output\":\"nonexistent_device\"}").success);
+
+    std::cout << "[PASS] M6-03 mixminus.set and ParamStore integration passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -5845,6 +5900,7 @@ static void runTests(const std::string& filter)
     maybeRun("testPluginEditorOwnedAndDisconnectCleanupM511", 30, testPluginEditorOwnedAndDisconnectCleanupM511);
     maybeRun("testLoudnessControlLraAndGateStateM601", 20, testLoudnessControlLraAndGateStateM601);
     maybeRun("testMeterModeSetAndParamRegistryM602", 20, testMeterModeSetAndParamRegistryM602);
+    maybeRun("testMixMinusCommandAndParamsM603", 20, testMixMinusCommandAndParamsM603);
 }
 
 int main(int argc, char* argv[])

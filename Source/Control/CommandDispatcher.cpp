@@ -340,6 +340,7 @@ namespace dsd::control
             case CommandMethod::LoudnessControl: resp = doLoudnessControl(command); break;
             case CommandMethod::LimiterSet:      resp = doLimiterSet     (command); break;
             case CommandMethod::MeterModeSet:    resp = doMeterModeSet   (command); break;
+            case CommandMethod::MixMinusSet:     resp = doMixMinusSet    (command); break;
             case CommandMethod::DuckRuleSet:     resp = doDuckRuleSet    (command); break;
             case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
             case CommandMethod::RecStop:        resp = doNotImplemented(command, "M6-07"); break;
@@ -1833,6 +1834,153 @@ namespace dsd::control
         resObj->setProperty("effectiveMode", juce::String(toString(effectiveMode)));
         resObj->setProperty("vuRefDbfs", engine_.getVuReferenceDb());
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())), ackToken);
+    }
+
+    DSDCPResponse CommandDispatcher::doMixMinusSet(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("ch"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: ch");
+
+        int ch1 = 0;
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'ch' expects channel index or 'ch.N'");
+
+        auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        const std::string base = "ch." + std::to_string(ch1) + ".";
+        PresetDefinition batchDef;
+        batchDef.id = "mixminus.set";
+        batchDef.name = "mixminus.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        auto& store = engine_.getParamStore();
+        auto addFloatEntry = [&](const std::string& pid, float v)
+        {
+            SnapshotEngine::appendEntryById(batchDef, store, pid, v, 0.0f);
+        };
+
+        auto queueBoolField = [&](const char* prop, const std::string& pid) -> std::optional<DSDCPResponse>
+        {
+            if (!cmd.params.hasProperty(prop))
+                return std::nullopt;
+            if (!cmd.params[prop].isBool())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType,
+                    "Parameter '" + juce::String(prop) + "' expects a boolean");
+            addFloatEntry(pid, static_cast<bool>(cmd.params[prop]) ? 1.0f : 0.0f);
+            return std::nullopt;
+        };
+
+        if (auto err = queueBoolField("guest",        base + "guest"))                   return *err;
+        if (auto err = queueBoolField("music",        base + "music"))                   return *err;
+        if (auto err = queueBoolField("excludeMusic", base + "mix_minus.exclude_music")) return *err;
+        if (auto err = queueBoolField("mute",         base + "mix_minus.mute"))          return *err;
+        if (auto err = queueBoolField("talkback",     base + "mix_minus.talkback"))      return *err;
+
+        if (cmd.params.hasProperty("level"))
+        {
+            const std::string pid = base + "mix_minus.level";
+            const auto idxOpt = store.findIndex(pid);
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (descOpt.has_value())
+            {
+                float lvl = 0.0f;
+                ErrorCode errCode = ErrorCode::InvalidParameterType;
+                juce::String errMsg;
+                if (!parseEngineeringFloat(*descOpt, cmd.params["level"], lvl, errCode, errMsg))
+                    return DSDCPResponse::forCommandFail(cmd, errCode, errMsg);
+                addFloatEntry(pid, lvl);
+            }
+        }
+
+        if (cmd.params.hasProperty("sourceBus"))
+        {
+            if (!cmd.params["sourceBus"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'sourceBus' expects a string");
+            const std::string sb = toLowerTrimmed(cmd.params["sourceBus"].toString().toStdString());
+            int kind = 0, idx0 = 0, idx1 = 0;
+            if (sb == "master" || sb == "master.1")
+            {
+                kind = 0;
+                idx0 = 0;
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["sourceBus"], "aux", idx1) && idx1 >= 1 && idx1 <= engine_.getBusBank().getNumAux())
+            {
+                kind = 1;
+                idx0 = idx1 - 1;
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["sourceBus"], "grp", idx1) && idx1 >= 1 && idx1 <= engine_.getBusBank().getNumGroups())
+            {
+                kind = 2;
+                idx0 = idx1 - 1;
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown mix-minus sourceBus (expected master, aux.N, or grp.N)");
+            }
+            addFloatEntry(base + "mix_minus.source_kind",  static_cast<float>(kind));
+            addFloatEntry(base + "mix_minus.source_index", static_cast<float>(idx0));
+        }
+
+        if (cmd.params.hasProperty("output"))
+        {
+            const auto& ov = cmd.params["output"];
+            int resolvedOutIdx0 = -1;
+            if (ov.isInt() || ov.isInt64())
+            {
+                const int rawInt = static_cast<int>(ov);
+                if (rawInt == -1 || rawInt == 0)
+                    resolvedOutIdx0 = -1;
+                else if (rawInt >= 1 && rawInt <= engine_.getOutputManager().getNumOutputs())
+                    resolvedOutIdx0 = rawInt - 1;
+                else
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Output index out of range");
+            }
+            else if (ov.isString())
+            {
+                const std::string os = toLowerTrimmed(ov.toString().toStdString());
+                int out1 = 0;
+                if (os.empty() || os == "none" || os == "off")
+                {
+                    resolvedOutIdx0 = -1;
+                }
+                else if (parseOneBasedTargetIndex(ov, "out", out1) && out1 >= 1 && out1 <= engine_.getOutputManager().getNumOutputs())
+                {
+                    resolvedOutIdx0 = out1 - 1;
+                }
+                else
+                {
+                    bool matched = false;
+                    const auto& outMgr = engine_.getOutputManager();
+                    for (int o = 0; o < outMgr.getNumOutputs(); ++o)
+                    {
+                        if (const auto* bus = outMgr.getOutput(o))
+                        {
+                            if (toLowerTrimmed(bus->getName()) == os || toLowerTrimmed(bus->getOutputDeviceName()) == os)
+                            {
+                                resolvedOutIdx0 = o;
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matched)
+                        return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown mix-minus return output");
+                }
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'output' expects out.M, integer, or device/bus name");
+            }
+            addFloatEntry(base + "mix_minus.output", static_cast<float>(resolvedOutIdx0));
+        }
+
+        if (batchDef.entries.empty())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "No mix-minus parameters specified");
+
+        return enqueueAtomicBatch(cmd, batchDef);
     }
 
     DSDCPResponse CommandDispatcher::doLimiterSet(const DSDCPCommand& cmd)

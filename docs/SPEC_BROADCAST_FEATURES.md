@@ -124,6 +124,11 @@ in `[-24, -12]` dBFS defaulting to `-18.0`) and per-channel / per-bus overrides 
   SPEC_VIRTUAL_DEVICE).
 - Talkback can be sent to one or all guest returns (section 6).
 - Test: a guest's own signal is absent from its return by more than 90 dB.
+- Engine parameters: `ch.<N>.guest`, `ch.<N>.music`, `ch.<N>.mix_minus.exclude_music`,
+  `ch.<N>.mix_minus.source_kind` (`0` = Master, `1` = Aux, `2` = Group),
+  `ch.<N>.mix_minus.source_index`, `ch.<N>.mix_minus.output` (`-1` = none, `0..7` = `out.1..8`),
+  `ch.<N>.mix_minus.level`, `ch.<N>.mix_minus.mute`, `ch.<N>.mix_minus.talkback` (also configurable
+  via DSDCP v2 `mixminus.set`).
 
 ## 6. Monitor section
 

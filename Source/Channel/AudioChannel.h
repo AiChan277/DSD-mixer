@@ -207,6 +207,26 @@ namespace dsd
             meterProcessor.setVuReferenceDb(refDbfs);
         }
 
+        // Mix-minus (N-1) & broadcast role configuration (SPEC_BROADCAST 5, M6-03).
+        void setGuest(bool g) noexcept { guestRole.store(g, std::memory_order_relaxed); }
+        bool isGuest() const noexcept { return guestRole.load(std::memory_order_relaxed); }
+        void setMusic(bool m) noexcept { musicRole.store(m, std::memory_order_relaxed); }
+        bool isMusic() const noexcept { return musicRole.load(std::memory_order_relaxed); }
+        void setMixMinusExcludeMusic(bool ex) noexcept { mixMinusExcludeMusic.store(ex, std::memory_order_relaxed); }
+        bool getMixMinusExcludeMusic() const noexcept { return mixMinusExcludeMusic.load(std::memory_order_relaxed); }
+        void setMixMinusSourceKind(int kind) noexcept { mixMinusSourceKind.store(std::clamp(kind, 0, 2), std::memory_order_relaxed); }
+        int getMixMinusSourceKind() const noexcept { return mixMinusSourceKind.load(std::memory_order_relaxed); }
+        void setMixMinusSourceIndex(int idx) noexcept { mixMinusSourceIndex.store(std::clamp(idx, 0, 15), std::memory_order_relaxed); }
+        int getMixMinusSourceIndex() const noexcept { return mixMinusSourceIndex.load(std::memory_order_relaxed); }
+        void setMixMinusOutputIndex(int outIdx) noexcept { mixMinusOutputIndex.store(std::clamp(outIdx, -1, 7), std::memory_order_relaxed); }
+        int getMixMinusOutputIndex() const noexcept { return mixMinusOutputIndex.load(std::memory_order_relaxed); }
+        void setMixMinusLevelDb(float db) noexcept { mixMinusLevelDb.store(std::clamp(db, MIN_FADER_DB, MAX_FADER_DB), std::memory_order_relaxed); }
+        float getMixMinusLevelDb() const noexcept { return mixMinusLevelDb.load(std::memory_order_relaxed); }
+        void setMixMinusMute(bool m) noexcept { mixMinusMute.store(m, std::memory_order_relaxed); }
+        bool getMixMinusMute() const noexcept { return mixMinusMute.load(std::memory_order_relaxed); }
+        void setMixMinusTalkbackEnabled(bool en) noexcept { mixMinusTalkbackEnabled.store(en, std::memory_order_relaxed); }
+        bool getMixMinusTalkbackEnabled() const noexcept { return mixMinusTalkbackEnabled.load(std::memory_order_relaxed); }
+
         // Returns true if any channel metering stage (A..D) has latched a clip.
         bool hasAnyStageClipped() const noexcept
         {
@@ -287,6 +307,16 @@ namespace dsd
         LoudnessMeter loudnessMeter;
         std::atomic<bool> loudnessEnabled{false};
         std::atomic<float> loudnessTargetLufs{-16.0f};
+
+        std::atomic<bool> guestRole{false};
+        std::atomic<bool> musicRole{false};
+        std::atomic<bool> mixMinusExcludeMusic{false};
+        std::atomic<int>  mixMinusSourceKind{0};   // 0 = Master, 1 = Aux, 2 = Group
+        std::atomic<int>  mixMinusSourceIndex{0};  // 0-based index when Aux/Group
+        std::atomic<int>  mixMinusOutputIndex{-1}; // -1 = none, 0..7 = out.1..out.8
+        std::atomic<float> mixMinusLevelDb{0.0f};
+        std::atomic<bool> mixMinusMute{false};
+        std::atomic<bool> mixMinusTalkbackEnabled{true};
 
         PluginRack pluginRack;
         CompensationDelay compensationDelay;
