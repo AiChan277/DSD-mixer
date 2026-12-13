@@ -73,10 +73,6 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Routing/RoutingEngine.h
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
-    Source/Bus/AudioBus.h
-    Source/Bus/AudioBus.cpp
-    Source/Bus/BusManager.h
-    Source/Bus/BusManager.cpp
     Source/Output/OutputSink.h
     Source/Output/OutputBus.h
     Source/Output/OutputBus.cpp
@@ -213,8 +209,6 @@ add_executable(AudioEngineTests
     Source/Scheduler/DSPScheduler.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
-    Source/Bus/AudioBus.cpp
-    Source/Bus/BusManager.cpp
     Source/Output/OutputBus.cpp
     Source/Output/OutputManager.cpp
     Source/Plugin/PluginRack.cpp
@@ -274,8 +268,6 @@ add_executable(ControlProtocolTests
     Source/Scheduler/DSPScheduler.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
-    Source/Bus/AudioBus.cpp
-    Source/Bus/BusManager.cpp
     Source/Output/OutputBus.cpp
     Source/Output/OutputManager.cpp
     Source/Plugin/PluginRack.cpp

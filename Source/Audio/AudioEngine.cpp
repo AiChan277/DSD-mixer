@@ -26,7 +26,6 @@ namespace dsd
         channelManager.prepare(currentSampleRate, currentBlockSize);
         routingEngine.prepare(currentSampleRate, currentBlockSize);
         autoDucker.prepare(currentSampleRate);
-        busManager.prepare(currentSampleRate, currentBlockSize);
         outputManager.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
 
@@ -52,7 +51,6 @@ namespace dsd
     {
         channelManager.releaseResources();
         routingEngine.releaseResources();
-        busManager.releaseResources();
         outputManager.releaseResources();
 
         tempInputBuffer.setSize(0, 0);

@@ -77,7 +77,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   readings (+/- 0.05 dB) at 64, 128, 256, 512 samples for tone and pink noise.
 - [x] **M1-09 App capture rebind** (B10). Rebind by exe name when the process appears later. Accept: test
   with a dummy process started after session load.
-- [ ] **M1-10 Remove dead buses** (D1). Remove `MasterBus`, `BusManager`, `MasterStrip`; keep the
+- [x] **M1-10 Remove dead buses** (D1). Remove `MasterBus`, `BusManager`, `MasterStrip`; keep the
   output limiter and loudness where they run today. Accept: build, tests and v1.2 session fixture render
   unchanged.
 - [ ] **M1-11 Gain range and clip visibility** (H3, H4, BCAST 4.2, 4.3, UI 2). Trim range -20 to +20 dB

@@ -7,7 +7,6 @@
 #include "Scheduler/DSPScheduler.h"
 #include "Routing/RoutingEngine.h"
 #include "Routing/AutoDucker.h"
-#include "Bus/BusManager.h"
 #include "Output/OutputManager.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
@@ -43,9 +42,6 @@ namespace dsd
 
         AutoDucker& getAutoDucker() noexcept { return autoDucker; }
         const AutoDucker& getAutoDucker() const noexcept { return autoDucker; }
-
-        BusManager& getBusManager() noexcept { return busManager; }
-        const BusManager& getBusManager() const noexcept { return busManager; }
 
         OutputManager& getOutputManager() noexcept { return outputManager; }
         const OutputManager& getOutputManager() const noexcept { return outputManager; }
@@ -99,7 +95,6 @@ namespace dsd
         DSPScheduler   dspScheduler;
         RoutingEngine  routingEngine;
         AutoDucker     autoDucker;
-        BusManager     busManager;
         OutputManager  outputManager;
 
         EnginePerformanceStats perfStats;

@@ -1,0 +1,94 @@
+{
+  "version": "1.2",
+  "channels": [
+    {
+      "id": 0,
+      "name": "Vocal",
+      "gainDb": 3.0,
+      "faderDb": -2.0,
+      "pan": -0.3,
+      "mute": false,
+      "solo": false,
+      "directMonitor": false,
+      "disableOutput": false,
+      "phaseInvert": false,
+      "forceMono": false,
+      "hpfEnabled": true,
+      "padEnabled": false,
+      "pfl": false,
+      "inputDeviceName": "Sine Wave (1 kHz)",
+      "inputChannelIndex": 0,
+      "plugins": []
+    },
+    {
+      "id": 1,
+      "name": "Mic Pad Inv",
+      "gainDb": 6.0,
+      "faderDb": -4.5,
+      "pan": 0.4,
+      "mute": false,
+      "solo": false,
+      "directMonitor": false,
+      "disableOutput": false,
+      "phaseInvert": true,
+      "forceMono": false,
+      "hpfEnabled": false,
+      "padEnabled": true,
+      "pfl": false,
+      "inputDeviceName": "Primary In 1 (Mic / L)",
+      "inputChannelIndex": 0,
+      "plugins": []
+    },
+    {
+      "id": 2,
+      "name": "Stereo Mono",
+      "gainDb": 0.0,
+      "faderDb": -6.0,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "directMonitor": false,
+      "disableOutput": false,
+      "phaseInvert": false,
+      "forceMono": true,
+      "hpfEnabled": false,
+      "padEnabled": false,
+      "pfl": false,
+      "inputDeviceName": "Primary In 1+2 (Stereo)",
+      "inputChannelIndex": 0,
+      "plugins": []
+    }
+  ],
+  "outputs": [
+    {
+      "id": 0,
+      "name": "Main Program",
+      "faderDb": -1.0,
+      "mute": false,
+      "monitor": false,
+      "deviceChannelOffset": 0,
+      "limiterEnabled": true,
+      "limiterCeilingDb": -1.0,
+      "limiterReleaseMs": 100.0,
+      "outputDeviceName": "Default Master Out"
+    },
+    {
+      "id": 1,
+      "name": "Studio Cue",
+      "faderDb": 0.0,
+      "mute": false,
+      "monitor": true,
+      "deviceChannelOffset": -1,
+      "limiterEnabled": false,
+      "limiterCeilingDb": -1.0,
+      "limiterReleaseMs": 100.0,
+      "outputDeviceName": "None"
+    }
+  ],
+  "routing": [
+    { "channel": 0, "output": 0, "enabled": true, "sendGainDb": 0.0,  "sendPan": 0.0, "preFader": false },
+    { "channel": 1, "output": 0, "enabled": true, "sendGainDb": -3.0, "sendPan": 0.0, "preFader": false },
+    { "channel": 2, "output": 0, "enabled": true, "sendGainDb": -6.0, "sendPan": 0.0, "preFader": false },
+    { "channel": 0, "output": 1, "enabled": true, "sendGainDb": -6.0, "sendPan": 0.0, "preFader": true }
+  ]
+}

@@ -3720,6 +3720,99 @@ void testAppCaptureRebindAfterSessionLoad()
               << ") and process restart (pid2=" << pid2 << ")." << std::endl;
 }
 
+void testV12SessionFixtureRenderMatchesBaseline()
+{
+    std::cout << "Testing M1-10: v1.2 session fixture renders identically without dead buses..." << std::endl;
+
+    auto findFixtureFile = [](const juce::String& rel) -> juce::File
+    {
+        juce::File cwd = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+        if (cwd.existsAsFile()) return cwd;
+        juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int up = 0; up < 5; ++up)
+        {
+            juce::File cand = dir.getChildFile(rel);
+            if (cand.existsAsFile()) return cand;
+            dir = dir.getParentDirectory();
+        }
+        return cwd;
+    };
+
+    const juce::File sessFile = findFixtureFile("Tests/fixtures/v1_2_session.dsd");
+    CHECK(sessFile.existsAsFile());
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 128;
+    constexpr int kNumBlocks = 160; // 20480 samples (~427 ms, exceeds 400 ms momentary loudness window)
+    constexpr int kTotalFloats = kBlockSize * kNumBlocks * 2;
+
+    dsd::AudioEngine engine;
+    dsd::AudioDeviceManager devMgr;
+    engine.prepare(kSampleRate, kBlockSize, 2);
+    CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, engine, devMgr));
+
+    auto* out0 = engine.getOutputManager().getOutput(0);
+    CHECK(out0 != nullptr);
+    out0->getLimiter().prepare(kSampleRate);
+    out0->getLoudnessMeter().prepare(kSampleRate);
+
+    juce::AudioBuffer<float> inBuf(2, kBlockSize);
+    juce::AudioBuffer<float> outBuf(2, kBlockSize);
+    juce::AudioIODeviceCallbackContext dummyCtx;
+
+    std::vector<float> rendered(kTotalFloats, 0.0f);
+    double phaseL = 0.0;
+    double phaseR = 0.0;
+    const double incL = 2.0 * 3.14159265358979323846 * 440.0 / kSampleRate;
+    const double incR = 2.0 * 3.14159265358979323846 * 660.0 / kSampleRate;
+
+    for (int b = 0; b < kNumBlocks; ++b)
+    {
+        float* inL = inBuf.getWritePointer(0);
+        float* inR = inBuf.getWritePointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            inL[i] = 0.31622777f * static_cast<float>(std::sin(phaseL)); // -10 dBFS @ 440 Hz
+            inR[i] = 0.25118864f * static_cast<float>(std::sin(phaseR)); // -12 dBFS @ 660 Hz
+            phaseL += incL;
+            phaseR += incR;
+        }
+        outBuf.clear();
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2,
+                                                outBuf.getArrayOfWritePointers(), 2,
+                                                kBlockSize, dummyCtx);
+
+        const float* outL = outBuf.getReadPointer(0);
+        const float* outR = outBuf.getReadPointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            const int idx = (b * kBlockSize + i) * 2;
+            rendered[idx]     = outL[i];
+            rendered[idx + 1] = outR[i];
+        }
+    }
+
+    // Verify limiter and loudness meter still actively run on OutputBus
+    CHECK(out0->getLimiter().isEnabled());
+    CHECK(out0->getLoudnessMeter().getMomentaryLufs() > -40.0f);
+
+    const juce::File refFile = sessFile.getSiblingFile("v1_2_session_ref.f32");
+    CHECK(refFile.existsAsFile());
+
+    juce::MemoryBlock refData;
+    CHECK(refFile.loadFileAsData(refData));
+    CHECK(refData.getSize() == rendered.size() * sizeof(float));
+
+    const float* refFloats = static_cast<const float*>(refData.getData());
+    float maxDiff = 0.0f;
+    for (int i = 0; i < kTotalFloats; ++i)
+        maxDiff = std::max(maxDiff, std::abs(rendered[i] - refFloats[i]));
+
+    CHECK(maxDiff < 1.0e-6f);
+    std::cout << "[PASS] M1-10 v1.2 session fixture matched reference within " << maxDiff
+              << " (< 1e-6), output M=" << out0->getLoudnessMeter().getMomentaryLufs() << " LUFS." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -3773,6 +3866,7 @@ int main()
     testClickFreeSwitchesAtRandomPhases();
     testRcuSourceSwapNoDropoutsAndCrossfades();
     testAppCaptureRebindAfterSessionLoad();
+    testV12SessionFixtureRenderMatchesBaseline();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 
