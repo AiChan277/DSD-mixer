@@ -3733,6 +3733,454 @@ static void testParserFuzzing1MillionM308()
               << elapsedSec << " s." << std::endl;
 }
 
+class TimingMockAudioDevice final : public juce::AudioIODevice
+{
+public:
+    TimingMockAudioDevice(double sr, int bs)
+        : juce::AudioIODevice("Loopback Clock", "WASAPI")
+        , sampleRate_(sr)
+        , bufferSize_(bs)
+    {
+        inChans_.setRange(0, 2, true);
+        outChans_.setRange(0, 2, true);
+    }
+
+    juce::StringArray getOutputChannelNames() override { return { "Out 1", "Out 2" }; }
+    juce::StringArray getInputChannelNames() override { return { "In 1", "In 2" }; }
+    juce::Array<double> getAvailableSampleRates() override { return { sampleRate_ }; }
+    juce::Array<int> getAvailableBufferSizes() override { return { bufferSize_ }; }
+    int getDefaultBufferSize() override { return bufferSize_; }
+    juce::String open(const juce::BigInteger&, const juce::BigInteger&, double sr, int bs) override
+    {
+        sampleRate_ = sr;
+        bufferSize_ = bs;
+        open_ = true;
+        return {};
+    }
+    void close() override { playing_ = false; open_ = false; }
+    bool isOpen() override { return open_; }
+    void start(juce::AudioIODeviceCallback*) override { playing_ = true; }
+    void stop() override { playing_ = false; }
+    bool isPlaying() override { return playing_; }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return bufferSize_; }
+    double getCurrentSampleRate() override { return sampleRate_; }
+    int getCurrentBitDepth() override { return 32; }
+    juce::BigInteger getActiveOutputChannels() const override { return outChans_; }
+    juce::BigInteger getActiveInputChannels() const override { return inChans_; }
+    int getOutputLatencyInSamples() override { return bufferSize_; }
+    int getInputLatencyInSamples() override { return bufferSize_; }
+
+private:
+    double sampleRate_;
+    int bufferSize_;
+    juce::BigInteger inChans_;
+    juce::BigInteger outChans_;
+    bool open_ { true };
+    bool playing_ { true };
+};
+
+static double computePercentile(std::vector<double> vals, double pct)
+{
+    if (vals.empty())
+        return 0.0;
+    std::sort(vals.begin(), vals.end());
+    const size_t idx = static_cast<size_t>(std::ceil((pct / 100.0) * static_cast<double>(vals.size() - 1u)));
+    return vals[(std::min)(idx, vals.size() - 1u)];
+}
+
+static void runLoopbackTimingCase(int blockSize,
+                                  int timedIterations,
+                                  double recallLimitP99Ms,
+                                  double cmdLimitP99Ms)
+{
+    auto engine = makeTestEngine();
+    TimingMockAudioDevice clockDev(48000.0, blockSize);
+    engine->audioDeviceAboutToStart(&clockDev);
+    engine->getOutputManager().getOutput(0)->setMonitor(false);
+    auto* ch0 = engine->getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+    ch0->setMute(false);
+    ch0->setFaderDb(0.0f);
+    engine->getRoutingEngine().setRouteEnabled(0, 0, true);
+    engine->getRoutingEngine().setRouteGainDb(0, 0, 0.0f);
+    engine->getSnapshotEngine().resetLatencyMetrics();
+
+    const int wsPort = (blockSize == 128) ? 9198 : 9199;
+    ControlServer server(*engine, wsPort);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(wsPort));
+    CHECK(server.getOscServer().start(0, -1, "127.0.0.1"));
+    const int oscPort = server.getOscServer().getUdpPort();
+    CHECK(oscPort > 0);
+
+    // Start QPC-clocked audio callback thread simulating hardware 48 kHz blocks
+    std::atomic<bool> stopAudio { false };
+    std::atomic<uint64_t> blockCounter { 0 };
+    std::atomic<int64_t> lastOutChangeQpc { 0 };
+    std::atomic<float> lastOutAbsMax { 0.0f };
+
+    std::thread audioThread([&]()
+    {
+        juce::AudioBuffer<float> inBuf(2, blockSize);
+        juce::AudioBuffer<float> outBuf(8, blockSize);
+        for (int s = 0; s < blockSize; ++s)
+        {
+            inBuf.setSample(0, s, 0.5f);
+            inBuf.setSample(1, s, 0.5f);
+        }
+        juce::AudioIODeviceCallbackContext ctx{};
+        float* outPtrs[8];
+        for (int c = 0; c < 8; ++c)
+            outPtrs[c] = outBuf.getWritePointer(c);
+
+        const int64_t freq = juce::Time::getHighResolutionTicksPerSecond();
+        const int64_t periodTicks = (freq * static_cast<int64_t>(blockSize)) / 48000LL;
+        int64_t nextTick = juce::Time::getHighResolutionTicks() + periodTicks;
+
+        float prevOutAbs = -1.0f;
+        while (!stopAudio.load(std::memory_order_acquire))
+        {
+            while (juce::Time::getHighResolutionTicks() < nextTick && !stopAudio.load(std::memory_order_relaxed))
+                std::this_thread::yield();
+            if (stopAudio.load(std::memory_order_acquire))
+                break;
+
+            engine->audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2, outPtrs, 8, blockSize, ctx);
+            const int64_t doneTicks = juce::Time::getHighResolutionTicks();
+
+            float peak = 0.0f;
+            if (auto* out0 = engine->getOutputManager().getOutput(0))
+                peak = out0->getBuffer().getMagnitude(0, 0, blockSize);
+            if (prevOutAbs >= 0.0f && std::abs(peak - prevOutAbs) > 0.01f)
+                lastOutChangeQpc.store(doneTicks, std::memory_order_release);
+            prevOutAbs = peak;
+            lastOutAbsMax.store(peak, std::memory_order_relaxed);
+            blockCounter.fetch_add(1, std::memory_order_release);
+
+            nextTick += periodTicks;
+            const int64_t now = juce::Time::getHighResolutionTicks();
+            if (nextTick < now - periodTicks * 2)
+                nextTick = now + periodTicks;
+        }
+    });
+
+    // Warm up a few audio blocks
+    while (blockCounter.load(std::memory_order_acquire) < 5)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+
+    // Headless DSDCP v2 WebSocket loopback client
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:" + std::to_string(wsPort));
+    std::mutex wsMtx;
+    std::condition_variable wsCv;
+    std::vector<juce::var> wsMsgs;
+    std::atomic<bool> wsOpen { false };
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            wsOpen = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            auto parsed = juce::JSON::parse(juce::String(m->str));
+            std::lock_guard<std::mutex> lk(wsMtx);
+            wsMsgs.push_back(std::move(parsed));
+            wsCv.notify_all();
+        }
+    });
+    ws.start();
+    for (int i = 0; i < 400 && !wsOpen; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(wsOpen);
+
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"LoopbackBench\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    {
+        std::unique_lock<std::mutex> lk(wsMtx);
+        CHECK(wsCv.wait_for(lk, std::chrono::seconds(2), [&]() { return wsMsgs.size() >= 2; }));
+        wsMsgs.clear();
+    }
+    ws.sendText("{\"type\":\"subscribe\",\"topics\":[\"system\",\"preset\"]}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+    // Headless OSC UDP client socket
+    SOCKET oscSock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(oscSock != INVALID_SOCKET);
+    sockaddr_in oscAddr{};
+    oscAddr.sin_family = AF_INET;
+    oscAddr.sin_port = htons(static_cast<uint16_t>(oscPort));
+    inet_pton(AF_INET, "127.0.0.1", &oscAddr.sin_addr);
+
+    auto sendDscpWait = [&](juce::int64 seq, const std::string& json) -> std::pair<double, juce::var>
+    {
+        const int64_t tSend = juce::Time::getHighResolutionTicks();
+        ws.sendText(json);
+        juce::var matched;
+        std::unique_lock<std::mutex> lk(wsMtx);
+        const bool ok = wsCv.wait_for(lk, std::chrono::seconds(2), [&]()
+        {
+            for (const auto& v : wsMsgs)
+            {
+                if (v["type"].toString() == "response" && static_cast<juce::int64>(v["seq"]) == seq)
+                {
+                    matched = v;
+                    return true;
+                }
+            }
+            return false;
+        });
+        wsMsgs.clear();
+        const int64_t tAck = juce::Time::getHighResolutionTicks();
+        CHECK(ok);
+        return { juce::Time::highResolutionTicksToSeconds(tAck - tSend) * 1000.0, matched };
+    };
+
+    uint64_t rng = 0x309BEEFULL ^ static_cast<uint64_t>(blockSize);
+    auto nextPhaseMs = [&]() noexcept -> double
+    {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        const double u = static_cast<double>(rng & 0xFFFFULL) / 65535.0;
+        return u * (static_cast<double>(blockSize) / 48.0);
+    };
+
+    std::vector<double> wsRecallRttMs;
+    std::vector<double> wsCmdRttMs;
+    wsRecallRttMs.reserve(static_cast<size_t>(timedIterations));
+    wsCmdRttMs.reserve(static_cast<size_t>(timedIterations));
+
+    juce::int64 seq = 1;
+    const double blockPeriodMs = static_cast<double>(blockSize) / 48.0;
+    const int64_t freq = juce::Time::getHighResolutionTicksPerSecond();
+
+    // Measure live loopback recalls & param commands across randomized sub-block arrival phases
+    for (int i = 0; i < timedIterations; ++i)
+    {
+        // Jitter arrival within one block period via QPC spin-yield so arrivals sample random phases in [0, blockMs)
+        const double jitterMs = nextPhaseMs();
+        const int64_t targetTicks = juce::Time::getHighResolutionTicks()
+                                  + static_cast<int64_t>((jitterMs / 1000.0) * static_cast<double>(freq));
+        while (juce::Time::getHighResolutionTicks() < targetTicks)
+            std::this_thread::yield();
+
+        const bool useSinging = ((i & 1) == 0);
+        const std::string presetName = useSinging ? "Singing" : "Radio";
+
+        if ((i % 4) == 3)
+        {
+            // Every 4th recall arrives via OSC UDP /dsd/preset/recall/name
+            OscMessage oscRec;
+            oscRec.address = "/dsd/preset/recall/name";
+            oscRec.args.push_back(OscArg::makeString(presetName));
+            std::vector<uint8_t> pkt;
+            encodeOscMessage(oscRec, pkt);
+            ::sendto(oscSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()),
+                     0, reinterpret_cast<const sockaddr*>(&oscAddr), sizeof(oscAddr));
+
+            // Remote fader command via OSC
+            OscMessage oscFad;
+            oscFad.address = "/dsd/ch/1/fader";
+            oscFad.args.push_back(OscArg::makeFloat(useSinging ? -2.0f : -14.0f));
+            encodeOscMessage(oscFad, pkt);
+            ::sendto(oscSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()),
+                     0, reinterpret_cast<const sockaddr*>(&oscAddr), sizeof(oscAddr));
+            // Wait ~1 block so audio thread consumes and records QPC latency
+            const uint64_t prevB = blockCounter.load(std::memory_order_acquire);
+            while (blockCounter.load(std::memory_order_acquire) <= prevB)
+                std::this_thread::yield();
+        }
+        else
+        {
+            // DSDCP v2 recall
+            const auto rSeq = seq++;
+            const auto [rttRec, recResp] = sendDscpWait(
+                rSeq,
+                "{\"type\":\"command\",\"seq\":" + std::to_string(rSeq)
+                    + ",\"method\":\"preset.recall\",\"params\":{\"name\":\"" + presetName + "\"}}");
+            CHECK(static_cast<bool>(recResp["ok"]));
+            wsRecallRttMs.push_back(rttRec);
+
+            // DSDCP v2 param.set (remote fader)
+            const auto cSeq = seq++;
+            const float targetFad = useSinging ? -1.5f : -15.0f;
+            const auto [rttCmd, cmdResp] = sendDscpWait(
+                cSeq,
+                "{\"type\":\"command\",\"seq\":" + std::to_string(cSeq)
+                    + ",\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.fader\",\"value\":"
+                    + std::to_string(targetFad) + "}}");
+            CHECK(static_cast<bool>(cmdResp["ok"]));
+            wsCmdRttMs.push_back(rttCmd);
+        }
+    }
+
+    // Drain any final async OSC acks into SnapshotEngine histograms
+    for (int k = 0; k < 5; ++k)
+    {
+        engine->getSnapshotEngine().drainEventsNonRt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(std::ceil(blockPeriodMs)) + 2));
+    }
+    engine->getSnapshotEngine().drainEventsNonRt();
+
+    const auto recallSummary = engine->getSnapshotEngine().getRecallLatencySummary();
+    const auto cmdSummary = engine->getSnapshotEngine().getCommandLatencySummary();
+    const double wsRecallP99 = computePercentile(wsRecallRttMs, 99.0);
+    const double wsCmdP99 = computePercentile(wsCmdRttMs, 99.0);
+
+    // Also verify output audio amplitude reacts on block transition (no frozen/silent audio path)
+    {
+        const auto uSeq = seq++;
+        sendDscpWait(uSeq, "{\"type\":\"command\",\"seq\":" + std::to_string(uSeq)
+                           + ",\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.fader\",\"value\":0.0}}");
+        const uint64_t b0 = blockCounter.load(std::memory_order_acquire);
+        while (blockCounter.load(std::memory_order_acquire) < b0 + 3)
+            std::this_thread::yield();
+
+        lastOutChangeQpc.store(0, std::memory_order_release);
+        const auto mSeq1 = seq++;
+        sendDscpWait(mSeq1, "{\"type\":\"command\",\"seq\":" + std::to_string(mSeq1)
+                            + ",\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.mute\",\"value\":true}}");
+        const uint64_t b1 = blockCounter.load(std::memory_order_acquire);
+        while (blockCounter.load(std::memory_order_acquire) < b1 + 3)
+            std::this_thread::yield();
+
+        const auto mSeq2 = seq++;
+        sendDscpWait(mSeq2, "{\"type\":\"command\",\"seq\":" + std::to_string(mSeq2)
+                            + ",\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.mute\",\"value\":false}}");
+        const uint64_t b2 = blockCounter.load(std::memory_order_acquire);
+        while (blockCounter.load(std::memory_order_acquire) < b2 + 3)
+            std::this_thread::yield();
+
+        CHECK(lastOutChangeQpc.load(std::memory_order_acquire) != 0);
+    }
+
+    // Check system.info & system event carry both recallHistogram and commandHistogram with buckets
+    const auto sysSeq = seq++;
+    const auto [sysRtt, sysInfo] = sendDscpWait(
+        sysSeq, "{\"type\":\"command\",\"seq\":" + std::to_string(sysSeq) + ",\"method\":\"system.info\",\"params\":{}}");
+    (void) sysRtt;
+    CHECK(static_cast<bool>(sysInfo["ok"]));
+    const auto infoRes = sysInfo["result"];
+    CHECK(infoRes["recallHistogram"].hasProperty("buckets") && infoRes["recallHistogram"]["buckets"].isArray());
+    CHECK(infoRes["recallHistogram"].hasProperty("upperEdgesMs") && infoRes["recallHistogram"]["upperEdgesMs"].isArray());
+    CHECK(static_cast<juce::int64>(infoRes["recallHistogram"]["count"]) >= timedIterations);
+    CHECK(infoRes["commandHistogram"].hasProperty("buckets") && infoRes["commandHistogram"]["buckets"].isArray());
+    CHECK(static_cast<juce::int64>(infoRes["commandHistogram"]["count"]) >= timedIterations);
+
+    // Force a "system" telemetry event and verify it arrives with both histograms
+    {
+        std::lock_guard<std::mutex> lk(wsMtx);
+        wsMsgs.clear();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+    server.getStateObserver().pollV2Events(true);
+    bool gotSystemEvent = false;
+    {
+        std::unique_lock<std::mutex> lk(wsMtx);
+        wsCv.wait_for(lk, std::chrono::seconds(2), [&]()
+        {
+            for (const auto& v : wsMsgs)
+            {
+                if (v["type"].toString() == "event" && v["event"].toString() == "system")
+                {
+                    if (v["recallHistogram"].hasProperty("buckets")
+                        && v["commandHistogram"].hasProperty("buckets")
+                        && static_cast<juce::int64>(v["recallHistogram"]["count"]) >= timedIterations)
+                    {
+                        gotSystemEvent = true;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        });
+    }
+    CHECK(gotSystemEvent);
+
+    std::cout << "  [" << blockSize << " smp @ 48kHz] recall: n=" << recallSummary.count
+              << " p50=" << recallSummary.p50Ms << " ms, p99=" << recallSummary.p99Ms
+              << " ms, max=" << recallSummary.maxMs << " ms (wsRttP99=" << wsRecallP99
+              << " ms, limit < " << recallLimitP99Ms << " ms)" << std::endl;
+    std::cout << "  [" << blockSize << " smp @ 48kHz] command: n=" << cmdSummary.count
+              << " p50=" << cmdSummary.p50Ms << " ms, p99=" << cmdSummary.p99Ms
+              << " ms, max=" << cmdSummary.maxMs << " ms (wsRttP99=" << wsCmdP99
+              << " ms, limit < " << cmdLimitP99Ms << " ms)" << std::endl;
+
+    CHECK(recallSummary.p99Ms < recallLimitP99Ms);
+    CHECK(cmdSummary.p99Ms < cmdLimitP99Ms);
+    CHECK(wsRecallP99 < recallLimitP99Ms);
+    CHECK(wsCmdP99 < cmdLimitP99Ms);
+    CHECK(engine->getSnapshotEngine().getCommandOverflowCount() == 0);
+
+    ::closesocket(oscSock);
+    ws.stop();
+    stopAudio.store(true, std::memory_order_release);
+    if (audioThread.joinable())
+        audioThread.join();
+    engine->audioDeviceStopped();
+    server.getOscServer().stop();
+    server.stop();
+}
+
+static void testRecallAndCommandTimingM309()
+{
+    std::cout << "[TEST] M3-09 Recall & command timing (headles loopback @ 128/256 samples + 10k histogram)..." << std::endl;
+
+    // 1. Live loopback client + timed 48 kHz engine at 256 samples (p99 < 10 ms) & 128 samples (p99 < 7 ms)
+    runLoopbackTimingCase(256, 300, 10.0, 10.0);
+    runLoopbackTimingCase(128, 300, 7.0, 7.0);
+
+    // 2. PRESET 10 10,000-recall & 10,000-command histogram integrity check (zero eviction at 10k)
+    {
+        auto engine = makeTestEngine();
+        TimingMockAudioDevice clockDev(48000.0, 128);
+        engine->audioDeviceAboutToStart(&clockDev);
+        engine->getSnapshotEngine().resetLatencyMetrics();
+
+        juce::AudioBuffer<float> inBuf(2, 128);
+        juce::AudioBuffer<float> outBuf(8, 128);
+        inBuf.clear();
+        juce::AudioIODeviceCallbackContext ctx{};
+        float* outPtrs[8];
+        for (int c = 0; c < 8; ++c)
+            outPtrs[c] = outBuf.getWritePointer(c);
+
+        const auto faderIdx = engine->getParamStore().findIndex("ch.1.fader");
+        CHECK(faderIdx.has_value());
+
+        for (int i = 0; i < 10000; ++i)
+        {
+            const std::string modeId = ((i & 1) == 0) ? "mode.singing" : "mode.radio";
+            CHECK(engine->getPresetManager().recallPresetById(modeId, 0, static_cast<uint64_t>(i + 1), ParamWriteSource::Network));
+            CHECK(engine->getSnapshotEngine().enqueueParamWrite(*faderIdx, ((i & 1) == 0) ? -1.0f : -6.0f, -1.0f, 0, static_cast<uint64_t>(i + 1), ParamWriteSource::Network));
+            engine->audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2, outPtrs, 8, 128, ctx);
+            if ((i & 63) == 63)
+            {
+                engine->getSnapshotEngine().drainEventsNonRt();
+                engine->getSnapshotEngine().reclaimRetiredSnapshots(*engine);
+            }
+        }
+        engine->getSnapshotEngine().drainEventsNonRt();
+        engine->getSnapshotEngine().reclaimRetiredSnapshots(*engine);
+
+        const auto rSum = engine->getSnapshotEngine().getRecallLatencySummary();
+        const auto cSum = engine->getSnapshotEngine().getCommandLatencySummary();
+        uint64_t bucketSumR = 0, bucketSumC = 0;
+        for (auto b : rSum.bucketCounts) bucketSumR += b;
+        for (auto b : cSum.bucketCounts) bucketSumC += b;
+        CHECK(rSum.count == 10000 && bucketSumR == 10000);
+        CHECK(cSum.count == 10000 && bucketSumC == 10000);
+        CHECK(rSum.p99Ms < 7.0 && cSum.p99Ms < 7.0);
+        engine->audioDeviceStopped();
+        std::cout << "  [10k recall/cmd stress] recall n=" << rSum.count << " p50=" << rSum.p50Ms
+                  << " ms p99=" << rSum.p99Ms << " ms | cmd n=" << cSum.count << " p99=" << cSum.p99Ms << " ms" << std::endl;
+    }
+
+    std::cout << "[PASS] M3-09 Recall & command timing passed (< 10 ms @ 256, < 7 ms @ 128)." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -3812,6 +4260,7 @@ int main()
     testQrContentAndOneTimePairingDeviceTokenM307();
     testClientRolesControlOperatorViewM307();
     testParserFuzzing1MillionM308();
+    testRecallAndCommandTimingM309();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

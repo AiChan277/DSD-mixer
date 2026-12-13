@@ -1,4 +1,5 @@
 #include "Control/CommandDispatcher.h"
+#include "Control/DSDCPSerializer.h"
 #include "Params/EngineParamRegistry.h"
 #include "Channel/ChannelManager.h"
 #include "Output/OutputManager.h"
@@ -1649,8 +1650,10 @@ namespace dsd::control
 
     DSDCPResponse CommandDispatcher::doSystemInfo(const DSDCPCommand& cmd)
     {
+        engine_.getSnapshotEngine().drainEventsNonRt();
         const auto& stats = engine_.getPerformanceStats();
         const auto recallStats = engine_.getSnapshotEngine().getRecallLatencySummary();
+        const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
         const auto sr = engine_.getCurrentSampleRate();
         const int pdcSamples = engine_.getCompensatedLatencySamples();
         const double pdcMs = (sr > 0.0) ? (static_cast<double>(pdcSamples) * 1000.0 / sr) : 0.0;
@@ -1674,11 +1677,6 @@ namespace dsd::control
         busesObj->setProperty("matrices", engine_.getBusBank().getNumMatrices());
         busesObj->setProperty("monitors", engine_.getBusBank().getNumMonitors());
 
-        auto recallObj = std::make_unique<juce::DynamicObject>();
-        recallObj->setProperty("count", static_cast<juce::int64>(recallStats.count));
-        recallObj->setProperty("p50Ms", recallStats.p50Ms);
-        recallObj->setProperty("p99Ms", recallStats.p99Ms);
-
         auto infoObj = std::make_unique<juce::DynamicObject>();
         infoObj->setProperty("version", "2.0.0");
         infoObj->setProperty("sampleRate", sr);
@@ -1689,7 +1687,8 @@ namespace dsd::control
         infoObj->setProperty("processedSamples", static_cast<juce::int64>(engine_.getProcessedSampleCount()));
         infoObj->setProperty("latency", juce::var(latObj.release()));
         infoObj->setProperty("buses", juce::var(busesObj.release()));
-        infoObj->setProperty("recallHistogram", juce::var(recallObj.release()));
+        infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
+        infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(infoObj.release())));
     }

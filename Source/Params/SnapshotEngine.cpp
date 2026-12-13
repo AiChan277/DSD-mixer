@@ -11,6 +11,15 @@ namespace dsd
 {
     namespace
     {
+        thread_local int64_t gNetworkReceiveQpcTicks = 0;
+
+        int64_t captureEnqueueOrReceiveQpcTicks() noexcept
+        {
+            return (gNetworkReceiveQpcTicks != 0)
+                       ? gNetworkReceiveQpcTicks
+                       : juce::Time::getHighResolutionTicks();
+        }
+
         double ticksToMs(int64_t startTicks, int64_t endTicks) noexcept
         {
             if (startTicks <= 0 || endTicks <= startTicks)
@@ -341,7 +350,7 @@ namespace dsd
         cmd.clientId = clientId;
         cmd.source = source;
         cmd.snapshot = snapshot.get();
-        cmd.enqueueQpcTicks = juce::Time::getHighResolutionTicks();
+        cmd.enqueueQpcTicks = captureEnqueueOrReceiveQpcTicks();
 
         if (!commandRing->tryPush(cmd))
             return false;
@@ -370,7 +379,7 @@ namespace dsd
         cmd.paramIndex = paramIndex;
         cmd.value = value;
         cmd.rampMs = rampMs;
-        cmd.enqueueQpcTicks = juce::Time::getHighResolutionTicks();
+        cmd.enqueueQpcTicks = captureEnqueueOrReceiveQpcTicks();
         if (!commandRing->tryPush(cmd))
             return false;
 
@@ -741,6 +750,86 @@ namespace dsd
         return appliedAnySnapshot;
     }
 
+    SnapshotEngine::ScopedReceiveTimestamp::ScopedReceiveTimestamp(int64_t qpcTicks) noexcept
+        : previousTicks_(gNetworkReceiveQpcTicks)
+    {
+        gNetworkReceiveQpcTicks = (qpcTicks != 0) ? qpcTicks : juce::Time::getHighResolutionTicks();
+    }
+
+    SnapshotEngine::ScopedReceiveTimestamp::~ScopedReceiveTimestamp() noexcept
+    {
+        gNetworkReceiveQpcTicks = previousTicks_;
+    }
+
+    void SnapshotEngine::LatencyAccumulator::record(double ms)
+    {
+        if (!std::isfinite(ms) || ms < 0.0)
+            return;
+
+        ++count;
+        if (ms > maxMs)
+            maxMs = ms;
+
+        size_t bucketIdx = kLatencyHistogramBuckets - 1u;
+        for (size_t i = 0; i < kLatencyHistogramEdges; ++i)
+        {
+            if (ms <= kLatencyUpperEdgesMs[i])
+            {
+                bucketIdx = i;
+                break;
+            }
+        }
+        ++buckets[bucketIdx];
+
+        if (recentMs.size() >= kWindowCap)
+            recentMs.erase(recentMs.begin(), recentMs.begin() + static_cast<std::ptrdiff_t>(kWindowCap / 4u));
+        recentMs.push_back(ms);
+    }
+
+    SnapshotEngine::RecallLatencySummary SnapshotEngine::LatencyAccumulator::summary() const
+    {
+        RecallLatencySummary s;
+        s.count = count;
+        s.maxMs = maxMs;
+        s.bucketCounts = buckets;
+        if (recentMs.empty())
+            return s;
+
+        std::vector<double> sorted = recentMs;
+        std::sort(sorted.begin(), sorted.end());
+        const size_t idx50 = static_cast<size_t>(std::floor(0.50 * static_cast<double>(sorted.size() - 1)));
+        const size_t idx99 = static_cast<size_t>(std::ceil(0.99 * static_cast<double>(sorted.size() - 1)));
+        s.p50Ms = sorted[idx50];
+        s.p99Ms = sorted[idx99];
+        return s;
+    }
+
+    void SnapshotEngine::LatencyAccumulator::reset()
+    {
+        buckets.fill(0);
+        recentMs.clear();
+        count = 0;
+        maxMs = 0.0;
+    }
+
+    void SnapshotEngine::recordAckMetricsLocked(const EngineAckEvent& ev)
+    {
+        if (!ev.duplicateIgnored && ev.ok)
+        {
+            if (ev.kind == EngineAckEvent::Kind::SnapshotAck)
+                recallMetrics.record(ev.latencyMs);
+            else if (ev.kind == EngineAckEvent::Kind::ParamAck)
+                commandMetrics.record(ev.latencyMs);
+        }
+
+        if (ev.ackToken != 0)
+        {
+            if (recentAcks.size() >= 512)
+                recentAcks.erase(recentAcks.begin(), recentAcks.begin() + 256);
+            recentAcks.push_back(ev);
+        }
+    }
+
     size_t SnapshotEngine::drainEventsNonRt()
     {
         std::lock_guard<std::mutex> lock(ackMutex);
@@ -749,20 +838,7 @@ namespace dsd
         while (eventRing->tryPop(ev))
         {
             ++drained;
-            if (ev.kind == EngineAckEvent::Kind::SnapshotAck && !ev.duplicateIgnored && ev.ok)
-            {
-                if (recallLatencySamplesMs.size() >= 8192)
-                    recallLatencySamplesMs.erase(recallLatencySamplesMs.begin(),
-                                                 recallLatencySamplesMs.begin() + 4096);
-                recallLatencySamplesMs.push_back(ev.latencyMs);
-            }
-
-            if (ev.ackToken != 0)
-            {
-                if (recentAcks.size() >= 512)
-                    recentAcks.erase(recentAcks.begin(), recentAcks.begin() + 256);
-                recentAcks.push_back(ev);
-            }
+            recordAckMetricsLocked(ev);
         }
         return drained;
     }
@@ -779,21 +855,7 @@ namespace dsd
                 std::lock_guard<std::mutex> lock(ackMutex);
                 EngineAckEvent ev;
                 while (eventRing->tryPop(ev))
-                {
-                    if (ev.kind == EngineAckEvent::Kind::SnapshotAck && !ev.duplicateIgnored && ev.ok)
-                    {
-                        if (recallLatencySamplesMs.size() >= 8192)
-                            recallLatencySamplesMs.erase(recallLatencySamplesMs.begin(),
-                                                         recallLatencySamplesMs.begin() + 4096);
-                        recallLatencySamplesMs.push_back(ev.latencyMs);
-                    }
-                    if (ev.ackToken != 0)
-                    {
-                        if (recentAcks.size() >= 512)
-                            recentAcks.erase(recentAcks.begin(), recentAcks.begin() + 256);
-                        recentAcks.push_back(ev);
-                    }
-                }
+                    recordAckMetricsLocked(ev);
 
                 for (size_t i = 0; i < recentAcks.size(); ++i)
                 {
@@ -809,34 +871,40 @@ namespace dsd
             if (timeoutMs <= 0 || juce::Time::getMillisecondCounter() >= deadline)
                 return false;
 
-            std::this_thread::sleep_for(std::chrono::microseconds(400));
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }
 
     SnapshotEngine::RecallLatencySummary SnapshotEngine::getRecallLatencySummary() const
     {
-        RecallLatencySummary s;
         std::lock_guard<std::mutex> lock(ackMutex);
-        if (recallLatencySamplesMs.empty())
-            return s;
+        return recallMetrics.summary();
+    }
 
-        std::vector<double> sorted = recallLatencySamplesMs;
-        std::sort(sorted.begin(), sorted.end());
-        s.count = static_cast<uint64_t>(sorted.size());
-        const size_t idx50 = static_cast<size_t>(std::floor(0.50 * static_cast<double>(sorted.size() - 1)));
-        const size_t idx99 = static_cast<size_t>(std::ceil(0.99 * static_cast<double>(sorted.size() - 1)));
-        s.p50Ms = sorted[idx50];
-        s.p99Ms = sorted[idx99];
-        s.maxMs = sorted.back();
-        return s;
+    SnapshotEngine::RecallLatencySummary SnapshotEngine::getCommandLatencySummary() const
+    {
+        std::lock_guard<std::mutex> lock(ackMutex);
+        return commandMetrics.summary();
     }
 
     void SnapshotEngine::recordRecallLatencyNonRt(double ms)
     {
         std::lock_guard<std::mutex> lock(ackMutex);
-        if (recallLatencySamplesMs.size() >= 8192)
-            recallLatencySamplesMs.erase(recallLatencySamplesMs.begin(), recallLatencySamplesMs.begin() + 4096);
-        recallLatencySamplesMs.push_back(ms);
+        recallMetrics.record(ms);
+    }
+
+    void SnapshotEngine::recordCommandLatencyNonRt(double ms)
+    {
+        std::lock_guard<std::mutex> lock(ackMutex);
+        commandMetrics.record(ms);
+    }
+
+    void SnapshotEngine::resetLatencyMetrics()
+    {
+        std::lock_guard<std::mutex> lock(ackMutex);
+        recallMetrics.reset();
+        commandMetrics.reset();
+        recentAcks.clear();
     }
 
     size_t SnapshotEngine::reclaimRetiredSnapshots(AudioEngine& engine)

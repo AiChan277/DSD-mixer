@@ -175,20 +175,42 @@ namespace dsd
                                int64_t blockStartQpcTicks) noexcept;
         void advanceActiveRampsForChunk(ParamStore& store, int numSamples) noexcept { advanceActiveFloatRampsRt(store, numSamples); }
 
-        // Non-RT ack retrieval, recall latency summary, & retired snapshot/plan reclamation.
+        // Non-RT ack retrieval, recall/command latency histograms, & retired snapshot/plan reclamation.
+        static constexpr size_t kLatencyHistogramEdges = 12;
+        static constexpr size_t kLatencyHistogramBuckets = kLatencyHistogramEdges + 1;
+        static constexpr std::array<double, kLatencyHistogramEdges> kLatencyUpperEdgesMs{
+            0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 15.0
+        };
+
         struct RecallLatencySummary
         {
             uint64_t count{0};
             double p50Ms{0.0};
             double p99Ms{0.0};
             double maxMs{0.0};
+            std::array<uint64_t, kLatencyHistogramBuckets> bucketCounts{};
+        };
+
+        // Captures network packet receipt QPC timestamp on network/dispatch threads (ARCH 7 step 5).
+        class ScopedReceiveTimestamp
+        {
+        public:
+            explicit ScopedReceiveTimestamp(int64_t qpcTicks = 0) noexcept;
+            ~ScopedReceiveTimestamp() noexcept;
+            ScopedReceiveTimestamp(const ScopedReceiveTimestamp&) = delete;
+            ScopedReceiveTimestamp& operator=(const ScopedReceiveTimestamp&) = delete;
+        private:
+            int64_t previousTicks_{0};
         };
 
         bool popAck(EngineAckEvent& out) noexcept { return eventRing->tryPop(out); }
         size_t drainEventsNonRt();
         bool waitForAckNonRt(uint64_t ackToken, int timeoutMs, EngineAckEvent& outAck);
         RecallLatencySummary getRecallLatencySummary() const;
+        RecallLatencySummary getCommandLatencySummary() const;
         void recordRecallLatencyNonRt(double ms);
+        void recordCommandLatencyNonRt(double ms);
+        void resetLatencyMetrics();
         size_t reclaimRetiredSnapshots(AudioEngine& engine);
         void drainAndCleanup(EpochReclaimer& planReclaimer);
 
@@ -259,10 +281,26 @@ namespace dsd
         uint64_t seqAccessClock{0};
         mutable std::atomic<uint64_t> nextCompileGen{1};
 
+        struct LatencyAccumulator
+        {
+            static constexpr size_t kWindowCap = 16384;
+            std::array<uint64_t, kLatencyHistogramBuckets> buckets{};
+            std::vector<double> recentMs;
+            uint64_t count{0};
+            double maxMs{0.0};
+
+            void record(double ms);
+            RecallLatencySummary summary() const;
+            void reset();
+        };
+
+        void recordAckMetricsLocked(const EngineAckEvent& ev);
+
         std::atomic<uint64_t> nextAckToken{1};
         mutable std::mutex ackMutex;
         std::vector<EngineAckEvent> recentAcks;
-        std::vector<double> recallLatencySamplesMs;
+        LatencyAccumulator recallMetrics;
+        LatencyAccumulator commandMetrics;
 
         std::atomic<uint64_t> appliedSnapshotCount{0};
         std::atomic<uint64_t> lastAppliedSample{0};

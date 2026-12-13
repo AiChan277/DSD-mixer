@@ -133,6 +133,7 @@ namespace dsd
             std::lock_guard<std::mutex> lock(reclaimMutex);
             outputManager.reclaimRetiredSinks();
             channelManager.reclaimRetiredSources();
+            snapshotEngine.drainEventsNonRt();
             snapshotEngine.reclaimRetiredSnapshots(*this);
             planReclaimer.reclaimReady();
             pollAppCaptureRebindIfDue(500);

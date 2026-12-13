@@ -301,4 +301,24 @@ namespace dsd::control
         return juce::JSON::toString(juce::var(root.release()), false);
     }
 
+    juce::var serialiseLatencyHistogramVar(const dsd::SnapshotEngine::RecallLatencySummary& summary)
+    {
+        juce::Array<juce::var> edgesArr;
+        for (double edge : dsd::SnapshotEngine::kLatencyUpperEdgesMs)
+            edgesArr.add(edge);
+
+        juce::Array<juce::var> bucketsArr;
+        for (uint64_t c : summary.bucketCounts)
+            bucketsArr.add(static_cast<juce::int64>(c));
+
+        auto obj = std::make_unique<juce::DynamicObject>();
+        obj->setProperty("count", static_cast<juce::int64>(summary.count));
+        obj->setProperty("p50Ms", summary.p50Ms);
+        obj->setProperty("p99Ms", summary.p99Ms);
+        obj->setProperty("maxMs", summary.maxMs);
+        obj->setProperty("upperEdgesMs", edgesArr);
+        obj->setProperty("buckets", bucketsArr);
+        return juce::var(obj.release());
+    }
+
 } // namespace dsd::control

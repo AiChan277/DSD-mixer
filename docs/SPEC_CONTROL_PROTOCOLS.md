@@ -106,7 +106,9 @@ change so a client can ignore its own echoes.
 ### 4.6 System telemetry
 
 `system` events every second: sample rate, block size, DSP load, xrun count, latency per path, recall
-histogram p50/p99 since start, connected clients, server states.
+and command latency histograms (`recallHistogram`, `commandHistogram`, each carrying `count`, `p50Ms`,
+`p99Ms`, `maxMs`, `upperEdgesMs` in milliseconds, and `buckets` counts since start), connected
+clients, server states.
 
 ### 4.7 Local UI link (ADR-0010)
 

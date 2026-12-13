@@ -275,8 +275,10 @@ namespace dsd::control
             }
             if (due)
             {
+                engine_.getSnapshotEngine().drainEventsNonRt();
                 const auto& stats = engine_.getPerformanceStats();
                 const auto recallStats = engine_.getSnapshotEngine().getRecallLatencySummary();
+                const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
                 const double sr = engine_.getCurrentSampleRate();
                 const int pdcSamples = engine_.getCompensatedLatencySamples();
                 const double pdcMs = (sr > 0.0) ? (static_cast<double>(pdcSamples) * 1000.0 / sr) : 0.0;
@@ -289,18 +291,14 @@ namespace dsd::control
                 latObj->setProperty("pluginPdcMs", pdcMs);
                 latObj->setProperty("totalInputToOutputMs", blockMs + outEstMs + pdcMs);
 
-                auto recObj = std::make_unique<juce::DynamicObject>();
-                recObj->setProperty("count", static_cast<juce::int64>(recallStats.count));
-                recObj->setProperty("p50Ms", recallStats.p50Ms);
-                recObj->setProperty("p99Ms", recallStats.p99Ms);
-
                 auto sysObj = std::make_unique<juce::DynamicObject>();
                 sysObj->setProperty("sampleRate", sr);
                 sysObj->setProperty("blockSize", engine_.getCurrentBlockSize());
                 sysObj->setProperty("dspLoadPercent", static_cast<double>(stats.currentLoadPercent.load(std::memory_order_relaxed)));
                 sysObj->setProperty("xrunCount", static_cast<juce::int64>(stats.deadlineMissCount.load(std::memory_order_relaxed)));
                 sysObj->setProperty("latency", juce::var(latObj.release()));
-                sysObj->setProperty("recallHistogram", juce::var(recObj.release()));
+                sysObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
+                sysObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 
                 if (extraProvider)
                 {

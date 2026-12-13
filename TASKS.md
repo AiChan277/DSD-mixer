@@ -129,7 +129,7 @@ report.
 - [x] **M3-07 Pairing, device tokens, roles** (CTRL SEC-3, SEC-6). Accept: tests per role; QR content
   test.
 - [x] **M3-08 Parser fuzzing** (CTRL CP-5). Accept: 1 million inputs per parser, no crash or hang.
-- [ ] **M3-09 Recall and command timing** (ARCH 7 step 5, 9.1, PRESET 10 "timing"). Headless loopback
+- [x] **M3-09 Recall and command timing** (ARCH 7 step 5, 9.1, PRESET 10 "timing"). Headless loopback
   client, histogram in telemetry and `system` events. Accept: p99 < 10 ms at 256 samples and < 7 ms at
   128 samples, numbers in the report.
 - [ ] **M3-10 Preset bar (first version)** (UI 4.1). Four modes plus user presets in today's top bar

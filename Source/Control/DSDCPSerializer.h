@@ -11,6 +11,7 @@
 // juce::var objects passed in are not simultaneously mutated elsewhere.
 
 #include "Control/DSDCPTypes.h"
+#include "Params/SnapshotEngine.h"
 #include <juce_core/juce_core.h>
 
 namespace dsd::control
@@ -69,5 +70,8 @@ namespace dsd::control
 
     // Serialise a protocol-level error frame (not tied to a command id).
     juce::String serialiseError(ErrorCode code, const juce::String& message);
+
+    // Serialise recall or command latency histogram telemetry (ARCH 7 step 5, CTRL 4.6).
+    juce::var serialiseLatencyHistogramVar(const dsd::SnapshotEngine::RecallLatencySummary& summary);
 
 } // namespace dsd::control

@@ -245,6 +245,7 @@ namespace dsd::control
 
     bool OscServer::processRawPacket(const uint8_t* data, size_t size)
     {
+        SnapshotEngine::ScopedReceiveTimestamp rxGuard;
         packetsReceived_.fetch_add(1, std::memory_order_relaxed);
         std::vector<OscMessage> msgs;
         std::string err;

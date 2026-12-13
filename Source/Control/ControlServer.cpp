@@ -235,6 +235,7 @@ namespace dsd::control
         }
         else if (msg->type == ix::WebSocketMessageType::Message)
         {
+            SnapshotEngine::ScopedReceiveTimestamp rxGuard;
             if (msg->str.size() > DSDCP_MAX_MESSAGE_BYTES)
             {
                 webSocketServer_.sendText(webSocket,
