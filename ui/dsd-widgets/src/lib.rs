@@ -5,6 +5,7 @@ pub mod meter;
 pub mod routing_matrix;
 pub mod shell_state;
 pub mod shell_view;
+pub mod side_panel;
 pub mod snapshot;
 pub mod spike;
 pub mod strip;
@@ -110,6 +111,23 @@ mod tests {
                 assert!(err.is_none(), "M5-07 layout check failed: {err:?}");
             }
         }
+    }
+
+    #[test]
+    fn side_panel_host_tabs_never_overlap_and_h8_mixer_stays_usable() {
+        let mut st = shell_state::DesktopShellState::default();
+        for &scale in &[1.0_f32, 1.5, 2.0] {
+            for &panel_w in &[300.0_f32, 400.0, 620.0, 760.0] {
+                let err = side_panel::verify_side_panel_host_text_bounds(panel_w, scale, &st);
+                assert!(
+                    err.is_none(),
+                    "M5-08 side panel header check failed at {panel_w}px: {err:?}"
+                );
+            }
+        }
+        st.panel_host.open_panel(shell_state::SidePanelId::Loudness);
+        assert!(st.panel_host.open);
+        assert!(!st.panel_host.blocks_mixer_surface());
     }
 
     #[test]

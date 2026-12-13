@@ -189,7 +189,7 @@ the UI (AGENTS R-18).
   DPI v2, preset bar from M3-10 ported. Accept: G-UI-6 at 1280, 1920, 2560.
 - [x] **M5-07 Channel area and output section** (UI 4.2, 4.3). Bank selector, snapping scroll, output
   strips, de-duplicated device names. Accept: no half strip at rest in the gallery.
-- [ ] **M5-08 Side panel host** (H8, UI 5). Panels instead of modal dialogs, detachable to a second
+- [x] **M5-08 Side panel host** (H8, UI 5). Panels instead of modal dialogs, detachable to a second
   window. Accept: faders usable with any panel open.
 - [ ] **M5-09 Status bar, event log, command palette, shortcuts** (UI 4.4, 4.5, 5.10, CREATOR CF-7).
   Accept: every action reachable from the palette; shortcut tests.

@@ -4,7 +4,9 @@ use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
     calc_snapped_strip_bay_layout, find_first_overlap, ActiveSurfaceView, BankTab,
     DesktopShellState, LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback,
+    SidePanelId,
 };
+use crate::side_panel::{build_side_panel_host, sync_side_panel_host_ui, SidePanelHostTarget};
 use crate::snapshot::{render_offscreen_snapshot_png, SnapshotResult};
 use crate::strip::{ConsoleStripView, StripInteractionEvent};
 use crate::strip_geom::strip_geometry;
@@ -336,6 +338,8 @@ fn draw_chip(
 struct ShellRootView {
     state: Rc<RefCell<DesktopShellState>>,
     on_cmd: Option<ShellCommandCallback>,
+    panel_target: Rc<RefCell<SidePanelHostTarget>>,
+    last_synced_panel: (bool, i32, SidePanelId),
 }
 
 impl ShellRootView {
@@ -343,16 +347,46 @@ impl ShellRootView {
         cx: &mut Context,
         state: Rc<RefCell<DesktopShellState>>,
         on_cmd: Option<ShellCommandCallback>,
+        panel_target: Rc<RefCell<SidePanelHostTarget>>,
         content: F,
     ) -> Handle<'_, Self>
     where
         F: FnOnce(&mut Context),
     {
-        Self { state, on_cmd }
-            .build(cx, content)
-            .width(Percentage(100.0))
-            .height(Percentage(100.0))
-            .background_color(to_vizia_color(shell::BG_BASE))
+        let init = {
+            let st = state.borrow();
+            (
+                st.panel_host.open && !st.panel_host.detached,
+                st.panel_host.width_px.round() as i32,
+                st.panel_host.active_tab,
+            )
+        };
+        Self {
+            state,
+            on_cmd,
+            panel_target,
+            last_synced_panel: init,
+        }
+        .build(cx, content)
+        .width(Percentage(100.0))
+        .height(Percentage(100.0))
+        .background_color(to_vizia_color(shell::BG_BASE))
+    }
+
+    fn sync_panel_if_changed(&mut self, cx: &mut EventContext) {
+        let cur = {
+            let st = self.state.borrow();
+            (
+                st.panel_host.open && !st.panel_host.detached,
+                st.panel_host.width_px.round() as i32,
+                st.panel_host.active_tab,
+            )
+        };
+        if cur != self.last_synced_panel {
+            self.last_synced_panel = cur;
+            let st = self.state.borrow();
+            sync_side_panel_host_ui(cx, &self.panel_target.borrow(), &st);
+        }
     }
 }
 
@@ -370,6 +404,11 @@ impl View for ShellRootView {
                         st.preset_list_open = false;
                         st.overflow_menu_open = false;
                         cx.needs_redraw();
+                    } else if st.panel_host.open {
+                        st.panel_host.close();
+                        st.active_panel.clear();
+                        drop(st);
+                        self.sync_panel_if_changed(cx);
                     }
                     return;
                 }
@@ -395,6 +434,9 @@ impl View for ShellRootView {
                         }
                     }
                 }
+            }
+            if matches!(win_ev, WindowEvent::MouseUp(_) | WindowEvent::MouseDown(_)) {
+                self.sync_panel_if_changed(cx);
             }
         });
     }
@@ -502,11 +544,20 @@ impl View for ShellOverlayPopover {
                         if let Some(id) = items.get(idx).cloned() {
                             st.overflow_menu_open = false;
                             if id != "REFRESH" {
-                                st.active_panel = if st.active_panel == id {
-                                    String::new()
+                                if let Some(pid) = SidePanelId::from_topbar_key(&id) {
+                                    st.panel_host.toggle_panel(pid);
+                                    st.active_panel = if st.panel_host.open {
+                                        st.panel_host.active_tab.key().to_string()
+                                    } else {
+                                        String::new()
+                                    };
                                 } else {
-                                    id.clone()
-                                };
+                                    st.active_panel = if st.active_panel == id {
+                                        String::new()
+                                    } else {
+                                        id.clone()
+                                    };
+                                }
                             }
                             drop(st);
                             if let Some(ref cb) = self.on_cmd {
@@ -1308,7 +1359,10 @@ pub fn build_live_desktop_shell_with_handles(
     let root_cmd = on_cmd.clone();
     let overlay_state = state.clone();
     let overlay_cmd = on_cmd.clone();
-    let root_handle = ShellRootView::new(cx, root_state, root_cmd, move |cx| {
+    let panel_target = Rc::new(RefCell::new(SidePanelHostTarget::default()));
+    let panel_target_root = panel_target.clone();
+    let panel_target_console = panel_target.clone();
+    let root_handle = ShellRootView::new(cx, root_state, root_cmd, panel_target_root, move |cx| {
         VStack::new(cx, move |cx| {
             let st_preset = state.clone();
             let cmd_preset = on_cmd.clone();
@@ -1344,11 +1398,20 @@ pub fn build_live_desktop_shell_with_handles(
                     other => {
                         st.preset_list_open = false;
                         st.overflow_menu_open = false;
-                        st.active_panel = if st.active_panel == other {
-                            String::new()
+                        if let Some(pid) = SidePanelId::from_topbar_key(other) {
+                            st.panel_host.toggle_panel(pid);
+                            st.active_panel = if st.panel_host.open {
+                                st.panel_host.active_tab.key().to_string()
+                            } else {
+                                String::new()
+                            };
                         } else {
-                            other.to_string()
-                        };
+                            st.active_panel = if st.active_panel == other {
+                                String::new()
+                            } else {
+                                other.to_string()
+                            };
+                        }
                         drop(st);
                         if let Some(ref cb) = cmd_menu {
                             cb(ShellCommand::TogglePanel(other.to_string()));
@@ -1399,6 +1462,8 @@ pub fn build_live_desktop_shell_with_handles(
                     let dt_views = deck_targets.clone();
                     let bank_state = state.clone();
                     let scroll_state = state.clone();
+                    let panel_host_state = state.clone();
+                    let panel_host_cmd = on_cmd.clone();
                     HStack::new(cx, move |cx| {
                         // Left: Channel / Bus Bank Selector + Snapping Strip Bay + Scrollbar
                         VStack::new(cx, move |cx| {
@@ -1584,6 +1649,15 @@ pub fn build_live_desktop_shell_with_handles(
                         MasterBayView::new(cx, master_state)
                             .width(Pixels(master_w))
                             .height(Stretch(1.0));
+
+                        let p_ent = build_side_panel_host(
+                            cx,
+                            panel_host_state,
+                            panel_target_console.clone(),
+                            false,
+                            panel_host_cmd,
+                        );
+                        panel_target_console.borrow_mut().entity = Some(p_ent);
                     })
                     .gap(Pixels(8.0))
                     .padding(Pixels(6.0))

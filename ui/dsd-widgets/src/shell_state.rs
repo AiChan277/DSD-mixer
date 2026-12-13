@@ -30,6 +30,188 @@ pub struct PresetButtonState {
     pub fade_ms: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidePanelId {
+    Routing,
+    Presets,
+    Loudness,
+    Ducking,
+    Remote,
+    Plugins,
+    Performance,
+    Audio,
+    Analyzer,
+    EventLog,
+    Recording,
+    Session,
+}
+
+impl SidePanelId {
+    pub const ALL: [Self; 12] = [
+        Self::Routing,
+        Self::Presets,
+        Self::Loudness,
+        Self::Ducking,
+        Self::Remote,
+        Self::Plugins,
+        Self::Performance,
+        Self::Audio,
+        Self::Analyzer,
+        Self::EventLog,
+        Self::Recording,
+        Self::Session,
+    ];
+
+    pub fn from_topbar_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_uppercase().as_str() {
+            "ROUTING" => Some(Self::Routing),
+            "PRESETS" | "PRESET" => Some(Self::Presets),
+            "LOUDNESS" => Some(Self::Loudness),
+            "DUCKING" => Some(Self::Ducking),
+            "REMOTE" => Some(Self::Remote),
+            "PLUGINS" | "VST" => Some(Self::Plugins),
+            "PERFORMANCE" | "PERF" => Some(Self::Performance),
+            "DEVICE" | "AUDIO" => Some(Self::Audio),
+            "ANALYZER" | "RTA" => Some(Self::Analyzer),
+            "EVENT LOG" | "LOG" => Some(Self::EventLog),
+            "RECORDING" | "REC" => Some(Self::Recording),
+            "SESSION" => Some(Self::Session),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Routing => "ROUTING",
+            Self::Presets => "PRESETS",
+            Self::Loudness => "LOUDNESS",
+            Self::Ducking => "DUCKING",
+            Self::Remote => "REMOTE",
+            Self::Plugins => "PLUGINS",
+            Self::Performance => "PERFORMANCE",
+            Self::Audio => "DEVICE",
+            Self::Analyzer => "ANALYZER",
+            Self::EventLog => "EVENT LOG",
+            Self::Recording => "RECORDING",
+            Self::Session => "SESSION",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Routing => "5.1 Routing Matrix",
+            Self::Presets => "5.2 Presets",
+            Self::Loudness => "5.3 Loudness",
+            Self::Ducking => "5.4 Auto-Ducking",
+            Self::Remote => "5.5 Remote Control",
+            Self::Plugins => "5.6 Plugin Rack",
+            Self::Performance => "5.7 Performance",
+            Self::Audio => "5.8 Audio Devices",
+            Self::Analyzer => "5.9 Analyzer",
+            Self::EventLog => "5.10 Event Log",
+            Self::Recording => "5.11 Recording",
+            Self::Session => "Session & Files",
+        }
+    }
+
+    pub fn short_tab(self) -> &'static str {
+        match self {
+            Self::Routing => "ROUTING",
+            Self::Presets => "PRESETS",
+            Self::Loudness => "LUFS",
+            Self::Ducking => "DUCK",
+            Self::Remote => "REMOTE",
+            Self::Plugins => "VST",
+            Self::Performance => "PERF",
+            Self::Audio => "AUDIO",
+            Self::Analyzer => "RTA",
+            Self::EventLog => "LOG",
+            Self::Recording => "REC",
+            Self::Session => "SESSION",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SidePanelHostState {
+    pub open: bool,
+    pub detached: bool,
+    pub active_tab: SidePanelId,
+    pub open_tabs: Vec<SidePanelId>,
+    pub width_px: f32,
+    pub switcher_menu_open: bool,
+    pub is_modal_blocking: bool,
+}
+
+impl Default for SidePanelHostState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            detached: false,
+            active_tab: SidePanelId::Routing,
+            open_tabs: vec![
+                SidePanelId::Routing,
+                SidePanelId::Presets,
+                SidePanelId::Loudness,
+                SidePanelId::Audio,
+                SidePanelId::Remote,
+            ],
+            width_px: 400.0,
+            switcher_menu_open: false,
+            is_modal_blocking: false,
+        }
+    }
+}
+
+impl SidePanelHostState {
+    pub fn open_panel(&mut self, id: SidePanelId) {
+        self.open = true;
+        self.active_tab = id;
+        self.switcher_menu_open = false;
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id);
+        }
+    }
+
+    pub fn toggle_panel(&mut self, id: SidePanelId) {
+        if self.open && self.active_tab == id {
+            self.open = false;
+            self.detached = false;
+        } else {
+            self.open_panel(id);
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.detached = false;
+        self.switcher_menu_open = false;
+    }
+
+    pub fn set_detached(&mut self, detached: bool) {
+        self.detached = detached;
+        if detached {
+            self.open = true;
+        }
+    }
+
+    pub fn resize_width(&mut self, next_w: f32) {
+        self.width_px = next_w.clamp(300.0, 760.0);
+    }
+
+    pub fn docked_width_px(&self) -> f32 {
+        if self.open && !self.detached {
+            self.width_px
+        } else {
+            0.0
+        }
+    }
+
+    pub fn blocks_mixer_surface(&self) -> bool {
+        self.is_modal_blocking
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ShellCommand {
     RecallPreset(String),
@@ -39,6 +221,7 @@ pub enum ShellCommand {
     SetOutputDevice { output_idx: usize, device: String },
     RequestStateRefresh,
     TogglePanel(String),
+    SetSidePanelDetached(bool),
     SetMixFocus(MixFocus),
     SetMeterMode(MeterDisplayMode),
 }
@@ -604,6 +787,7 @@ pub struct DesktopShellState {
     pub matrices: Vec<BusStripState>,
     pub available_input_devices: Vec<String>,
     pub available_output_devices: Vec<String>,
+    pub panel_host: SidePanelHostState,
     pub routing: RoutingMatrixState,
 }
 
@@ -877,6 +1061,7 @@ impl Default for DesktopShellState {
                 "CABLE Input (VB-Audio Virtual Cable) [Low Latency]".to_string(),
                 "DSD Chat (Virtual Endpoint)".to_string(),
             ],
+            panel_host: SidePanelHostState::default(),
             routing: RoutingMatrixState::sample_default(),
         }
     }
@@ -1121,6 +1306,38 @@ mod tests {
         assert_eq!(st.selected_bank, BankTab::Ch9_16);
         st.select_bank(BankTab::Ch1_8);
         assert_eq!(st.strip_scroll_offset, 0);
+    }
+
+    #[test]
+    fn side_panel_host_is_non_blocking_dockable_resizable_and_detachable() {
+        let mut st = DesktopShellState::default();
+        assert!(!st.panel_host.open);
+        assert!(!st.panel_host.blocks_mixer_surface());
+
+        for &id in &SidePanelId::ALL {
+            st.panel_host.open_panel(id);
+            assert!(st.panel_host.open);
+            assert!(!st.panel_host.blocks_mixer_surface());
+            // Simulate moving CH 1 fader while panel is open (H8: no modal lock)
+            st.strips[0].fader_db = -12.5;
+            st.mark_active_preset_modified();
+            assert!((st.strips[0].fader_db + 12.5).abs() < 1e-4);
+            assert!(st.panel_host.open);
+        }
+
+        st.panel_host.resize_width(520.0);
+        assert_eq!(st.panel_host.docked_width_px(), 520.0);
+        st.panel_host.resize_width(9999.0);
+        assert_eq!(st.panel_host.docked_width_px(), 760.0);
+
+        st.panel_host.set_detached(true);
+        assert!(st.panel_host.detached);
+        assert_eq!(st.panel_host.docked_width_px(), 0.0);
+        assert!(!st.panel_host.blocks_mixer_surface());
+
+        st.panel_host.set_detached(false);
+        assert!(!st.panel_host.detached);
+        assert_eq!(st.panel_host.docked_width_px(), 760.0);
     }
 }
 

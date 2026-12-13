@@ -246,6 +246,36 @@ fn main() -> Result<(), ApplicationError> {
         let re_win = root_entity.clone();
         let launched = Instant::now();
 
+        let st_detached = state.clone();
+        let br_detached = bridge.clone();
+        let detached_target = Rc::new(RefCell::new(
+            dsd_widgets::side_panel::SidePanelHostTarget::default(),
+        ));
+        let dt_detached = detached_target.clone();
+        let (dx, dy, dw, dh) =
+            dsd_widgets::win32_shell::clamp_window_to_monitor_work_area(1320, 80, 440, 700);
+        let detached_win = Window::new(cx, move |cx| {
+            let br_cmd = br_detached.clone();
+            let on_cmd: dsd_widgets::shell_state::ShellCommandCallback = Rc::new(move |cmd| {
+                br_cmd.borrow().send_command(cmd);
+            });
+            dsd_widgets::side_panel::build_side_panel_host(
+                cx,
+                st_detached.clone(),
+                dt_detached.clone(),
+                true,
+                Some(on_cmd),
+            );
+        })
+        .title("DSD Mixer - Side Panel")
+        .inner_size((dw, dh))
+        .position((dx, dy))
+        .visible(false)
+        .entity();
+
+        let prev_detached = Rc::new(Cell::new(false));
+        let pd_timer = prev_detached.clone();
+
         let w = Window::new(cx, move |cx| {
             let br_cmd = br_win.clone();
             let on_cmd: dsd_widgets::shell_state::ShellCommandCallback = Rc::new(move |cmd| {
@@ -269,6 +299,8 @@ fn main() -> Result<(), ApplicationError> {
             let we_t = we_win.clone();
             let re_t = re_win.clone();
             let ds_t = dark_styled.clone();
+            let dt_timer = detached_target.clone();
+            let pd_cb = pd_timer.clone();
 
             let timer = cx.add_timer(Duration::from_millis(33), None, move |cx, action| {
                 if let TimerAction::Tick(_) = action {
@@ -279,8 +311,13 @@ fn main() -> Result<(), ApplicationError> {
                     }
 
                     let mut need_draw = false;
+                    let mut det_changed: Option<bool> = None;
                     {
                         let mut st = st_t.borrow_mut();
+                        if st.panel_host.detached != pd_cb.get() {
+                            pd_cb.set(st.panel_host.detached);
+                            det_changed = Some(st.panel_host.detached);
+                        }
                         if br_t.borrow_mut().poll_updates(&mut st) {
                             dsd_widgets::shell_view::sync_strip_handles(&st, &sh_t);
                             need_draw = true;
@@ -293,6 +330,18 @@ fn main() -> Result<(), ApplicationError> {
                         }
                     }
 
+                    if let Some(det) = det_changed {
+                        cx.emit_to(detached_win, WindowEvent::SetVisible(det));
+                        let st = st_t.borrow();
+                        dsd_widgets::side_panel::sync_side_panel_host_ui(
+                            cx,
+                            &dt_timer.borrow(),
+                            &st,
+                        );
+                        ds_t.set(false);
+                        need_draw = true;
+                    }
+
                     if need_draw {
                         if let Some(re) = re_t.get() {
                             cx.with_current(re, |cx| cx.needs_redraw());
@@ -301,6 +350,7 @@ fn main() -> Result<(), ApplicationError> {
 
                     if let Some(limit) = quit_after_secs {
                         if launched.elapsed().as_secs_f32() >= limit {
+                            cx.emit_to(detached_win, WindowEvent::WindowClose);
                             if let Some(win_e) = we_t.get() {
                                 cx.emit_to(win_e, WindowEvent::WindowClose);
                             }

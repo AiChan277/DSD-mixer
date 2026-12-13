@@ -353,6 +353,7 @@ fn handle_outgoing_command(
             );
         }
         ShellCommand::TogglePanel(_)
+        | ShellCommand::SetSidePanelDetached(_)
         | ShellCommand::SetMixFocus(_)
         | ShellCommand::SetMeterMode(_) => {}
     }
