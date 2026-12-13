@@ -324,6 +324,18 @@ namespace dsd
                 const bool next = !audioEngine->getBusBank().isTalkbackEnabled();
                 audioEngine->getParamStore().setBoolById("sys.talkback.on", next, ParamWriteSource::UI);
             });
+        systemTray->setRecordingStateQuery([this]() -> bool {
+            return audioEngine != nullptr && audioEngine->getRecorder().isRecording();
+        });
+        systemTray->setRecordAction([this]() {
+            if (audioEngine == nullptr)
+                return;
+            auto& rec = audioEngine->getRecorder();
+            if (rec.isRecording())
+                rec.stopRecording();
+            else
+                rec.startRecording();
+        });
         if (mainWindow != nullptr)
         {
             mainWindow->setMinimizedToTrayCallback([this]() {

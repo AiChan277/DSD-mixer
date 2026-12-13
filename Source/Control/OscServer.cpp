@@ -335,12 +335,35 @@ namespace dsd::control
             return false;
         }
 
-        // Deferred M6 broadcast paths (R-02)
-        if (msg.address == "/dsd/rec/start" || msg.address == "/dsd/rec/stop" || msg.address == "/dsd/rec/marker")
+        if (msg.address == "/dsd/rec/start")
         {
-            std::lock_guard<std::mutex> lock(configMutex_);
-            lastError_ = msg.address + " is not implemented yet (owning task: M6-07)";
-            return false;
+            bool start = true;
+            if (!msg.args.empty())
+            {
+                const auto& a = msg.args[0];
+                if (a.type == OscArg::Type::BoolFalse || (a.type == OscArg::Type::Int32 && a.i == 0)
+                    || (a.type == OscArg::Type::Float32 && a.f < 0.5f))
+                    start = false;
+            }
+            const bool ok = start ? engine_.getRecorder().startRecording() : engine_.getRecorder().stopRecording();
+            if (ok)
+                messagesApplied_.fetch_add(1, std::memory_order_relaxed);
+            return ok;
+        }
+        if (msg.address == "/dsd/rec/stop")
+        {
+            engine_.getRecorder().stopRecording();
+            messagesApplied_.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        if (msg.address == "/dsd/rec/marker")
+        {
+            std::string label;
+            if (!msg.args.empty() && msg.args[0].type == OscArg::Type::String)
+                label = msg.args[0].s;
+            engine_.getRecorder().addMarker(label, "osc");
+            messagesApplied_.fetch_add(1, std::memory_order_relaxed);
+            return true;
         }
         if (msg.address == "/dsd/talkback" && !msg.args.empty())
         {

@@ -4,6 +4,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
 #include "Audio/AlarmMonitor.h"
+#include "Audio/MultitrackRecorder.h"
 #include "Audio/EpochReclaimer.h"
 #include "Channel/ChannelManager.h"
 #include "Scheduler/DSPScheduler.h"
@@ -124,6 +125,9 @@ namespace dsd
 
         AlarmMonitor& getAlarmMonitor() noexcept { return alarmMonitor; }
         const AlarmMonitor& getAlarmMonitor() const noexcept { return alarmMonitor; }
+
+        MultitrackRecorder& getRecorder() noexcept { return recorder; }
+        const MultitrackRecorder& getRecorder() const noexcept { return recorder; }
 
         ParamStore& getParamStore() noexcept { return paramStore; }
         const ParamStore& getParamStore() const noexcept { return paramStore; }
@@ -268,10 +272,11 @@ namespace dsd
         DSPScheduler   dspScheduler;
         RoutingEngine  routingEngine;
         AutoDucker     autoDucker;
-        OutputManager  outputManager;
-        MixerBusBank   busBank;
-        AlarmMonitor   alarmMonitor;
-        ParamStore     paramStore;
+        OutputManager      outputManager;
+        MixerBusBank       busBank;
+        AlarmMonitor       alarmMonitor;
+        MultitrackRecorder recorder;
+        ParamStore         paramStore;
         SnapshotEngine snapshotEngine;
         std::unique_ptr<PresetManager> presetManager;
         std::atomic<bool> v2GraphActive{false};

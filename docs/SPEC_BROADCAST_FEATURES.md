@@ -169,12 +169,10 @@ sound on the monitor only (`sys.alarm.beep_enabled`). Configurable thresholds: `
 
 ## 9. Recording
 
-- Multitrack WAV/BWF (RF64 above 4 GB), 24-bit or 32-bit float: any channels (post-gain or post-fader,
-  per track) plus chosen buses.
-- Replay buffer: last 30 s to 10 min held in RAM, saved on command.
-- Markers from UI, remote, OSC, OBS; written to the BWF and to a CSV.
-- Disk writes on the recorder thread (ARCHITECTURE 4); a disk too slow is an alarm, never an audio
-  dropout.
+- Multitrack WAV/BWF (RF64 above 4 GB), 24-bit PCM (`pcm24`) or 32-bit IEEE float (`float32`): any channels (`ch.<N>.post_gain` or `ch.<N>.post_fader`, per track) plus chosen buses (`master`, `grp.<G>`, `aux.<A>`, `mtx.<M>`, `out.<M>`). `float32` output is bit-identical to the engine float buffers.
+- Replay buffer: last 30 s to 10 min (`30..600 s`) held continuously in RAM, saved on command (`rec.start` with `saveReplay: true` or `rec.stop` / UI Save Replay).
+- Markers from UI, remote (`rec.marker`), OSC (`/dsd/rec/marker`), OBS; written to the BWF `cue ` + `LIST/adtl/labl` chunks and to a companion `<recording>_markers.csv`.
+- Disk writes on the dedicated recorder thread (`ARCHITECTURE 4`) from a lock-free SPSC ring; a disk too slow asserts the `disk_slow` alarm (`AlarmMonitor`), never an audio dropout.
 
 ## 10. Undo, A/B, surface lock, live safety
 

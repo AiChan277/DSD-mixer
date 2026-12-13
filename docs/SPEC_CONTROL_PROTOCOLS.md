@@ -92,7 +92,7 @@ and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`
 | `meter.mode.set` | optional `target` (`global`\|`ch.N`\|`out.M`\|`master`\|`grp.G`\|`aux.A`\|`mtx.X`\|`mon`), `mode` (`sample_peak`\|`true_peak`\|`ppm_ebu`\|`ppm_nordic`\|`ppm_bbc`\|`vu`\|`k_12`\|`k_14`\|`k_20`\|`inherit`), optional `vuRefDbfs` (`-24..-12`) | sets global or per-bus meter ballistics and VU reference level (`SPEC_BROADCAST 4.3`) |
 | `mixminus.set` | `ch` (`1..N` or `ch.N`), optional `guest`, `music`, `excludeMusic`, `sourceBus` (`master`\|`aux.A`\|`grp.G`), `output` (`none`\|`out.M`\|`1..8`), `level`, `mute`, `talkback` | configures per-channel Mix-Minus (N-1) return (`SPEC_BROADCAST 5`) |
 | `duck.rule.set` | `rule` (1..4) and fields of SPEC_BROADCAST 12 (`enabled`, `trigger`, `targetMask`/`targets`, `thresholdDb`, `depthDb`, `attackMs`, `holdMs`, `releaseMs`) | updates auto-ducker rule |
-| `rec.start`, `rec.stop`, `rec.marker` | optional label | SPEC_BROADCAST 9 (returns `5010` naming `M6-07` until implemented) |
+| `rec.start`, `rec.stop`, `rec.marker` | `rec.start`: optional `path`, `format` (`float32`\|`pcm24`), `tracks`, `replayEnabled`, `replaySeconds` (`30..600`), `saveReplay`; `rec.marker`: optional `label`, `source` | SPEC_BROADCAST 9 (multitrack BWF/RF64 recorder & RAM replay buffer; emits `"rec"` event with file/csv/markers) |
 | `delay.dump`, `delay.set` | bus (`stream` / `mtx.1`..`mtx.8`), seconds (`0..30`), dumpSeconds (`0.5..30`) | SPEC_BROADCAST 7 (broadcast delay configuration & click-free dump; returns `{ bus, targetSec, currentSec, dumpSec, catchingUp }`) |
 | `talkback.set` | `on` (`bool`), optional `destination` (`guests`\|`all`\|`guest.N`\|`aux.M`\|`record`\|`none`), `latch`, `levelDb`, `micCh` | sets talkback routing, auto-dims Monitor by `mon.dim_db` (`SPEC_BROADCAST 6`) |
 | `monitor.set` | optional `source` (`master`\|`mtx.M`\|`aux.M`\|`ext`), `levelDb`, `dim`, `dimDb`, `mute`, `mono`, `phaseCheck`, `pflLevelDb`, `pflDim`, `limiterEnabled`, `limiterCeilingDb`, `sipAllowed` | configures Broadcast Monitor section & D6 SIP guard (`SPEC_BROADCAST 6`) |
@@ -107,7 +107,8 @@ and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`
 30 Hz), `loudness`, `preset`, `alarm`, `rec`, `system`. Each event carries the source tag of the
 change so a client can ignore its own echoes.
 
-- `alarm` event payload (`M6-06`): `{ active, activeAlarms: ["dead_air" | "overload" | "loudness" | "device_lost" | "xrun_burst" | "remote_intrusion"], transitions: [{ kind, active, message, timestampMs }], beepEnabled }`. `system` events and `system.info` responses also include `activeAlarms` and `alarmLog`.
+- `alarm` event payload (`M6-06`): `{ active, activeAlarms: ["dead_air" | "overload" | "loudness" | "device_lost" | "xrun_burst" | "remote_intrusion" | "disk_slow"], transitions: [{ kind, active, message, timestampMs }], beepEnabled }`. `system` events and `system.info` responses also include `activeAlarms` and `alarmLog`.
+- `rec` event payload (`M6-07`): `{ recording, replayEnabled, replaySeconds, replayBufferedFrames, diskSlowAlarm, format, framesWritten, ringOverruns, isRf64, wavPath, csvPath, markerCount, lastMarker }`.
 
 ### 4.6 System telemetry
 

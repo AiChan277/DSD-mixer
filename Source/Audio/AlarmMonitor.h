@@ -19,7 +19,8 @@ namespace dsd
         Loudness        = 1u << 2,
         DeviceLost      = 1u << 3,
         XrunBurst       = 1u << 4,
-        RemoteIntrusion = 1u << 5
+        RemoteIntrusion = 1u << 5,
+        DiskSlow        = 1u << 6
     };
 
     inline constexpr const char* alarmKindId(AlarmKind k) noexcept
@@ -32,6 +33,7 @@ namespace dsd
             case AlarmKind::DeviceLost:      return "device_lost";
             case AlarmKind::XrunBurst:       return "xrun_burst";
             case AlarmKind::RemoteIntrusion: return "remote_intrusion";
+            case AlarmKind::DiskSlow:        return "disk_slow";
             default:                         return "unknown";
         }
     }
@@ -46,6 +48,7 @@ namespace dsd
             case AlarmKind::DeviceLost:      return "Device Lost";
             case AlarmKind::XrunBurst:       return "Xrun Burst";
             case AlarmKind::RemoteIntrusion: return "Remote Intrusion";
+            case AlarmKind::DiskSlow:        return "Recorder Disk Slow";
             default:                         return "Alarm";
         }
     }
@@ -94,7 +97,8 @@ namespace dsd
           | static_cast<uint32_t>(AlarmKind::Loudness)
           | static_cast<uint32_t>(AlarmKind::DeviceLost)
           | static_cast<uint32_t>(AlarmKind::XrunBurst)
-          | static_cast<uint32_t>(AlarmKind::RemoteIntrusion);
+          | static_cast<uint32_t>(AlarmKind::RemoteIntrusion)
+          | static_cast<uint32_t>(AlarmKind::DiskSlow);
 
         void reset() noexcept
         {
@@ -110,6 +114,7 @@ namespace dsd
             deviceLostActive.store(false, std::memory_order_relaxed);
             simulatedDeviceLost.store(false, std::memory_order_relaxed);
             remoteIntrusionActive.store(false, std::memory_order_relaxed);
+            diskSlowActive.store(false, std::memory_order_relaxed);
             simulatedXruns.store(0u, std::memory_order_relaxed);
             updateCombinedMask();
         }
@@ -160,6 +165,16 @@ namespace dsd
         bool isRemoteIntrusionActive() const noexcept
         {
             return remoteIntrusionActive.load(std::memory_order_relaxed);
+        }
+
+        void setDiskSlowActive(bool active) noexcept
+        {
+            diskSlowActive.store(active, std::memory_order_relaxed);
+            updateCombinedMask();
+        }
+        bool isDiskSlowActive() const noexcept
+        {
+            return diskSlowActive.load(std::memory_order_relaxed);
         }
 
         void recordSimulatedXrun(uint32_t count = 1) noexcept
@@ -323,7 +338,8 @@ namespace dsd
                 AlarmKind::Loudness,
                 AlarmKind::DeviceLost,
                 AlarmKind::XrunBurst,
-                AlarmKind::RemoteIntrusion
+                AlarmKind::RemoteIntrusion,
+                AlarmKind::DiskSlow
             };
             for (const AlarmKind k : kOrder)
             {
@@ -367,7 +383,8 @@ namespace dsd
                 AlarmKind::Loudness,
                 AlarmKind::DeviceLost,
                 AlarmKind::XrunBurst,
-                AlarmKind::RemoteIntrusion
+                AlarmKind::RemoteIntrusion,
+                AlarmKind::DiskSlow
             };
             for (const AlarmKind k : kOrder)
             {
@@ -385,6 +402,8 @@ namespace dsd
                 nonRt |= static_cast<uint32_t>(AlarmKind::DeviceLost);
             if (isRemoteIntrusionActive())
                 nonRt |= static_cast<uint32_t>(AlarmKind::RemoteIntrusion);
+            if (isDiskSlowActive())
+                nonRt |= static_cast<uint32_t>(AlarmKind::DiskSlow);
             combinedMask.store(rtMask.load(std::memory_order_relaxed) | nonRt, std::memory_order_release);
         }
 
@@ -415,6 +434,7 @@ namespace dsd
         std::atomic<bool> deviceLostActive{false};
         std::atomic<bool> simulatedDeviceLost{false};
         std::atomic<bool> remoteIntrusionActive{false};
+        std::atomic<bool> diskSlowActive{false};
         std::atomic<uint32_t> simulatedXruns{0u};
         std::atomic<uint32_t> combinedMask{0u};
 

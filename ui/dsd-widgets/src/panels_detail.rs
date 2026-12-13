@@ -439,6 +439,62 @@ pub fn handle_detail_panel_click(
             }
             false
         }
+        SidePanelId::Recording => {
+            let btn_y = y + 44.0 * scale;
+            let btn_w = ((w - 8.0 * scale) * 0.5).max(80.0 * scale);
+            let rec_r = Rect::from_xywh(x, btn_y, btn_w, 26.0 * scale);
+            let mrk_r = Rect::from_xywh(x + btn_w + 8.0 * scale, btn_y, btn_w, 26.0 * scale);
+            let rep_r = Rect::from_xywh(x, btn_y + 32.0 * scale, btn_w, 26.0 * scale);
+            let fmt_r = Rect::from_xywh(
+                x + btn_w + 8.0 * scale,
+                btn_y + 32.0 * scale,
+                btn_w,
+                26.0 * scale,
+            );
+            if rec_r.contains(pt) {
+                if st.recording_panel.recording {
+                    st.recording_panel.recording = false;
+                    if let Some(cb) = on_cmd {
+                        cb(ShellCommand::RecStop);
+                    }
+                } else {
+                    st.recording_panel.recording = true;
+                    if let Some(cb) = on_cmd {
+                        cb(ShellCommand::RecStart {
+                            format_float32: st.recording_panel.format_float32,
+                            replay_seconds: st.recording_panel.replay_buffer_secs,
+                        });
+                    }
+                }
+                return true;
+            }
+            if mrk_r.contains(pt) {
+                if let Some(cb) = on_cmd {
+                    cb(ShellCommand::RecMarker {
+                        label: "UI Cue".to_string(),
+                    });
+                }
+                return true;
+            }
+            if rep_r.contains(pt) {
+                if let Some(cb) = on_cmd {
+                    cb(ShellCommand::RecSaveReplay {
+                        format_float32: st.recording_panel.format_float32,
+                    });
+                }
+                return true;
+            }
+            if fmt_r.contains(pt) {
+                st.recording_panel.format_float32 = !st.recording_panel.format_float32;
+                st.recording_panel.format_label = if st.recording_panel.format_float32 {
+                    "BWF WAV / RF64 (32-bit Float)".to_string()
+                } else {
+                    "BWF WAV / RF64 (24-bit PCM)".to_string()
+                };
+                return true;
+            }
+            false
+        }
         SidePanelId::Session => {
             let btn_w = ((w - 8.0 * scale) * 0.5).max(80.0 * scale);
             let save_r = Rect::from_xywh(x, y, btn_w, 26.0 * scale);
@@ -1618,29 +1674,111 @@ pub fn draw_detail_panel_body(
             }
         }
         SidePanelId::Recording => {
-            let warn_r = Rect::from_xywh(x, y, w, 36.0 * scale);
-            draw_card(canvas, warn_r, scale, shell::STATE_WARN);
-            tp.set_color(to_skia_color(shell::STATE_WARN));
+            let status_r = Rect::from_xywh(x, y, w, 38.0 * scale);
+            let border_col = if st.recording_panel.disk_slow_alarm {
+                shell::STATE_WARN
+            } else if st.recording_panel.recording {
+                shell::STATE_REC
+            } else {
+                shell::STATE_OK
+            };
+            draw_card(canvas, status_r, scale, border_col);
+            tp.set_color(to_skia_color(border_col));
+            let hdr_txt = if st.recording_panel.disk_slow_alarm {
+                "DISK SLOW ALARM (RING OVERRUN)"
+            } else if st.recording_panel.recording {
+                if st.recording_panel.is_rf64 {
+                    "RECORDING ACTIVE [RF64]"
+                } else {
+                    "RECORDING ACTIVE [BWF]"
+                }
+            } else {
+                "RECORDER READY (IDLE)"
+            };
             canvas.draw_str(
-                "Engine rec.* status: NotImplemented (owning task: M6-07)",
-                Point::new(x + 8.0 * scale, warn_r.top + 14.0 * scale),
+                hdr_txt,
+                Point::new(x + 8.0 * scale, status_r.top + 14.0 * scale),
                 &font_mono,
                 &tp,
             );
             tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            let sub_txt = format!(
+                "{} smp | Replay {} smp",
+                st.recording_panel.frames_written,
+                st.recording_panel.replay_buffered_frames
+            );
             canvas.draw_str(
-                "Controls shown for layout review; disk write activates in M6-07 (R-02)",
-                Point::new(x + 8.0 * scale, warn_r.top + 28.0 * scale),
+                &sub_txt,
+                Point::new(x + 8.0 * scale, status_r.top + 29.0 * scale),
                 &font_reg,
                 &tp,
             );
             y += 44.0 * scale;
 
+            let btn_w = ((w - 8.0 * scale) * 0.5).max(80.0 * scale);
+            let rec_r = Rect::from_xywh(x, y, btn_w, 26.0 * scale);
+            let mrk_r = Rect::from_xywh(x + btn_w + 8.0 * scale, y, btn_w, 26.0 * scale);
+            draw_btn(
+                canvas,
+                rec_r,
+                if st.recording_panel.recording {
+                    "REC STOP"
+                } else {
+                    "REC START"
+                },
+                st.recording_panel.recording,
+                scale,
+                &font_sm,
+                if st.recording_panel.recording {
+                    Some(shell::STATE_REC)
+                } else {
+                    None
+                },
+            );
+            draw_btn(
+                canvas,
+                mrk_r,
+                "DROP MARKER",
+                false,
+                scale,
+                &font_sm,
+                None,
+            );
+            let rep_r = Rect::from_xywh(x, y + 32.0 * scale, btn_w, 26.0 * scale);
+            let fmt_r = Rect::from_xywh(x + btn_w + 8.0 * scale, y + 32.0 * scale, btn_w, 26.0 * scale);
+            draw_btn(
+                canvas,
+                rep_r,
+                "SAVE REPLAY",
+                false,
+                scale,
+                &font_sm,
+                None,
+            );
+            draw_btn(
+                canvas,
+                fmt_r,
+                if st.recording_panel.format_float32 {
+                    "FMT: 32-BIT FLT"
+                } else {
+                    "FMT: 24-BIT PCM"
+                },
+                false,
+                scale,
+                &font_sm,
+                None,
+            );
+            y += 66.0 * scale;
+
             let info = [
                 ("Format", st.recording_panel.format_label.clone()),
                 (
                     "Replay Buffer",
-                    format!("{} seconds RAM", st.recording_panel.replay_buffer_secs),
+                    if st.recording_panel.replay_enabled {
+                        format!("{}s RAM Ring", st.recording_panel.replay_buffer_secs)
+                    } else {
+                        "Disabled".to_string()
+                    },
                 ),
             ];
             for (k, v) in info {
@@ -1682,6 +1820,18 @@ pub fn draw_detail_panel_body(
                     shell::TEXT_DISABLED,
                 );
                 y += 25.0 * scale;
+            }
+            for mk in st.recording_panel.markers.iter().rev().take(4) {
+                let r = Rect::from_xywh(x, y, w, 20.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::STATE_INFO));
+                canvas.draw_str(
+                    mk,
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+                y += 23.0 * scale;
             }
         }
         SidePanelId::Session => {

@@ -245,6 +245,17 @@ pub enum ShellCommand {
     Redo,
     SetSurfaceLock(bool),
     SetTalkback(bool),
+    RecStart {
+        format_float32: bool,
+        replay_seconds: u32,
+    },
+    RecStop,
+    RecMarker {
+        label: String,
+    },
+    RecSaveReplay {
+        format_float32: bool,
+    },
     DelaySet {
         bus: String,
         seconds: f32,
@@ -523,6 +534,9 @@ pub enum PaletteActionId {
     Redo,
     ToggleSurfaceLock,
     ToggleTalkback,
+    ToggleRecording,
+    DropRecMarker,
+    SaveReplayBuffer,
     TriggerDelayDump,
     RenameSelectedChannel,
     CycleMeterMode,
@@ -645,6 +659,31 @@ pub fn build_command_registry(state: &DesktopShellState) -> Vec<CommandAction> {
             "Engage Talkback".to_string()
         },
         shortcut: "Space",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::ToggleRecording,
+        category: "Broadcast",
+        label: if state.recording_panel.recording {
+            "Stop Multitrack Recording".to_string()
+        } else {
+            "Start Multitrack Recording".to_string()
+        },
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::DropRecMarker,
+        category: "Broadcast",
+        label: "Drop Recording BWF/CSV Marker".to_string(),
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::SaveReplayBuffer,
+        category: "Broadcast",
+        label: format!(
+            "Save Replay Buffer ({}s WAV)",
+            state.recording_panel.replay_buffer_secs
+        ),
+        shortcut: "",
     });
     actions.push(CommandAction {
         id: PaletteActionId::TriggerDelayDump,
@@ -1974,8 +2013,16 @@ impl Default for AnalyzerPanelState {
 
 #[derive(Clone, Debug)]
 pub struct RecordingPanelState {
+    pub recording: bool,
+    pub format_float32: bool,
     pub format_label: String,
+    pub replay_enabled: bool,
     pub replay_buffer_secs: u32,
+    pub replay_buffered_frames: u64,
+    pub frames_written: u64,
+    pub is_rf64: bool,
+    pub disk_slow_alarm: bool,
+    pub wav_path: String,
     pub selected_tracks: Vec<(String, String, bool)>,
     pub markers: Vec<String>,
 }
@@ -1983,14 +2030,22 @@ pub struct RecordingPanelState {
 impl Default for RecordingPanelState {
     fn default() -> Self {
         Self {
-            format_label: "BWF WAV / RF64 (24-bit PCM)".to_string(),
+            recording: false,
+            format_float32: true,
+            format_label: "BWF WAV / RF64 (32-bit Float)".to_string(),
+            replay_enabled: true,
             replay_buffer_secs: 120,
+            replay_buffered_frames: 0,
+            frames_written: 0,
+            is_rf64: false,
+            disk_slow_alarm: false,
+            wav_path: String::new(),
             selected_tracks: vec![
                 ("CH 01 Lead Mic".to_string(), "Post-Gain".to_string(), true),
                 ("CH 02 Guest".to_string(), "Post-Fader".to_string(), true),
                 ("PGM Master".to_string(), "Post-Limiter".to_string(), true),
             ],
-            markers: vec!["00:02:14 Verse Start".to_string()],
+            markers: Vec::new(),
         }
     }
 }
@@ -2705,6 +2760,32 @@ impl DesktopShellState {
                     },
                 );
                 out.commands.push(ShellCommand::SetTalkback(tb));
+            }
+            PaletteActionId::ToggleRecording => {
+                if self.recording_panel.recording {
+                    self.recording_panel.recording = false;
+                    self.log_event(EventCategory::System, "Recording stopped");
+                    out.commands.push(ShellCommand::RecStop);
+                } else {
+                    self.recording_panel.recording = true;
+                    self.log_event(EventCategory::System, "Recording started");
+                    out.commands.push(ShellCommand::RecStart {
+                        format_float32: self.recording_panel.format_float32,
+                        replay_seconds: self.recording_panel.replay_buffer_secs,
+                    });
+                }
+            }
+            PaletteActionId::DropRecMarker => {
+                self.log_event(EventCategory::System, "Recording marker added");
+                out.commands.push(ShellCommand::RecMarker {
+                    label: "Palette Cue".to_string(),
+                });
+            }
+            PaletteActionId::SaveReplayBuffer => {
+                self.log_event(EventCategory::System, "Replay buffer WAV capture requested");
+                out.commands.push(ShellCommand::RecSaveReplay {
+                    format_float32: self.recording_panel.format_float32,
+                });
             }
             PaletteActionId::TriggerDelayDump => {
                 let bus = self.audio_panel.delay_bus.clone();

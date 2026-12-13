@@ -333,6 +333,23 @@ namespace dsd::control
                     activeAlarmsArr.add(juce::String(id));
                 sysObj->setProperty("activeAlarms", activeAlarmsArr);
                 sysObj->setProperty("alarmBeepEnabled", engine_.getAlarmMonitor().isMonitorBeepEnabled());
+                {
+                    const auto rst = engine_.getRecorder().getStatusSnapshot();
+                    auto recObj = std::make_unique<juce::DynamicObject>();
+                    recObj->setProperty("recording", rst.recording);
+                    recObj->setProperty("replayEnabled", rst.replayEnabled);
+                    recObj->setProperty("replaySeconds", rst.replaySeconds);
+                    recObj->setProperty("replayBufferedFrames", static_cast<juce::int64>(rst.replayBufferedFrames));
+                    recObj->setProperty("diskSlowAlarm", rst.diskSlowAlarm);
+                    recObj->setProperty("format", juce::String(toString(rst.format)));
+                    recObj->setProperty("framesWritten", static_cast<juce::int64>(rst.framesWritten));
+                    recObj->setProperty("ringOverruns", static_cast<juce::int64>(rst.ringOverruns));
+                    recObj->setProperty("isRf64", rst.isRf64);
+                    recObj->setProperty("wavPath", juce::String(rst.wavPath));
+                    recObj->setProperty("csvPath", juce::String(rst.csvPath));
+                    recObj->setProperty("markerCount", static_cast<int>(rst.markers.size()));
+                    sysObj->setProperty("recording", juce::var(recObj.release()));
+                }
 
                 if (extraProvider)
                 {
@@ -377,6 +394,40 @@ namespace dsd::control
                 aPayload->setProperty("transitions", transArr);
                 aPayload->setProperty("beepEnabled", engine_.getAlarmMonitor().isMonitorBeepEnabled());
                 v2Events.push_back(serialiseV2Event("alarm", "internal", juce::var(aPayload.release())));
+            }
+        }
+
+        // 6. "rec" event on recording/replay/marker epoch change (SPEC_BROADCAST 9, M6-07)
+        {
+            const uint64_t curRecEpoch = engine_.getRecorder().getStateEpoch();
+            bool recChanged = false;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (curRecEpoch != lastRecEpoch_)
+                {
+                    lastRecEpoch_ = curRecEpoch;
+                    recChanged = true;
+                }
+            }
+            if (recChanged || forcePeriodic)
+            {
+                const auto rst = engine_.getRecorder().getStatusSnapshot();
+                auto recObj = std::make_unique<juce::DynamicObject>();
+                recObj->setProperty("recording", rst.recording);
+                recObj->setProperty("replayEnabled", rst.replayEnabled);
+                recObj->setProperty("replaySeconds", rst.replaySeconds);
+                recObj->setProperty("replayBufferedFrames", static_cast<juce::int64>(rst.replayBufferedFrames));
+                recObj->setProperty("diskSlowAlarm", rst.diskSlowAlarm);
+                recObj->setProperty("format", juce::String(toString(rst.format)));
+                recObj->setProperty("framesWritten", static_cast<juce::int64>(rst.framesWritten));
+                recObj->setProperty("ringOverruns", static_cast<juce::int64>(rst.ringOverruns));
+                recObj->setProperty("isRf64", rst.isRf64);
+                recObj->setProperty("wavPath", juce::String(rst.wavPath));
+                recObj->setProperty("csvPath", juce::String(rst.csvPath));
+                recObj->setProperty("markerCount", static_cast<int>(rst.markers.size()));
+                if (!rst.markers.empty())
+                    recObj->setProperty("lastMarker", juce::String(rst.markers.back().label));
+                v2Events.push_back(serialiseV2Event("rec", "internal", juce::var(recObj.release())));
             }
         }
 

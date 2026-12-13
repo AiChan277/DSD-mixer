@@ -225,7 +225,7 @@ the UI killed every 5 minutes: zero xruns caused by UI restarts; owner review of
 - [x] **M6-04 Monitor section, talkback, oscillator, solo rework** (D5, D6, BCAST 6).
 - [x] **M6-05 Broadcast delay with dump and catch-up** (BCAST 7).
 - [x] **M6-06 Alarms** (BCAST 8).
-- [ ] **M6-07 Recording and replay buffer** (BCAST 9). Accept: recorded file bit-identical to the engine
+- [x] **M6-07 Recording and replay buffer** (BCAST 9). Accept: recorded file bit-identical to the engine
   bus output.
 - [ ] **M6-08 Undo, A/B, surface lock, LIVE state** (BCAST 10).
 - [ ] **M6-09 Ducking v2** (BCAST 12).

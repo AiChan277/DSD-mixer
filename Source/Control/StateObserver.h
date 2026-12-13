@@ -102,6 +102,7 @@ namespace dsd::control
         juce::uint32 lastLoudnessTimeMs_ { 0 };
         juce::uint32 lastSystemTimeMs_ { 0 };
         uint64_t lastPresetEpoch_ { 0 };
+        uint64_t lastRecEpoch_ { 0 };
 
         mutable std::mutex v2Mutex_;
         std::vector<ParamChangeEvent> pendingParamChanges_;

@@ -71,6 +71,8 @@ namespace dsd
 
         hpfDryBuffer.setSize(2, safeBlock, false, true, true);
         hpfDryBuffer.clear();
+        postGainBuffer.setSize(2, safeBlock, false, true, true);
+        postGainBuffer.clear();
 
         panProcessor.setPan(pan.load(std::memory_order_relaxed));
         panProcessor.snapToTarget();
@@ -110,6 +112,7 @@ namespace dsd
     {
         isPrepared.store(false, std::memory_order_release);
         channelBuffer.setSize(0, 0);
+        postGainBuffer.setSize(0, 0);
         pflBuffer.setSize(0, 0);
         dmBuffer.setSize(0, 0);
         hpfDryBuffer.setSize(0, 0);
@@ -427,6 +430,12 @@ namespace dsd
                                        channelBuffer.getReadPointer(1),
                                        numSamples,
                                        meterPostGainValues);
+        const int pgCopy = std::min(numSamples, postGainBuffer.getNumSamples());
+        if (pgCopy > 0 && postGainBuffer.getNumChannels() >= 2)
+        {
+            postGainBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), pgCopy);
+            postGainBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), pgCopy);
+        }
 
         // 6. Variable Butterworth High-Pass Filter (20..400 Hz; 6/12/18/24 dB/oct), dry/wet crossfaded over 3 ms (ARCH RT-3 / BCAST 4.1)
         const bool wantHpf = hpfEnabled.load(std::memory_order_relaxed);

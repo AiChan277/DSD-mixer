@@ -343,9 +343,9 @@ namespace dsd::control
             case CommandMethod::MeterModeSet:    resp = doMeterModeSet   (command); break;
             case CommandMethod::MixMinusSet:     resp = doMixMinusSet    (command); break;
             case CommandMethod::DuckRuleSet:     resp = doDuckRuleSet    (command); break;
-            case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
-            case CommandMethod::RecStop:        resp = doNotImplemented(command, "M6-07"); break;
-            case CommandMethod::RecMarker:      resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::RecStart:       resp = doRecStart      (command); break;
+            case CommandMethod::RecStop:        resp = doRecStop       (command); break;
+            case CommandMethod::RecMarker:      resp = doRecMarker     (command); break;
             case CommandMethod::DelayDump:      resp = doDelayDump     (command); break;
             case CommandMethod::DelaySet:       resp = doDelaySet      (command); break;
             case CommandMethod::TalkbackSet:    resp = doTalkbackSet   (command); break;
@@ -2504,6 +2504,191 @@ namespace dsd::control
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, makeDelayStatusVar(*mtx, *mtxOpt)));
     }
 
+    namespace
+    {
+        bool parseRecordTrackString(const std::string& raw, const AudioEngine& engine, RecordTrackSpec& out)
+        {
+            const std::string s = toLowerTrimmed(raw);
+            if (s == "master" || s == "pgm")
+            {
+                out = RecordTrackSpec{ RecordTrackSourceKind::Master, 0, "PGM Master" };
+                return true;
+            }
+            if (s.rfind("ch.", 0) == 0)
+            {
+                int ch1 = 0;
+                const bool postGain = (s.find("post_gain") != std::string::npos || s.find("postgain") != std::string::npos);
+                const size_t dot2 = s.find('.', 3);
+                const std::string numPart = (dot2 == std::string::npos) ? s.substr(3) : s.substr(3, dot2 - 3);
+                try
+                {
+                    ch1 = std::stoi(numPart);
+                }
+                catch (...) { return false; }
+                if (ch1 < 1 || ch1 > engine.getChannelManager().getNumChannels())
+                    return false;
+                out.kind = postGain ? RecordTrackSourceKind::ChannelPostGain : RecordTrackSourceKind::ChannelPostFader;
+                out.index0 = ch1 - 1;
+                out.label = "CH " + std::to_string(ch1) + (postGain ? " Post-Gain" : " Post-Fader");
+                return true;
+            }
+            auto tryBus = [&](const char* pfx, RecordTrackSourceKind kind, int maxCount, const char* labelPfx) -> bool
+            {
+                const std::string p(pfx);
+                if (s.rfind(p, 0) != 0)
+                    return false;
+                int idx1 = 0;
+                try { idx1 = std::stoi(s.substr(p.size())); } catch (...) { return false; }
+                if (idx1 < 1 || idx1 > maxCount)
+                    return false;
+                out.kind = kind;
+                out.index0 = idx1 - 1;
+                out.label = std::string(labelPfx) + " " + std::to_string(idx1);
+                return true;
+            };
+            if (tryBus("mtx.", RecordTrackSourceKind::Matrix, engine.getBusBank().getNumMatrices(), "Matrix")) return true;
+            if (tryBus("aux.", RecordTrackSourceKind::Aux, engine.getBusBank().getNumAux(), "Aux")) return true;
+            if (tryBus("grp.", RecordTrackSourceKind::Group, engine.getBusBank().getNumGroups(), "Group")) return true;
+            if (tryBus("out.", RecordTrackSourceKind::Output, engine.getOutputManager().getNumOutputs(), "Out")) return true;
+            return false;
+        }
+
+        juce::var makeRecordingStatusVar(const RecordingStatusSnapshot& st)
+        {
+            auto obj = std::make_unique<juce::DynamicObject>();
+            obj->setProperty("recording", st.recording);
+            obj->setProperty("replayEnabled", st.replayEnabled);
+            obj->setProperty("replaySeconds", st.replaySeconds);
+            obj->setProperty("replayBufferedFrames", static_cast<juce::int64>(st.replayBufferedFrames));
+            obj->setProperty("diskSlowAlarm", st.diskSlowAlarm);
+            obj->setProperty("format", juce::String(toString(st.format)));
+            obj->setProperty("framesWritten", static_cast<juce::int64>(st.framesWritten));
+            obj->setProperty("ringOverruns", static_cast<juce::int64>(st.ringOverruns));
+            obj->setProperty("isRf64", st.isRf64);
+            obj->setProperty("channelCount", st.channelCount);
+            obj->setProperty("wavPath", juce::String(st.wavPath));
+            obj->setProperty("csvPath", juce::String(st.csvPath));
+            obj->setProperty("markerCount", static_cast<int>(st.markers.size()));
+            if (!st.markers.empty())
+            {
+                const auto& m = st.markers.back();
+                auto mo = std::make_unique<juce::DynamicObject>();
+                mo->setProperty("sampleOffset", static_cast<juce::int64>(m.sampleOffset));
+                mo->setProperty("timecode", juce::String(m.timestampStr));
+                mo->setProperty("label", juce::String(m.label));
+                mo->setProperty("source", juce::String(m.source));
+                obj->setProperty("lastMarker", juce::var(mo.release()));
+            }
+            return juce::var(obj.release());
+        }
+    } // namespace
+
+    DSDCPResponse CommandDispatcher::doRecStart(const DSDCPCommand& cmd)
+    {
+        auto& rec = engine_.getRecorder();
+        RecordSampleFormat fmt = rec.getSampleFormat();
+        if (cmd.params.hasProperty("format"))
+        {
+            if (!cmd.params["format"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'format' expects a string");
+            const std::string f = toLowerTrimmed(cmd.params["format"].toString().toStdString());
+            if (f == "pcm24" || f == "24" || f == "int24")
+                fmt = RecordSampleFormat::Pcm24;
+            else if (f == "float32" || f == "32" || f == "f32")
+                fmt = RecordSampleFormat::Float32;
+            else
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown recording format (expected float32 or pcm24)");
+            rec.setSampleFormat(fmt);
+        }
+
+        if (cmd.params.hasProperty("tracks"))
+        {
+            if (!cmd.params["tracks"].isArray() || cmd.params["tracks"].getArray() == nullptr)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'tracks' expects an array of strings");
+            std::vector<RecordTrackSpec> tracks;
+            for (const auto& item : *cmd.params["tracks"].getArray())
+            {
+                RecordTrackSpec spec;
+                if (!item.isString() || !parseRecordTrackString(item.toString().toStdString(), engine_, spec))
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Invalid recording track descriptor");
+                tracks.push_back(std::move(spec));
+            }
+            rec.setTracks(std::move(tracks));
+        }
+
+        if (cmd.params.hasProperty("replayEnabled"))
+        {
+            if (!cmd.params["replayEnabled"].isBool())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'replayEnabled' expects a boolean");
+            const bool en = static_cast<bool>(cmd.params["replayEnabled"]);
+            int rSec = rec.getStatusSnapshot().replaySeconds;
+            if (cmd.params.hasProperty("replaySeconds"))
+            {
+                if (!cmd.params["replaySeconds"].isInt() && !cmd.params["replaySeconds"].isInt64() && !cmd.params["replaySeconds"].isDouble())
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'replaySeconds' must be numeric");
+                rSec = static_cast<int>(std::llround(static_cast<double>(cmd.params["replaySeconds"])));
+                if (rSec < MultitrackRecorder::kMinReplaySeconds || rSec > MultitrackRecorder::kMaxReplaySeconds)
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "replaySeconds must be in [30, 600]");
+            }
+            rec.setReplayBufferEnabled(en, rSec);
+        }
+
+        juce::File targetFile;
+        if (cmd.params.hasProperty("path"))
+        {
+            if (!cmd.params["path"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'path' expects a string");
+            const juce::String p = cmd.params["path"].toString().trim();
+            if (p.isNotEmpty())
+                targetFile = juce::File(p);
+        }
+
+        if (cmd.params.hasProperty("saveReplay") && static_cast<bool>(cmd.params["saveReplay"]))
+        {
+            if (!rec.saveReplayBuffer(targetFile, fmt))
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::CommandFailed, "Replay buffer is not active or failed to save");
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, makeRecordingStatusVar(rec.getStatusSnapshot())));
+        }
+
+        if (!rec.startRecording(targetFile, fmt))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::CommandFailed, "Failed to start recording");
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, makeRecordingStatusVar(rec.getStatusSnapshot())));
+    }
+
+    DSDCPResponse CommandDispatcher::doRecStop(const DSDCPCommand& cmd)
+    {
+        auto& rec = engine_.getRecorder();
+        rec.stopRecording();
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, makeRecordingStatusVar(rec.getStatusSnapshot())));
+    }
+
+    DSDCPResponse CommandDispatcher::doRecMarker(const DSDCPCommand& cmd)
+    {
+        std::string label;
+        if (cmd.params.hasProperty("label"))
+        {
+            if (!cmd.params["label"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'label' expects a string");
+            label = cmd.params["label"].toString().toStdString();
+        }
+        std::string src = "remote";
+        if (cmd.params.hasProperty("source") && cmd.params["source"].isString())
+            src = cmd.params["source"].toString().toStdString();
+
+        const auto marker = engine_.getRecorder().addMarker(label, src);
+        const auto st = engine_.getRecorder().getStatusSnapshot();
+        auto resObj = makeRecordingStatusVar(st);
+        if (auto* obj = resObj.getDynamicObject())
+        {
+            obj->setProperty("sampleOffset", static_cast<juce::int64>(marker.sampleOffset));
+            obj->setProperty("timecode", juce::String(marker.timestampStr));
+            obj->setProperty("label", juce::String(marker.label));
+            obj->setProperty("source", juce::String(marker.source));
+        }
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, resObj));
+    }
+
     DSDCPResponse CommandDispatcher::doSystemInfo(const DSDCPCommand& cmd)
     {
         engine_.getSnapshotEngine().drainEventsNonRt();
@@ -2559,6 +2744,7 @@ namespace dsd::control
             alarmLogArr.add(juce::var(eObj.release()));
         }
         infoObj->setProperty("alarmLog", alarmLogArr);
+        infoObj->setProperty("recording", makeRecordingStatusVar(engine_.getRecorder().getStatusSnapshot()));
 
         infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
         infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));

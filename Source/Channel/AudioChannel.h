@@ -254,6 +254,7 @@ namespace dsd
         void applyOutputGainRamp(float g0, float g1, int numSamples) noexcept;
 
         // Buffers
+        const juce::AudioBuffer<float>& getPostGainBuffer() const noexcept { return postGainBuffer; } // Post-gain, pre-HPF/VST
         const juce::AudioBuffer<float>& getOutputBuffer() const noexcept { return channelBuffer; }
         const juce::AudioBuffer<float>& getPflBuffer() const noexcept { return pflBuffer; }   // Post-VST, pre-fader
         const juce::AudioBuffer<float>& getDmBuffer() const noexcept { return dmBuffer; }     // Post-fader
@@ -348,6 +349,7 @@ namespace dsd
         float swapStartSampleL{0.0f};
         float swapStartSampleR{0.0f};
         juce::AudioBuffer<float> channelBuffer;
+        juce::AudioBuffer<float> postGainBuffer; // Post-gain tap for recording
         juce::AudioBuffer<float> pflBuffer; // PFL tap: post-VST, pre-fader
         juce::AudioBuffer<float> dmBuffer;  // DM tap: post-fader
         juce::MidiBuffer midiBuffer;

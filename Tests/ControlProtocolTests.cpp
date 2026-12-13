@@ -2684,20 +2684,31 @@ void testDscpV2EveryMethodM304()
         CHECK(rSys.data["latency"].hasProperty("totalInputToOutputMs"));
     }
 
-    // 9. R-02 explicit M6 stubs (rec.*, surface.lock) + implemented talkback.set & delay.*
+    // 9. rec.* (M6-07) + delay.* / talkback.set + R-02 surface.lock stub (M6-08)
     {
-        auto rRec = runV2(31, "rec.start", "{}");
-        CHECK(!rRec.success && rRec.errorCode == ErrorCode::NotImplemented && rRec.errorMessage.contains("M6-07"));
-        auto rDelBad = runV2(32, "delay.dump", "{\"bus\":\"master\"}");
+        const juce::File tmpRec = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                      .getChildFile("dsd_m304_rec_probe.wav");
+        const auto pJson = "{\"format\":\"float32\",\"tracks\":[\"ch.1.post_gain\",\"master\"],\"path\":\""
+            + tmpRec.getFullPathName().replace("\\", "\\\\").toStdString() + "\"}";
+        auto rRec = runV2(31, "rec.start", pJson);
+        CHECK(rRec.success && rRec.data["recording"]);
+        auto rMk = runV2(32, "rec.marker", "{\"label\":\"M304Probe\"}");
+        CHECK(rMk.success && rMk.data["label"].toString() == "M304Probe");
+        auto rStop = runV2(33, "rec.stop", "{}");
+        CHECK(rStop.success && !rStop.data["recording"]);
+        tmpRec.deleteFile();
+        tmpRec.getSiblingFile(tmpRec.getFileNameWithoutExtension() + "_markers.csv").deleteFile();
+
+        auto rDelBad = runV2(34, "delay.dump", "{\"bus\":\"master\"}");
         CHECK(!rDelBad.success && rDelBad.errorCode == ErrorCode::ParameterOutOfRange);
-        CHECK(runV2(33, "delay.set", "{\"bus\":\"stream\",\"seconds\":10.0}").success);
-        CHECK(runV2(34, "delay.dump", "{\"bus\":\"mtx.1\",\"seconds\":5.0}").success);
-        auto rTb = runV2(35, "talkback.set", "{\"on\":true}");
+        CHECK(runV2(35, "delay.set", "{\"bus\":\"stream\",\"seconds\":10.0}").success);
+        CHECK(runV2(36, "delay.dump", "{\"bus\":\"mtx.1\",\"seconds\":5.0}").success);
+        auto rTb = runV2(37, "talkback.set", "{\"on\":true}");
         CHECK(rTb.success);
         CHECK(engine->getBusBank().isTalkbackEnabled());
-        CHECK(runV2(36, "talkback.set", "{\"on\":false}").success);
+        CHECK(runV2(38, "talkback.set", "{\"on\":false}").success);
         CHECK(!engine->getBusBank().isTalkbackEnabled());
-        auto rLock = runV2(37, "surface.lock", "{\"locked\":true}");
+        auto rLock = runV2(39, "surface.lock", "{\"locked\":true}");
         CHECK(!rLock.success && rLock.errorCode == ErrorCode::NotImplemented && rLock.errorMessage.contains("M6-08"));
     }
 
@@ -2876,6 +2887,9 @@ void testOscCodecAndServerRoundTripM305()
 
         OscMessage m7; m7.address = "/dsd/rec/start"; m7.args.push_back(OscArg::makeNil());
         sendUdpMsg(m7);
+
+        OscMessage m8; m8.address = "/dsd/rec/marker"; m8.args.push_back(OscArg::makeString("OscCue"));
+        sendUdpMsg(m8);
     }
 
     // 2. TCP + SLIP client (port 9001 behavior): send OSC message + #bundle over SLIP stream
@@ -2944,7 +2958,12 @@ void testOscCodecAndServerRoundTripM305()
     CHECK(std::abs(engine->getChannelManager().getChannel(1)->getPan() - (-0.75f)) < 0.05f);
     CHECK(std::abs(engine->getChannelManager().getChannel(3)->getFaderDb() - dsd::MIN_FADER_DB) < 0.05f);
     CHECK(engine->getParamStore().getLastSource(*engine->getParamStore().findIndex("ch.5.fader")) == dsd::ParamWriteSource::Network);
-    CHECK(juce::String(osc.getLastError()).contains("M6-07"));
+    CHECK(engine->getRecorder().isRecording());
+    const auto oscRecSnap = engine->getRecorder().getStatusSnapshot();
+    CHECK(oscRecSnap.markers.size() == 1 && oscRecSnap.markers[0].label == "OscCue" && oscRecSnap.markers[0].source == "osc");
+    engine->getRecorder().stopRecording();
+    juce::File(oscRecSnap.wavPath).deleteFile();
+    juce::File(oscRecSnap.csvPath).deleteFile();
 
     // 3. Verify optional feedback + 10 Hz /dsd/meter/<bus> packets arrived on fbRecvSock
     bool gotParamFb = false, gotMeterFb = false;
@@ -6133,6 +6152,143 @@ void testAlarmsRemoteTopicIntrusionAndSystemInfoM606()
     std::cout << "[PASS] M6-06 remote_intrusion, alarm topic, sys.alarm.* config, and system.info passed." << std::endl;
 }
 
+void testRecordingDscpV2ReplayAndEventsM607()
+{
+    std::cout << "[TEST] M6-07 DSDCP v2 rec.start/rec.marker/rec.stop, replay buffer, and rec event topic..." << std::endl;
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m607_ctrl_test");
+    tmpDir.deleteRecursively();
+    tmpDir.createDirectory();
+
+    auto engine = makeTestEngine();
+    auto s1 = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    s1->setEnabled(true);
+    engine->getChannelManager().getChannel(0)->setInputSource(std::move(s1));
+    engine->getChannelManager().getChannel(0)->setMute(false);
+    engine->getChannelManager().getChannel(0)->setDisableOutput(false);
+
+    const int port = 9207;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port, "127.0.0.1", false));
+
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9207");
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> wsOpen{false};
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            wsOpen = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    ws.start();
+    for (int i = 0; i < 200 && !wsOpen; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(wsOpen);
+
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"rec-ctrl\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    for (int i = 0; i < 200; ++i)
+    {
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (msgs.size() >= 2) { msgs.clear(); ready = true; }
+        }
+        if (ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ws.sendText("{\"type\":\"subscribe\",\"topics\":[\"rec\",\"system\"]}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    auto sendV2 = [&](int seq, const std::string& method, const std::string& paramsJson)
+    {
+        const std::string id = "r-" + std::to_string(seq);
+        const std::string payload = "{\"type\":\"command\",\"id\":\"" + id + "\",\"seq\":" + std::to_string(seq)
+            + ",\"method\":\"" + method + "\",\"params\":" + paramsJson + "}";
+        ws.sendText(payload);
+        for (int i = 0; i < 100; ++i)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (const auto& s : msgs)
+                {
+                    const auto v = juce::JSON::parse(juce::String(s));
+                    if (v["type"].toString() == "response" && v["id"].toString() == juce::String(id))
+                        return v;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return juce::var();
+    };
+
+    const juce::File liveWav = tmpDir.getChildFile("ctrl_live.wav");
+    const std::string pStart = "{\"format\":\"float32\",\"tracks\":[\"ch.1.post_gain\",\"master\"],\"replayEnabled\":true,\"replaySeconds\":30,\"path\":\""
+        + liveWav.getFullPathName().replace("\\", "\\\\").toStdString() + "\"}";
+    const auto rStart = sendV2(1, "rec.start", pStart);
+    CHECK(rStart.hasProperty("ok") && static_cast<bool>(rStart["ok"]));
+    CHECK(static_cast<bool>(rStart["result"]["recording"]) && static_cast<int>(rStart["result"]["channelCount"]) == 4);
+
+    // Pump audio blocks so both live writer & RAM replay accumulate audio frames
+    juce::AudioBuffer<float> hwOut(8, 128);
+    float* ptrs[8]{};
+    for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+    juce::AudioIODeviceCallbackContext ctx{};
+    for (int b = 0; b < 32; ++b)
+    {
+        hwOut.clear();
+        engine->audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, 128, ctx);
+    }
+
+    const auto rMarker = sendV2(2, "rec.marker", "{\"label\":\"Boss Intro\",\"source\":\"obs\"}");
+    CHECK(rMarker.hasProperty("ok") && static_cast<bool>(rMarker["ok"]));
+    CHECK(static_cast<int>(rMarker["result"]["markerCount"]) == 1);
+
+    const auto rStop = sendV2(3, "rec.stop", "{}");
+    CHECK(rStop.hasProperty("ok") && static_cast<bool>(rStop["ok"]));
+    CHECK(!rStop["result"]["recording"] && static_cast<int64_t>(rStop["result"]["framesWritten"]) == 32 * 128);
+
+    const juce::File replayWav = tmpDir.getChildFile("ctrl_replay.wav");
+    const std::string pRep = "{\"saveReplay\":true,\"format\":\"pcm24\",\"path\":\""
+        + replayWav.getFullPathName().replace("\\", "\\\\").toStdString() + "\"}";
+    const auto rRep = sendV2(4, "rec.start", pRep);
+    CHECK(rRep.hasProperty("ok") && static_cast<bool>(rRep["ok"]));
+    CHECK(replayWav.existsAsFile() && replayWav.getSize() > 1000);
+
+    const auto rSys = sendV2(5, "system.info", "{}");
+    CHECK(rSys.hasProperty("ok") && static_cast<bool>(rSys["ok"]));
+    CHECK(rSys["result"].hasProperty("recording") && static_cast<int64_t>(rSys["result"]["recording"]["replayBufferedFrames"]) >= 32 * 128);
+
+    bool seenRecEvent = false;
+    for (int i = 0; i < 60 && !seenRecEvent; ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& s : msgs)
+            {
+                const auto v = juce::JSON::parse(juce::String(s));
+                if (v["type"].toString() == "event" && v["event"].toString() == "rec")
+                    seenRecEvent = true;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(seenRecEvent);
+
+    ws.stop();
+    server.stop();
+    tmpDir.deleteRecursively();
+
+    std::cout << "[PASS] M6-07 DSDCP v2 rec.start/marker/stop, replay buffer, system.info, and rec event passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -6252,6 +6408,7 @@ static void runTests(const std::string& filter)
     maybeRun("testMonitorTalkbackOscillatorAflM604", 20, testMonitorTalkbackOscillatorAflM604);
     maybeRun("testBroadcastDelayAndDumpM605", 20, testBroadcastDelayAndDumpM605);
     maybeRun("testAlarmsRemoteTopicIntrusionAndSystemInfoM606", 30, testAlarmsRemoteTopicIntrusionAndSystemInfoM606);
+    maybeRun("testRecordingDscpV2ReplayAndEventsM607", 30, testRecordingDscpV2ReplayAndEventsM607);
 }
 
 int main(int argc, char* argv[])

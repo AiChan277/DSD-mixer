@@ -470,6 +470,39 @@ fn handle_outgoing_command(
         ShellCommand::SetTalkback(on) => {
             let _ = client.send_command("talkback.set", json!({ "on": on }), timeout);
         }
+        ShellCommand::RecStart {
+            format_float32,
+            replay_seconds,
+        } => {
+            let fmt = if format_float32 { "float32" } else { "pcm24" };
+            let _ = client.send_command(
+                "rec.start",
+                json!({
+                    "format": fmt,
+                    "replayEnabled": true,
+                    "replaySeconds": replay_seconds
+                }),
+                timeout,
+            );
+        }
+        ShellCommand::RecStop => {
+            let _ = client.send_command("rec.stop", json!({}), timeout);
+        }
+        ShellCommand::RecMarker { label } => {
+            let _ = client.send_command(
+                "rec.marker",
+                json!({ "label": label, "source": "ui" }),
+                timeout,
+            );
+        }
+        ShellCommand::RecSaveReplay { format_float32 } => {
+            let fmt = if format_float32 { "float32" } else { "pcm24" };
+            let _ = client.send_command(
+                "rec.start",
+                json!({ "saveReplay": true, "format": fmt }),
+                timeout,
+            );
+        }
         ShellCommand::DelaySet { bus, seconds } => {
             let _ = client.send_command(
                 "delay.set",
@@ -703,6 +736,57 @@ pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
     if let Some(beep) = payload.get("alarmBeepEnabled").and_then(|v| v.as_bool()) {
         state.alarm_beep_enabled = beep;
     }
+    if let Some(rec) = payload.get("recording") {
+        apply_recording_status_json(state, rec);
+    }
+}
+
+fn apply_recording_status_json(state: &mut DesktopShellState, rec: &Value) {
+    if let Some(r) = rec.get("recording").and_then(|v| v.as_bool()) {
+        state.recording_panel.recording = r;
+    }
+    if let Some(re) = rec.get("replayEnabled").and_then(|v| v.as_bool()) {
+        state.recording_panel.replay_enabled = re;
+    }
+    if let Some(rs) = rec.get("replaySeconds").and_then(|v| v.as_u64()) {
+        state.recording_panel.replay_buffer_secs = rs as u32;
+    }
+    if let Some(rf) = rec.get("replayBufferedFrames").and_then(|v| v.as_u64()) {
+        state.recording_panel.replay_buffered_frames = rf;
+    }
+    if let Some(fw) = rec.get("framesWritten").and_then(|v| v.as_u64()) {
+        state.recording_panel.frames_written = fw;
+    }
+    if let Some(rf64) = rec.get("isRf64").and_then(|v| v.as_bool()) {
+        state.recording_panel.is_rf64 = rf64;
+    }
+    if let Some(ds) = rec.get("diskSlowAlarm").and_then(|v| v.as_bool()) {
+        state.recording_panel.disk_slow_alarm = ds;
+    }
+    if let Some(wp) = rec.get("wavPath").and_then(|v| v.as_str()) {
+        state.recording_panel.wav_path = wp.to_string();
+    }
+    if let Some(fmt) = rec.get("format").and_then(|v| v.as_str()) {
+        let is_f32 = fmt.eq_ignore_ascii_case("float32");
+        state.recording_panel.format_float32 = is_f32;
+        state.recording_panel.format_label = if is_f32 {
+            "BWF WAV / RF64 (32-bit Float)".to_string()
+        } else {
+            "BWF WAV / RF64 (24-bit PCM)".to_string()
+        };
+    }
+    if let Some(mk) = rec.get("lastMarker") {
+        let tc = mk.get("timecode").and_then(|v| v.as_str()).unwrap_or("");
+        let lbl = mk.get("label").and_then(|v| v.as_str()).unwrap_or("Marker");
+        let entry = if tc.is_empty() {
+            lbl.to_string()
+        } else {
+            format!("{tc} {lbl}")
+        };
+        if state.recording_panel.markers.last() != Some(&entry) {
+            state.recording_panel.markers.push(entry);
+        }
+    }
 }
 
 fn apply_alarm_event_json(state: &mut DesktopShellState, payload: &Value) {
@@ -735,6 +819,8 @@ fn apply_event_json(state: &mut DesktopShellState, val: &Value) {
         apply_system_info_json(state, val.get("data").unwrap_or(val));
     } else if ev == "alarm" || ty == "alarm" {
         apply_alarm_event_json(state, val.get("data").unwrap_or(val));
+    } else if ev == "rec" || ty == "rec" {
+        apply_recording_status_json(state, val.get("data").unwrap_or(val));
     } else if ty == "presetRecalled" {
         if let Some(id) = val.pointer("/data/id").and_then(|v| v.as_str()) {
             state.activate_preset_by_id(id);
@@ -881,5 +967,27 @@ mod tests {
         assert!(!st.device_healthy);
         assert!(!st.alarm_beep_enabled);
         assert!(st.event_log.iter().any(|e| e.message == "Device Lost ACTIVE"));
+
+        let rec_ev = json!({
+            "type": "event",
+            "event": "rec",
+            "recording": true,
+            "format": "pcm24",
+            "framesWritten": 48000,
+            "replayBufferedFrames": 96000,
+            "isRf64": true,
+            "diskSlowAlarm": false,
+            "wavPath": "C:/rec/take01.wav",
+            "lastMarker": { "timecode": "00:00:01.000", "label": "Verse 1", "source": "obs" }
+        });
+        apply_event_json(&mut st, &rec_ev);
+        assert!(st.recording_panel.recording);
+        assert!(!st.recording_panel.format_float32);
+        assert!(st.recording_panel.is_rf64);
+        assert_eq!(st.recording_panel.frames_written, 48000);
+        assert_eq!(
+            st.recording_panel.markers.last().map(String::as_str),
+            Some("00:00:01.000 Verse 1")
+        );
     }
 }

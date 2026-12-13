@@ -201,6 +201,7 @@ namespace dsd
         busBank.prepare(currentSampleRate, currentBlockSize);
         autoDucker.prepare(currentSampleRate);
         outputManager.prepare(currentSampleRate, currentBlockSize);
+        recorder.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
         snapshotEngine.prepare(currentSampleRate);
         rebuildAndPublishMixerGraph();
@@ -354,8 +355,9 @@ namespace dsd
         }
 
         // ====================================================================
-        // PHASE 5: Output Hardware Copy
+        // PHASE 5: Output Hardware Copy & Lock-Free Multitrack Capture (BCAST 9)
         // ====================================================================
+        recorder.captureBlockRT(channelManager, busBank, outputManager, safeChunk);
         outputManager.writeToDeviceOutputs(outputChannelData, numOutputChannels, safeChunk, sampleOffset);
         processedSamplePos.fetch_add(static_cast<uint64_t>(safeChunk), std::memory_order_release);
     }
@@ -468,6 +470,7 @@ namespace dsd
         in.liveState = isLiveState();
         in.totalXrunCount = perfStats.deadlineMissCount.load(std::memory_order_relaxed)
                           + perfStats.xrunCount.load(std::memory_order_relaxed);
+        alarmMonitor.setDiskSlowActive(recorder.isDiskSlowAlarm());
 
         const int numCh = channelManager.getNumChannels();
         for (int c = 0; c < numCh; ++c)

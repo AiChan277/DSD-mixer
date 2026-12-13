@@ -7910,6 +7910,304 @@ void testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep()
     std::cout << "[PASS] M6-06 Dead air, Loudness +3 LU 10s, Overload, Xrun burst, Device lost, and Monitor-only beep passed." << std::endl;
 }
 
+void testM607RecordingBitExactBwfRf64ReplayAndSlowDisk()
+{
+    std::cout << "[TEST] M6-07 Multitrack BWF/RF64 bit-exact float32 + 24-bit PCM, RAM replay, markers, and slow-disk alarm..." << std::endl;
+
+    struct ParsedWavSummary
+    {
+        bool valid{false};
+        bool isRf64{false};
+        bool hasDs64{false};
+        bool hasBext{false};
+        bool hasFmt{false};
+        bool hasData{false};
+        bool hasCue{false};
+        uint16_t formatTag{0};
+        uint16_t channels{0};
+        uint32_t sampleRate{0};
+        uint16_t bitsPerSample{0};
+        uint64_t ds64Frames{0};
+        uint32_t cueCount{0};
+        std::vector<std::string> lablTexts;
+        std::vector<uint8_t> dataBytes;
+    };
+
+    auto parseWavFile = [](const juce::File& f) -> ParsedWavSummary
+    {
+        ParsedWavSummary out;
+        juce::MemoryBlock mb;
+        if (!f.loadFileAsData(mb) || mb.getSize() < 12)
+            return out;
+        const auto* p = static_cast<const uint8_t*>(mb.getData());
+        const size_t n = mb.getSize();
+        auto rd16 = [&](size_t off) -> uint16_t
+        {
+            return static_cast<uint16_t>(p[off]) | (static_cast<uint16_t>(p[off + 1]) << 8);
+        };
+        auto rd32 = [&](size_t off) -> uint32_t
+        {
+            return static_cast<uint32_t>(p[off]) | (static_cast<uint32_t>(p[off + 1]) << 8)
+                 | (static_cast<uint32_t>(p[off + 2]) << 16) | (static_cast<uint32_t>(p[off + 3]) << 24);
+        };
+        auto rd64 = [&](size_t off) -> uint64_t
+        {
+            uint64_t v = 0;
+            for (int i = 0; i < 8; ++i)
+                v |= static_cast<uint64_t>(p[off + i]) << (i * 8);
+            return v;
+        };
+
+        const bool topRiff = std::memcmp(p, "RIFF", 4) == 0;
+        const bool topRf64 = std::memcmp(p, "RF64", 4) == 0;
+        if ((!topRiff && !topRf64) || std::memcmp(p + 8, "WAVE", 4) != 0)
+            return out;
+        out.isRf64 = topRf64;
+        uint64_t ds64DataSize = 0;
+        size_t pos = 12;
+        while (pos + 8 <= n)
+        {
+            const uint32_t csz = rd32(pos + 4);
+            const size_t payload = pos + 8;
+            if (payload > n)
+                break;
+
+            if (std::memcmp(p + pos, "ds64", 4) == 0 && payload + 28 <= n)
+            {
+                out.hasDs64 = true;
+                ds64DataSize = rd64(payload + 8);
+                out.ds64Frames = rd64(payload + 16);
+            }
+            else if (std::memcmp(p + pos, "bext", 4) == 0 && csz >= 602)
+            {
+                out.hasBext = true;
+            }
+            else if (std::memcmp(p + pos, "fmt ", 4) == 0 && payload + 16 <= n)
+            {
+                out.hasFmt = true;
+                out.formatTag = rd16(payload + 0);
+                out.channels = rd16(payload + 2);
+                out.sampleRate = rd32(payload + 4);
+                out.bitsPerSample = rd16(payload + 14);
+            }
+            else if (std::memcmp(p + pos, "data", 4) == 0)
+            {
+                out.hasData = true;
+                const uint64_t actualBytes = (out.isRf64 && csz == 0xFFFFFFFFu && ds64DataSize > 0)
+                    ? ds64DataSize
+                    : static_cast<uint64_t>(csz);
+                const size_t copyLen = static_cast<size_t>(std::min<uint64_t>(actualBytes, n - payload));
+                out.dataBytes.assign(p + payload, p + payload + copyLen);
+                pos = payload + copyLen + (copyLen & 1u);
+                continue;
+            }
+            else if (std::memcmp(p + pos, "cue ", 4) == 0 && payload + 4 <= n)
+            {
+                out.hasCue = true;
+                out.cueCount = rd32(payload);
+            }
+            else if (std::memcmp(p + pos, "LIST", 4) == 0 && payload + 4 <= n && std::memcmp(p + payload, "adtl", 4) == 0)
+            {
+                size_t lp = payload + 4;
+                const size_t lend = std::min(n, payload + static_cast<size_t>(csz));
+                while (lp + 8 <= lend)
+                {
+                    const uint32_t lsz = rd32(lp + 4);
+                    if (std::memcmp(p + lp, "labl", 4) == 0 && lp + 8 + lsz <= lend && lsz > 4)
+                    {
+                        const char* s = reinterpret_cast<const char*>(p + lp + 12);
+                        const size_t slen = strnlen(s, static_cast<size_t>(lsz - 4));
+                        out.lablTexts.emplace_back(s, slen);
+                    }
+                    lp += 8 + static_cast<size_t>(lsz) + (lsz & 1u);
+                }
+            }
+            pos = payload + static_cast<size_t>(csz) + (csz & 1u);
+        }
+        out.valid = out.hasFmt && out.hasData && out.hasBext;
+        return out;
+    };
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m607_rec_test");
+    tmpDir.deleteRecursively();
+    tmpDir.createDirectory();
+
+    constexpr double kSr = 48000.0;
+    constexpr int kBs = 128;
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    engine.prepare(kSr, kBs, 2);
+
+    auto& chMgr = engine.getChannelManager();
+    auto& busBank = engine.getBusBank();
+    auto& rec = engine.getRecorder();
+
+    // Feed CH 1 (1 kHz) & CH 2 (500 Hz) with differing pre-fader Gain (+6 dB) and Fader (-6 dB)
+    auto s1 = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    s1->setEnabled(true);
+    chMgr.getChannel(0)->setInputSource(std::move(s1));
+    chMgr.getChannel(0)->setGainDb(6.0f);
+    chMgr.getChannel(0)->setFaderDb(-6.0f);
+    chMgr.getChannel(0)->setMute(false);
+    chMgr.getChannel(0)->setDisableOutput(false);
+
+    auto s2 = std::make_unique<dsd::SineGeneratorSource>(500.0f, 0.20f);
+    s2->setEnabled(true);
+    chMgr.getChannel(1)->setInputSource(std::move(s2));
+    chMgr.getChannel(1)->setFaderDb(-3.0f);
+    chMgr.getChannel(1)->setMute(false);
+    chMgr.getChannel(1)->setDisableOutput(false);
+
+    std::vector<dsd::RecordTrackSpec> tracks{
+        { dsd::RecordTrackSourceKind::ChannelPostGain, 0, "CH 1 PreFader" },
+        { dsd::RecordTrackSourceKind::ChannelPostFader, 1, "CH 2 PostFader" },
+        { dsd::RecordTrackSourceKind::Master, 0, "Master" }
+    };
+    rec.setTracks(tracks);
+    CHECK(rec.setReplayBufferEnabled(true, 30));
+
+    juce::AudioBuffer<float> hwOut(8, kBs);
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    // Warm up gain/fader smoothing before reference capture
+    for (int b = 0; b < 8; ++b)
+    {
+        hwOut.clear();
+        float* ptrs[8]{};
+        for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+    }
+
+    // 1. Live Multitrack 32-bit float recording -> verify bit-exact 0-ULP sample match & BWF markers
+    const juce::File f32Wav = tmpDir.getChildFile("live_f32.wav");
+    CHECK(rec.startRecording(f32Wav, dsd::RecordSampleFormat::Float32));
+    rec.addMarker("Intro Cue", "obs");
+
+    std::vector<uint32_t> expectedBits; // interleaved 6 ch float32 bit patterns
+    constexpr int kRecBlocks = 64; // 8192 frames
+    expectedBits.reserve(static_cast<size_t>(kRecBlocks) * kBs * 6);
+    for (int b = 0; b < kRecBlocks; ++b)
+    {
+        hwOut.clear();
+        float* ptrs[8]{};
+        for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+
+        const auto& pg = chMgr.getChannel(0)->getPostGainBuffer();
+        const auto& pf = chMgr.getChannel(1)->getOutputBuffer();
+        const auto& ms = busBank.getMaster(0)->getBuffer();
+        for (int s = 0; s < kBs; ++s)
+        {
+            const float vals[6]{
+                pg.getSample(0, s), pg.getSample(1, s),
+                pf.getSample(0, s), pf.getSample(1, s),
+                ms.getSample(0, s), ms.getSample(1, s)
+            };
+            for (float v : vals)
+            {
+                uint32_t bits = 0;
+                std::memcpy(&bits, &v, sizeof(bits));
+                expectedBits.push_back(bits);
+            }
+        }
+    }
+    rec.addMarker("Chorus Hit", "remote");
+    CHECK(rec.stopRecording());
+
+    const auto w32 = parseWavFile(f32Wav);
+    CHECK(w32.valid && !w32.isRf64);
+    CHECK(w32.formatTag == 3 && w32.bitsPerSample == 32 && w32.channels == 6 && w32.sampleRate == 48000);
+    CHECK(w32.dataBytes.size() == expectedBits.size() * 4);
+    for (size_t i = 0; i < expectedBits.size(); ++i)
+    {
+        const uint32_t got = static_cast<uint32_t>(w32.dataBytes[i * 4])
+            | (static_cast<uint32_t>(w32.dataBytes[i * 4 + 1]) << 8)
+            | (static_cast<uint32_t>(w32.dataBytes[i * 4 + 2]) << 16)
+            | (static_cast<uint32_t>(w32.dataBytes[i * 4 + 3]) << 24);
+        CHECK(got == expectedBits[i]);
+    }
+    CHECK(w32.hasCue && w32.cueCount == 2);
+    CHECK(w32.lablTexts.size() == 2 && w32.lablTexts[0] == "Intro Cue" && w32.lablTexts[1] == "Chorus Hit");
+    const juce::File f32Csv = tmpDir.getChildFile("live_f32_markers.csv");
+    CHECK(f32Csv.existsAsFile());
+    const juce::String csvTxt = f32Csv.loadFileAsString();
+    CHECK(csvTxt.contains("obs,\"Intro Cue\"") && csvTxt.contains("remote,\"Chorus Hit\""));
+
+    // 2. RAM Replay Buffer retroactive save (24-bit PCM + pre-save marker) & audio parity
+    rec.addMarker("Replay Highlight", "internal");
+    const juce::File replayWav = tmpDir.getChildFile("replay_p24.wav");
+    CHECK(rec.saveReplayBuffer(replayWav, dsd::RecordSampleFormat::Pcm24));
+    const auto wRep = parseWavFile(replayWav);
+    CHECK(wRep.valid && wRep.formatTag == 1 && wRep.bitsPerSample == 24 && wRep.channels == 6);
+    CHECK(wRep.dataBytes.size() >= expectedBits.size() * 3);
+    CHECK(wRep.hasCue && wRep.cueCount >= 1);
+    CHECK(!wRep.lablTexts.empty() && wRep.lablTexts.back() == "Replay Highlight");
+    // Compare tail of 24-bit replay WAV against recorded 32-bit float samples (< 2e-7 quantization delta)
+    const size_t tailByteStart = wRep.dataBytes.size() - expectedBits.size() * 3;
+    double maxDiff = 0.0;
+    for (size_t i = 0; i < expectedBits.size(); ++i)
+    {
+        float expVal = 0.0f;
+        std::memcpy(&expVal, &expectedBits[i], sizeof(float));
+        const uint8_t* q = &wRep.dataBytes[tailByteStart + i * 3];
+        int32_t raw24 = static_cast<int32_t>(q[0]) | (static_cast<int32_t>(q[1]) << 8) | (static_cast<int32_t>(q[2]) << 16);
+        if (raw24 & 0x800000) raw24 |= static_cast<int32_t>(0xFF000000u);
+        const double gotVal = static_cast<double>(raw24) / 8388608.0;
+        maxDiff = std::max(maxDiff, std::abs(gotVal - static_cast<double>(expVal)));
+    }
+    CHECK(maxDiff < 2.0e-7);
+
+    // 3. RF64 automatic switchover when threshold is crossed (>4 GiB threshold testable deterministically)
+    rec.setRf64ThresholdBytesForTest(32768ULL);
+    const juce::File rf64Wav = tmpDir.getChildFile("rf64_take.wav");
+    CHECK(rec.startRecording(rf64Wav, dsd::RecordSampleFormat::Float32));
+    for (int b = 0; b < 32; ++b)
+    {
+        hwOut.clear();
+        float* ptrs[8]{};
+        for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+    }
+    CHECK(rec.stopRecording());
+    const auto wRf64 = parseWavFile(rf64Wav);
+    CHECK(wRf64.valid && wRf64.isRf64 && wRf64.hasDs64);
+    CHECK(wRf64.ds64Frames == 32ULL * kBs);
+    CHECK(rec.getStatusSnapshot().isRf64);
+
+    // 4. Slow disk simulation triggers DiskSlow alarm without dropping live audio output
+    rec.setRf64ThresholdBytesForTest(dsd::MultitrackRecorder::kDefaultRf64ThresholdBytes);
+    rec.setDiskRingCapacityFramesForTest(1024);
+    rec.setSimulatedDiskWriteDelayMs(80);
+    const juce::File slowWav = tmpDir.getChildFile("slow_disk.wav");
+    CHECK(rec.startRecording(slowWav, dsd::RecordSampleFormat::Float32));
+    double minOutRms = 1.0;
+    for (int b = 0; b < 64; ++b) // 8192 frames >> 1024-frame SPSC ring while writer sleeps 80 ms/chunk
+    {
+        hwOut.clear();
+        float* ptrs[8]{};
+        for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+        const float rms = busBank.getMaster(0)->getBuffer().getRMSLevel(0, 0, kBs);
+        if (b > 4)
+            minOutRms = std::min<double>(minOutRms, static_cast<double>(rms));
+    }
+    CHECK(rec.getRingOverruns() > 0);
+    CHECK(rec.isDiskSlowAlarm());
+    CHECK(engine.getAlarmMonitor().isAlarmActive(dsd::AlarmKind::DiskSlow));
+    CHECK(minOutRms > 0.05); // Live audio output was NEVER interrupted or starved!
+    rec.setSimulatedDiskWriteDelayMs(0);
+    rec.setDiskRingCapacityFramesForTest(0);
+    CHECK(rec.stopRecording());
+
+    rec.releaseResources();
+    engine.audioDeviceStopped();
+    tmpDir.deleteRecursively();
+
+    std::cout << "[PASS] M6-07 Multitrack BWF/RF64 bit-exact float32, 24-bit PCM replay, markers, and slow-disk alarm passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -8007,6 +8305,7 @@ int main(int argc, char* argv[])
     maybeRun("testM604MonitorTalkbackOscillatorAndSoloRework", testM604MonitorTalkbackOscillatorAndSoloRework);
     maybeRun("testM605BroadcastDelayDumpAndCatchUp", testM605BroadcastDelayDumpAndCatchUp);
     maybeRun("testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep", testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep);
+    maybeRun("testM607RecordingBitExactBwfRf64ReplayAndSlowDisk", testM607RecordingBitExactBwfRf64ReplayAndSlowDisk);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 
