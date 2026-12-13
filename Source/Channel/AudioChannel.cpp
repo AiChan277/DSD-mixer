@@ -5,6 +5,7 @@ namespace dsd
     AudioChannel::AudioChannel(ChannelID id, const std::string& channelName)
         : channelID(id), name(channelName)
     {
+        loudnessEnabled.store(id == 1, std::memory_order_relaxed);
         auto* initial = new InputSourceHolder{ std::make_unique<NullInputSource>(),
                                                nextSourceSwapSeq.fetch_add(1, std::memory_order_relaxed) };
         activeHolder.store(initial, std::memory_order_release);
@@ -84,6 +85,7 @@ namespace dsd
         meterPostGainProc.prepare(safeRate);
         meterPostVSTProc.prepare(safeRate);
         meterProcessor.prepare(safeRate);
+        loudnessMeter.prepare(safeRate);
 
         pluginRack.prepare(safeRate, safeBlock);
         compensationDelay.prepare(safeRate);
@@ -130,6 +132,7 @@ namespace dsd
         meterPostGainProc.reset();
         meterPostVSTProc.reset();
         meterProcessor.reset();
+        loudnessMeter.resetAll();
         pluginRack.releaseResources();
 
         {
@@ -545,6 +548,10 @@ namespace dsd
                                     channelBuffer.getReadPointer(1),
                                     numSamples,
                                     meterValues);
+        if (loudnessEnabled.load(std::memory_order_relaxed))
+            loudnessMeter.process(channelBuffer.getReadPointer(0),
+                                  channelBuffer.getReadPointer(1),
+                                  numSamples);
 
         // 12. Direct Monitor (DM) signal tap: captured POST-FADER
         const int dmCopy = std::min(numSamples, dmBuffer.getNumSamples());

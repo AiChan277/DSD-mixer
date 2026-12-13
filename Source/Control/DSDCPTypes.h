@@ -193,6 +193,7 @@ namespace dsd::control
         RouteSet,
         LoudnessReset,
         LoudnessTarget,
+        LoudnessControl,
         LimiterSet,
         DuckRuleSet,
         RecStart,
@@ -244,8 +245,9 @@ namespace dsd::control
             case CommandMethod::PluginBypass:   return "plugin.bypass";
             case CommandMethod::PluginParam:    return "plugin.param";
             case CommandMethod::RouteSet:       return "route.set";
-            case CommandMethod::LoudnessReset:  return "loudness.reset";
-            case CommandMethod::LoudnessTarget: return "loudness.target";
+            case CommandMethod::LoudnessReset:   return "loudness.reset";
+            case CommandMethod::LoudnessTarget:  return "loudness.target";
+            case CommandMethod::LoudnessControl: return "loudness.control";
             case CommandMethod::LimiterSet:     return "limiter.set";
             case CommandMethod::DuckRuleSet:    return "duck.rule.set";
             case CommandMethod::RecStart:       return "rec.start";
@@ -297,8 +299,9 @@ namespace dsd::control
         if (s == "plugin.bypass")   return CommandMethod::PluginBypass;
         if (s == "plugin.param")    return CommandMethod::PluginParam;
         if (s == "route.set")       return CommandMethod::RouteSet;
-        if (s == "loudness.reset")  return CommandMethod::LoudnessReset;
-        if (s == "loudness.target") return CommandMethod::LoudnessTarget;
+        if (s == "loudness.reset")   return CommandMethod::LoudnessReset;
+        if (s == "loudness.target")  return CommandMethod::LoudnessTarget;
+        if (s == "loudness.control") return CommandMethod::LoudnessControl;
         if (s == "limiter.set")     return CommandMethod::LimiterSet;
         if (s == "duck.rule.set")   return CommandMethod::DuckRuleSet;
         if (s == "rec.start")       return CommandMethod::RecStart;

@@ -32,6 +32,8 @@ namespace dsd
         void applyChHpfSlope(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setHpfSlopeDbPerOct(static_cast<int>(std::llround(v))); }
         void applyChDelay(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setDelayMs(v); }
         void applyChPad(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setPadEnabled(v >= 0.5f); }
+        void applyChLoudnessEn(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setLoudnessEnabled(v >= 0.5f); }
+        void applyChLoudnessTarget(void* p, float v) noexcept { static_cast<AudioChannel*>(p)->setLoudnessTargetLufs(v); }
         void applyChName(void* p, const std::string& v) { static_cast<AudioChannel*>(p)->setName(v); }
 
         void applyOutFader(void* p, float v) noexcept { static_cast<OutputBus*>(p)->setFaderDb(v); }
@@ -232,6 +234,8 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "hpf.slope", ParamType::Int,   6.0f,  24.0f,  12.0f, "dB/oct", ParamTaper::Linear,  0.0f, RecallClass::Processing, ch, &applyChHpfSlope));
             store.registerParam(makeDesc(prefix + "delay",     ParamType::Float, 0.0f,  500.0f, 0.0f,  "ms",     ParamTaper::Linear,  5.0f, RecallClass::Processing, ch, &applyChDelay));
             store.registerParam(makeDesc(prefix + "pad",       ParamType::Bool,  0.0f,  1.0f,   0.0f,  "bool",   ParamTaper::Linear,  3.0f, RecallClass::Processing, ch, &applyChPad));
+            store.registerParam(makeDesc(prefix + "loudness.enabled", ParamType::Bool, 0.0f, 1.0f, (c == 0) ? 1.0f : 0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, ch, &applyChLoudnessEn));
+            store.registerParam(makeDesc(prefix + "loudness.target",  ParamType::Float, -36.0f, -6.0f, -16.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System, ch, &applyChLoudnessTarget));
             store.registerStringParam(prefix + "name", RecallClass::System, ch ? ch->getName() : "", ch, &applyChName);
 
             // Built-in Gate / EQ / Compressor parameters (ARCH 6 P-5)
@@ -410,6 +414,8 @@ namespace dsd
             syncNum(prefix + "hpf.slope", static_cast<float>(ch->getHpfSlopeDbPerOct()));
             syncNum(prefix + "delay",     ch->getDelayMs());
             syncNum(prefix + "pad",       ch->getPadEnabled() ? 1.0f : 0.0f);
+            syncNum(prefix + "loudness.enabled", ch->isLoudnessEnabled() ? 1.0f : 0.0f);
+            syncNum(prefix + "loudness.target",  ch->getLoudnessTargetLufs());
             store.syncStringWithoutApply(prefix + "name", ch->getName(), ParamWriteSource::Session);
         }
 

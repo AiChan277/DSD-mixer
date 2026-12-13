@@ -4,6 +4,8 @@
 #include "Session/PresetManager.h"
 #include "Output/OutputManager.h"
 #include "Output/OutputBus.h"
+#include "Channel/ChannelManager.h"
+#include "Channel/AudioChannel.h"
 #include "Graph/MixerBusBank.h"
 #include <chrono>
 #include <unordered_map>
@@ -240,8 +242,13 @@ namespace dsd::control
                     bObj->setProperty("momentaryLufs", lm.getMomentaryLufs());
                     bObj->setProperty("shortTermLufs", lm.getShortTermLufs());
                     bObj->setProperty("integratedLufs", lm.getIntegratedLufs());
+                    bObj->setProperty("lraLu", lm.getLoudnessRangeLu());
                     bObj->setProperty("truePeakDb", lm.getTruePeakMaxDb());
                     bObj->setProperty("targetLufs", targetLufs);
+                    bObj->setProperty("gateState", juce::String(toString(lm.getGateState())));
+                    bObj->setProperty("paused", lm.isPaused());
+                    bObj->setProperty("scale", juce::String(toString(lm.getEbuScale())));
+                    bObj->setProperty("relative", lm.isRelativeMode());
                     busesObj->setProperty(name, juce::var(bObj.release()));
                 };
 
@@ -251,8 +258,20 @@ namespace dsd::control
                     if (const auto* bus = outMgr.getOutput(o))
                         addLoudness("out." + juce::String(o + 1), bus->getLoudnessMeter(), bus->getLoudnessTargetLufs());
                 }
-                if (const auto* mst = engine_.getBusBank().getMaster(0))
+                const auto& busBank = engine_.getBusBank();
+                if (const auto* mst = busBank.getMaster(0))
                     addLoudness("master", mst->getLoudnessMeter(), mst->getLoudnessTargetLufs());
+                for (int m = 0; m < busBank.getNumMatrices(); ++m)
+                {
+                    if (const auto* mtx = busBank.getMatrix(m))
+                        addLoudness("mtx." + juce::String(m + 1), mtx->getLoudnessMeter(), mtx->getLoudnessTargetLufs());
+                }
+                const auto& chMgr = engine_.getChannelManager();
+                for (int c = 0; c < chMgr.getNumChannels(); ++c)
+                {
+                    if (const auto* ch = chMgr.getChannel(c); ch != nullptr && ch->isLoudnessEnabled())
+                        addLoudness("ch." + juce::String(c + 1), ch->getLoudnessMeter(), ch->getLoudnessTargetLufs());
+                }
 
                 auto payload = std::make_unique<juce::DynamicObject>();
                 payload->setProperty("buses", juce::var(busesObj.release()));

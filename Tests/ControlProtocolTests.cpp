@@ -5524,6 +5524,140 @@ static void testPluginEditorOwnedAndDisconnectCleanupM511()
     std::cout << "[PASS] M5-11 Plugin editor window Win32 ownership and disconnect cleanup passed." << std::endl;
 }
 
+void testLoudnessControlLraAndGateStateM601()
+{
+    std::cout << "[TEST] M6-01 loudness.control (EBU Mode pause/start/reset/scale/relative, ch.N, mtx.N, loudness event)..." << std::endl;
+
+    auto engine = makeTestEngine();
+    CommandDispatcher dispatcher(*engine);
+
+    juce::int64 nextSeq = 1;
+    auto runCmd = [&](const char* method, const char* paramsJson)
+    {
+        DSDCPCommand cmd;
+        cmd.seq = nextSeq++;
+        cmd.protocolVersion = DSDCP_VERSION_V2;
+        cmd.method = commandMethodFromString(method);
+        cmd.params = juce::JSON::parse(paramsJson);
+        return dispatcher.execute(cmd, 1, static_cast<uint64_t>(*cmd.seq), false);
+    };
+
+    // 1. EBU Mode pause / scale / relative / start on master
+    auto rPause = runCmd("loudness.control", "{\"bus\":\"master\",\"action\":\"pause\",\"scale\":\"plus18\",\"relative\":true}");
+    CHECK(rPause.success);
+    CHECK(rPause.data["gateState"].toString() == "paused");
+    CHECK(static_cast<bool>(rPause.data["paused"]));
+    CHECK(rPause.data["scale"].toString() == "plus18");
+    CHECK(static_cast<bool>(rPause.data["relative"]));
+    CHECK(engine->getBusBank().getMaster(0)->getLoudnessMeter().getGateState() == LoudnessGateState::Paused);
+
+    auto rStart = runCmd("loudness.control", "{\"bus\":\"master\",\"action\":\"start\",\"scale\":\"plus9\",\"relative\":false}");
+    CHECK(rStart.success);
+    CHECK(rStart.data["gateState"].toString() == "running");
+    CHECK(!static_cast<bool>(rStart.data["paused"]));
+    CHECK(rStart.data["scale"].toString() == "plus9");
+    CHECK(!static_cast<bool>(rStart.data["relative"]));
+
+    // 2. Per-channel enable on demand + target + reset on matrix
+    CHECK(engine->getChannelManager().getChannel(0)->isLoudnessEnabled());
+    CHECK(!engine->getChannelManager().getChannel(1)->isLoudnessEnabled());
+
+    auto rCh2 = runCmd("loudness.control", "{\"bus\":\"ch.2\",\"action\":\"start\"}");
+    CHECK(rCh2.success);
+    CHECK(static_cast<bool>(rCh2.data["enabled"]));
+    CHECK(engine->getChannelManager().getChannel(1)->isLoudnessEnabled());
+
+    auto rCh1Target = runCmd("loudness.target", "{\"bus\":\"ch.1\",\"target\":-14.0}");
+    CHECK(rCh1Target.success);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getLoudnessTargetLufs() - (-14.0f)) < 0.01f);
+
+    auto rMtxReset = runCmd("loudness.control", "{\"bus\":\"mtx.1\",\"action\":\"reset\"}");
+    CHECK(rMtxReset.success);
+
+    // Validation errors
+    CHECK(!runCmd("loudness.control", "{}").success);
+    CHECK(!runCmd("loudness.control", "{\"bus\":\"master\"}").success);
+    CHECK(!runCmd("loudness.control", "{\"bus\":\"master\",\"action\":\"bogus\"}").success);
+    CHECK(!runCmd("loudness.control", "{\"bus\":\"master\",\"scale\":\"plus99\"}").success);
+    CHECK(!runCmd("loudness.control", "{\"bus\":\"master\",\"enabled\":true}").success);
+    CHECK(!runCmd("loudness.control", "{\"bus\":\"ch.99\",\"action\":\"start\"}").success);
+
+    // 3. StateObserver "loudness" event includes lraLu, gateState, mtx.1, ch.1, ch.2 (excludes disabled ch.3)
+    const int port = 9211;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port));
+
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9211");
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> open{false};
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            open = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    ws.start();
+    for (int i = 0; i < 200 && !open; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(open);
+
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"M601\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    for (int i = 0; i < 200; ++i)
+    {
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (msgs.size() >= 2) { msgs.clear(); ready = true; }
+        }
+        if (ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    ws.sendText("{\"type\":\"subscribe\",\"topics\":[\"loudness\"]}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    server.getStateObserver().pollV2Events(true);
+
+    bool verifiedEvent = false;
+    for (int i = 0; i < 200 && !verifiedEvent; ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& s : msgs)
+            {
+                auto p = juce::JSON::parse(juce::String(s));
+                if (p["type"].toString() == "event" && p["event"].toString() == "loudness")
+                {
+                    const auto buses = p["buses"];
+                    CHECK(buses.hasProperty("master"));
+                    CHECK(buses.hasProperty("out.1"));
+                    CHECK(buses.hasProperty("mtx.1"));
+                    CHECK(buses.hasProperty("ch.1"));
+                    CHECK(buses.hasProperty("ch.2"));
+                    CHECK(!buses.hasProperty("ch.3"));
+                    const auto mst = buses["master"];
+                    CHECK(mst.hasProperty("lraLu"));
+                    CHECK(mst["gateState"].toString() == "running");
+                    CHECK(mst["scale"].toString() == "plus9");
+                    verifiedEvent = true;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(verifiedEvent);
+
+    ws.stop();
+    server.stop();
+    std::cout << "[PASS] M6-01 loudness.control, EBU Mode telemetry, and channel/matrix loudness passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -5637,6 +5771,7 @@ static void runTests(const std::string& filter)
     maybeRun("testLocalLinkAndTelemetryShmM503", 30, testLocalLinkAndTelemetryShmM503);
     maybeRun("testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504", 120, testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504);
     maybeRun("testPluginEditorOwnedAndDisconnectCleanupM511", 30, testPluginEditorOwnedAndDisconnectCleanupM511);
+    maybeRun("testLoudnessControlLraAndGateStateM601", 20, testLoudnessControlLraAndGateStateM601);
 }
 
 int main(int argc, char* argv[])

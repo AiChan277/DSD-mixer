@@ -10,6 +10,7 @@
 #include "DSP/MeterProcessor.h"
 #include "DSP/BiquadFilter.h"
 #include "DSP/CompensationDelay.h"
+#include "DSP/LoudnessMeter.h"
 #include "Plugin/PluginRack.h"
 #include <memory>
 #include <mutex>
@@ -173,6 +174,14 @@ namespace dsd
         const MeterValues& getMeter(MeterStage stage) const noexcept;
         MeterValues& getMeter(MeterStage stage) noexcept;
 
+        // Per-channel BS.1770-5 / EBU R128 loudness meter (BCAST 3.2: main mic CH 1 on by default, others on demand).
+        LoudnessMeter& getLoudnessMeter() noexcept { return loudnessMeter; }
+        const LoudnessMeter& getLoudnessMeter() const noexcept { return loudnessMeter; }
+        void setLoudnessEnabled(bool enabled) noexcept { loudnessEnabled.store(enabled, std::memory_order_relaxed); }
+        bool isLoudnessEnabled() const noexcept { return loudnessEnabled.load(std::memory_order_relaxed); }
+        void setLoudnessTargetLufs(float targetLufs) noexcept { loudnessTargetLufs.store(std::clamp(targetLufs, -36.0f, -6.0f), std::memory_order_relaxed); }
+        float getLoudnessTargetLufs() const noexcept { return loudnessTargetLufs.load(std::memory_order_relaxed); }
+
         // Returns true if any channel metering stage (A..D) has latched a clip.
         bool hasAnyStageClipped() const noexcept
         {
@@ -250,6 +259,9 @@ namespace dsd
         MeterValues meterPostGainValues;
         MeterValues meterPostVSTValues;
         MeterValues meterValues; // Post-Fader
+        LoudnessMeter loudnessMeter;
+        std::atomic<bool> loudnessEnabled{false};
+        std::atomic<float> loudnessTargetLufs{-16.0f};
 
         PluginRack pluginRack;
         CompensationDelay compensationDelay;

@@ -156,13 +156,16 @@ namespace dsd::control
         std::optional<std::string> resolveBusParamPrefix(const AudioEngine& engine,
                                                          const juce::var& busVar,
                                                          OutputBus** outOutputBus = nullptr,
-                                                         MixBusNode** outMixBus = nullptr)
+                                                         MixBusNode** outMixBus = nullptr,
+                                                         AudioChannel** outChannel = nullptr,
+                                                         bool allowChannels = false)
         {
             if (!busVar.isString() && !busVar.isInt() && !busVar.isInt64())
                 return std::nullopt;
 
             if (outOutputBus != nullptr) *outOutputBus = nullptr;
             if (outMixBus != nullptr) *outMixBus = nullptr;
+            if (outChannel != nullptr) *outChannel = nullptr;
 
             if (busVar.isInt() || busVar.isInt64())
             {
@@ -210,6 +213,21 @@ namespace dsd::control
                     return "mtx." + std::to_string(mtxIdx1);
                 }
                 return std::nullopt;
+            }
+
+            if (allowChannels)
+            {
+                int chIdx1 = 0;
+                if (parseOneBasedTargetIndex(busVar, "ch", chIdx1))
+                {
+                    auto& chMgr = const_cast<ChannelManager&>(engine.getChannelManager());
+                    if (chIdx1 >= 1 && chIdx1 <= chMgr.getNumChannels())
+                    {
+                        if (outChannel != nullptr) *outChannel = chMgr.getChannel(chIdx1 - 1);
+                        return "ch." + std::to_string(chIdx1);
+                    }
+                    return std::nullopt;
+                }
             }
 
             return std::nullopt;
@@ -317,8 +335,9 @@ namespace dsd::control
             case CommandMethod::PluginBypass:   resp = doPluginBypass  (command); break;
             case CommandMethod::PluginParam:    resp = doPluginParam   (command); break;
             case CommandMethod::RouteSet:       resp = doRouteSet      (command); break;
-            case CommandMethod::LoudnessReset:  resp = doLoudnessReset (command); break;
-            case CommandMethod::LoudnessTarget: resp = doLoudnessTarget(command); break;
+            case CommandMethod::LoudnessReset:   resp = doLoudnessReset  (command); break;
+            case CommandMethod::LoudnessTarget:  resp = doLoudnessTarget (command); break;
+            case CommandMethod::LoudnessControl: resp = doLoudnessControl(command); break;
             case CommandMethod::LimiterSet:     resp = doLimiterSet    (command); break;
             case CommandMethod::DuckRuleSet:    resp = doDuckRuleSet   (command); break;
             case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
@@ -1529,13 +1548,16 @@ namespace dsd::control
 
         OutputBus* outBus = nullptr;
         MixBusNode* mixBus = nullptr;
-        if (!resolveBusParamPrefix(engine_, cmd.params["bus"], &outBus, &mixBus).has_value())
+        AudioChannel* channel = nullptr;
+        if (!resolveBusParamPrefix(engine_, cmd.params["bus"], &outBus, &mixBus, &channel, true).has_value())
             return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown loudness bus");
 
         if (outBus != nullptr)
             outBus->getLoudnessMeter().requestReset();
         else if (mixBus != nullptr)
             mixBus->getLoudnessMeter().requestReset();
+        else if (channel != nullptr)
+            channel->getLoudnessMeter().requestReset();
 
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
     }
@@ -1545,7 +1567,7 @@ namespace dsd::control
         if (!cmd.params.hasProperty("bus") || !cmd.params.hasProperty("target"))
             return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameters: bus and target");
 
-        const auto pfxOpt = resolveBusParamPrefix(engine_, cmd.params["bus"]);
+        const auto pfxOpt = resolveBusParamPrefix(engine_, cmd.params["bus"], nullptr, nullptr, nullptr, true);
         if (!pfxOpt.has_value())
             return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown loudness bus");
 
@@ -1564,6 +1586,124 @@ namespace dsd::control
         uint64_t ackToken = 0;
         writeNumericParam(paramId, targetLufs, activeClientId_, activeSequence_, -1.0f, &ackToken);
         return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd), ackToken);
+    }
+
+    DSDCPResponse CommandDispatcher::doLoudnessControl(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("bus"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: bus");
+
+        OutputBus* outBus = nullptr;
+        MixBusNode* mixBus = nullptr;
+        AudioChannel* channel = nullptr;
+        const auto pfxOpt = resolveBusParamPrefix(engine_, cmd.params["bus"], &outBus, &mixBus, &channel, true);
+        if (!pfxOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown loudness bus");
+
+        LoudnessMeter* lm = outBus != nullptr ? &outBus->getLoudnessMeter()
+                          : (mixBus != nullptr ? &mixBus->getLoudnessMeter()
+                          : (channel != nullptr ? &channel->getLoudnessMeter() : nullptr));
+        if (lm == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Loudness meter not available for bus");
+
+        const bool hasAction   = cmd.params.hasProperty("action");
+        const bool hasScale    = cmd.params.hasProperty("scale");
+        const bool hasRelative = cmd.params.hasProperty("relative");
+        const bool hasEnabled  = cmd.params.hasProperty("enabled");
+        if (!hasAction && !hasScale && !hasRelative && !hasEnabled)
+        {
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter,
+                "At least one of action, scale, relative, or enabled is required");
+        }
+
+        uint64_t ackToken = 0;
+        if (hasEnabled)
+        {
+            if (channel == nullptr)
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::CommandFailed,
+                    "Only channels support dynamic loudness metering enable/disable");
+            }
+            if (!cmd.params["enabled"].isBool())
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType,
+                    "Parameter 'enabled' expects a boolean");
+            }
+            writeNumericParam(*pfxOpt + ".loudness.enabled",
+                              static_cast<bool>(cmd.params["enabled"]) ? 1.0f : 0.0f,
+                              activeClientId_, activeSequence_, -1.0f, &ackToken);
+        }
+
+        if (hasAction)
+        {
+            if (!cmd.params["action"].isString())
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType,
+                    "Parameter 'action' expects a string (start|pause|reset)");
+            }
+            const std::string action = toLowerTrimmed(cmd.params["action"].toString().toStdString());
+            if (action == "start")
+            {
+                lm->startMeasurement();
+                if (channel != nullptr && !hasEnabled && !channel->isLoudnessEnabled())
+                {
+                    writeNumericParam(*pfxOpt + ".loudness.enabled", 1.0f,
+                                      activeClientId_, activeSequence_, -1.0f, &ackToken);
+                }
+            }
+            else if (action == "pause")
+            {
+                lm->pauseMeasurement();
+            }
+            else if (action == "reset")
+            {
+                lm->requestReset();
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange,
+                    "Invalid loudness action; expected start, pause, or reset");
+            }
+        }
+
+        if (hasScale)
+        {
+            if (!cmd.params["scale"].isString())
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType,
+                    "Parameter 'scale' expects a string (plus9|plus18)");
+            }
+            const std::string sc = toLowerTrimmed(cmd.params["scale"].toString().toStdString());
+            if (sc == "plus9" || sc == "+9")
+                lm->setEbuScale(EbuScale::Plus9);
+            else if (sc == "plus18" || sc == "+18")
+                lm->setEbuScale(EbuScale::Plus18);
+            else
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange,
+                    "Invalid scale; expected plus9 or plus18");
+        }
+
+        if (hasRelative)
+        {
+            if (!cmd.params["relative"].isBool())
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType,
+                    "Parameter 'relative' expects a boolean");
+            }
+            lm->setRelativeMode(static_cast<bool>(cmd.params["relative"]));
+        }
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("bus", juce::String(*pfxOpt));
+        resObj->setProperty("gateState", juce::String(toString(lm->getGateState())));
+        resObj->setProperty("paused", lm->isPaused());
+        resObj->setProperty("scale", juce::String(toString(lm->getEbuScale())));
+        resObj->setProperty("relative", lm->isRelativeMode());
+        resObj->setProperty("lraLu", lm->getLoudnessRangeLu());
+        if (channel != nullptr)
+            resObj->setProperty("enabled", hasEnabled ? static_cast<bool>(cmd.params["enabled"]) : channel->isLoudnessEnabled());
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())), ackToken);
     }
 
     DSDCPResponse CommandDispatcher::doLimiterSet(const DSDCPCommand& cmd)

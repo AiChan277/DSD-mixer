@@ -87,7 +87,7 @@ and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`
 | `source.list`, `source.assign` | `ch` (1-based), `source` descriptor | sources: device pair (`device`), app (`app` / exe name), generator (`sine`/`noise`), `none`; `player` -> `5010` (`M7-06`), `virtual` -> `5010` (`M9-01`) |
 | `plugin.list`, `plugin.bypass`, `plugin.param` | `ch` (1-based), `slot` (1-based), `index`, `bypassed`/`value` | |
 | `route.set` | `from` (`ch.N` or N), `to` (`out.M` or M), optional `enabled`, `level`, `pre`, `pan` | replaces v1 `route.*` |
-| `loudness.reset`, `loudness.target` | `bus` (`out.M`, `master`, `mtx.M`), `target` (LUFS) | resets or sets bus loudness target |
+| `loudness.reset`, `loudness.target`, `loudness.control` | `bus` (`out.M`, `master`, `mtx.M`, `ch.N`), `target` (LUFS), `action` (`start`\|`pause`\|`reset`), optional `scale` (`plus9`\|`plus18`) & `relative` (`bool`) | resets, sets target, or controls EBU Mode gate/pause/scale (`SPEC_BROADCAST 3`); `"loudness"` events include `lraLu` and `gateState` |
 | `limiter.set` | `bus` (`out.M`, `master`, `mtx.M`), optional `enabled`, `ceiling`, `release` | updates bus true-peak limiter |
 | `duck.rule.set` | `rule` (1..4) and fields of SPEC_BROADCAST 12 (`enabled`, `trigger`, `targetMask`/`targets`, `thresholdDb`, `depthDb`, `attackMs`, `holdMs`, `releaseMs`) | updates auto-ducker rule |
 | `rec.start`, `rec.stop`, `rec.marker` | optional label | SPEC_BROADCAST 9 (returns `5010` naming `M6-07` until implemented) |

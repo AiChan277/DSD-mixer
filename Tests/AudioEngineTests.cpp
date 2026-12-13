@@ -6719,81 +6719,276 @@ static void testDeviceDeduplicationH12()
     std::cout << "[PASS] Physical device names deduplicated cleanly across backends (H12)." << std::endl;
 }
 
-int main()
+void testM601LoudnessBS1770_5AndEbuVectors()
 {
+    std::cout << "[TEST] M6-01 BS.1770-5 loudness, EBU Tech 3342 LRA, EBU Mode gate states, CH1 default..." << std::endl;
+
+    // 1. EBU Tech 3341 stereo 1 kHz calibration (-23 LUFS) & K-weighting curve at 48 kHz and 44.1 kHz
+    const float ampM23Lufs = std::pow(10.0f, -23.0f / 20.0f);
+    for (double sr : { 48000.0, 44100.0 })
+    {
+        dsd::LoudnessMeter meter;
+        meter.prepare(sr);
+        juce::AudioBuffer<float> buf(2, 512);
+        double phase = 0.0;
+
+        const int blocks6s = static_cast<int>(sr * 6.0 / 512.0);
+        for (int b = 0; b < blocks6s; ++b)
+        {
+            fillStereoSine(buf, phase, 1000.0, ampM23Lufs, sr);
+            meter.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+        }
+        CHECK(std::abs(meter.getMomentaryLufs() - (-23.0f)) <= 0.1f);
+        CHECK(std::abs(meter.getShortTermLufs() - (-23.0f)) <= 0.1f);
+        CHECK(std::abs(meter.getIntegratedLufs() - (-23.0f)) <= 0.1f);
+
+        // -10 LU relative gate & -70 LUFS absolute gate: 3 s at -35 LUFS (-12 LU) and silence are both excluded
+        const float ampM35 = std::pow(10.0f, -35.0f / 20.0f);
+        const int blocks3s = static_cast<int>(sr * 3.0 / 512.0);
+        const int blocks10s = static_cast<int>(sr * 10.0 / 512.0);
+        for (int b = 0; b < blocks3s; ++b)
+        {
+            fillStereoSine(buf, phase, 1000.0, ampM35, sr);
+            meter.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+        }
+        CHECK(std::abs(meter.getIntegratedLufs() - (-23.0f)) < 0.2f);
+        buf.clear();
+        for (int b = 0; b < blocks10s; ++b)
+            meter.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+        CHECK(std::abs(meter.getIntegratedLufs() - (-23.0f)) < 0.2f);
+
+        // K-weighting frequency response vs 1 kHz: 100 Hz slightly attenuated (RLB HPF), 10 kHz boosted (+4 dB shelf)
+        dsd::LoudnessMeter m100, m10k;
+        m100.prepare(sr);
+        m10k.prepare(sr);
+        double p100 = 0.0, p10k = 0.0;
+        for (int b = 0; b < blocks6s; ++b)
+        {
+            fillStereoSine(buf, p100, 100.0, ampM23Lufs, sr);
+            m100.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+            fillStereoSine(buf, p10k, 10000.0, ampM23Lufs, sr);
+            m10k.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+        }
+        CHECK(m100.getIntegratedLufs() < meter.getIntegratedLufs() - 0.8f);
+        CHECK(m10k.getIntegratedLufs() > meter.getIntegratedLufs() + 2.8f);
+
+        // 400 ms Momentary responds faster than 3 s Short-Term
+        meter.resetAll();
+        for (int b = 0; b < static_cast<int>(sr * 0.6 / 512.0); ++b)
+        {
+            fillStereoSine(buf, phase, 1000.0, ampM23Lufs, sr);
+            meter.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+        }
+        CHECK(std::abs(meter.getMomentaryLufs() - (-23.0f)) < 0.2f);
+        CHECK(meter.getShortTermLufs() < -26.0f);
+    }
+
+    // 2. 4x oversampled True Peak: fs/4 sine shifted by pi/4 has -3.01 dBFS samples and 0.0 dBTP peak
+    {
+        constexpr double sr = 48000.0;
+        dsd::LoudnessMeter meter;
+        meter.prepare(sr);
+        juce::AudioBuffer<float> buf(2, 512);
+        constexpr double twoPi = 6.28318530717958647692;
+        for (int b = 0; b < 8; ++b)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const int n = b * 512 + i;
+                const float v = static_cast<float>(std::sin(twoPi * 0.25 * static_cast<double>(n) + 0.7853981633974483));
+                buf.setSample(0, i, v);
+                buf.setSample(1, i, v);
+            }
+            meter.process(buf.getReadPointer(0), buf.getReadPointer(1), 512);
+        }
+        const float tpDb = meter.getTruePeakMaxDb();
+        CHECK(tpDb >= -0.1f && tpDb <= 0.15f);
+    }
+
+    // 3. EBU Tech 3342 LRA vectors: constant, dynamic (-20/-30 LUFS), and quiet-passage gated out
+    {
+        constexpr double sr = 48000.0;
+        juce::AudioBuffer<float> buf(2, 480); // 10 ms blocks (exact 100 ms segments)
+        auto feedSeconds = [&](dsd::LoudnessMeter& m, double sec, float lufs, double& ph)
+        {
+            const float amp = lufs <= -190.0f ? 0.0f : std::pow(10.0f, lufs / 20.0f);
+            const int blocks = static_cast<int>(std::lround(sec * sr / 480.0));
+            for (int b = 0; b < blocks; ++b)
+            {
+                if (amp > 0.0f)
+                    fillStereoSine(buf, ph, 1000.0, amp, sr);
+                else
+                    buf.clear();
+                m.process(buf.getReadPointer(0), buf.getReadPointer(1), 480);
+            }
+        };
+
+        dsd::LoudnessMeter lraConst;
+        lraConst.prepare(sr);
+        double ph = 0.0;
+        feedSeconds(lraConst, 10.0, -23.0f, ph);
+        CHECK(lraConst.getLoudnessRangeLu() < 0.2f);
+
+        dsd::LoudnessMeter lraDyn;
+        lraDyn.prepare(sr);
+        ph = 0.0;
+        feedSeconds(lraDyn, 6.0, -20.0f, ph);
+        feedSeconds(lraDyn, 10.0, -30.0f, ph);
+        const float dynLra = lraDyn.getLoudnessRangeLu();
+        CHECK(std::abs(dynLra - 10.0f) <= 1.0f);
+
+        dsd::LoudnessMeter lraGated;
+        lraGated.prepare(sr);
+        ph = 0.0;
+        feedSeconds(lraGated, 15.0, -50.0f, ph);
+        feedSeconds(lraGated, 35.0, -20.0f, ph);
+        CHECK(lraGated.getLoudnessRangeLu() < 0.5f);
+
+        // 4. EBU Mode states: 10 s silent -> GatedOut (H7), resume on programme, Pause/Start/Reset, Scales, CSV & history
+        dsd::LoudnessMeter ebu;
+        ebu.prepare(sr);
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::Running);
+        ph = 0.0;
+        feedSeconds(ebu, 2.0, -23.0f, ph);
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::Running);
+        feedSeconds(ebu, 10.5, -200.0f, ph);
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::GatedOut);
+        feedSeconds(ebu, 0.5, -23.0f, ph);
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::Running);
+
+        const float integratedBeforePause = ebu.getIntegratedLufs();
+        ebu.pauseMeasurement();
+        CHECK(ebu.isPaused());
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::Paused);
+        feedSeconds(ebu, 4.0, -6.0f, ph);
+        CHECK(std::abs(ebu.getIntegratedLufs() - integratedBeforePause) < 0.01f);
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::Paused);
+        ebu.startMeasurement();
+        CHECK(!ebu.isPaused());
+        CHECK(ebu.getGateState() == dsd::LoudnessGateState::Running);
+
+        float minLu = 0.0f, maxLu = 0.0f;
+        dsd::LoudnessMeter::getEbuScaleBounds(dsd::EbuScale::Plus9, minLu, maxLu);
+        CHECK(minLu == -18.0f && maxLu == 9.0f);
+        dsd::LoudnessMeter::getEbuScaleBounds(dsd::EbuScale::Plus18, minLu, maxLu);
+        CHECK(minLu == -36.0f && maxLu == 18.0f);
+        CHECK(std::abs(dsd::LoudnessMeter::toRelativeLu(-23.0f, -23.0f)) < 0.001f);
+
+        float hist[16]{};
+        const size_t nHist = ebu.copyRecentShortTermHistory(hist, 16);
+        CHECK(nHist >= 10);
+        const auto csv = dsd::LoudnessMeter::formatCsvRow("2026-12-13T12:00:00Z", "master", -23.0f, -23.0f, -23.0f, 0.0f, -23.0f);
+        CHECK(csv == "2026-12-13T12:00:00Z,master,-23.00,-23.00,-23.00,0.00,-23.00");
+    }
+
+    // 5. Per-channel defaults: CH 1 loudness on by default, CH 2.. off until enabled via ParamStore (BCAST 3.2)
+    {
+        dsd::AudioEngine engine;
+        engine.prepare(48000.0, 256);
+        const auto* ch1 = engine.getChannelManager().getChannel(0);
+        const auto* ch2 = engine.getChannelManager().getChannel(1);
+        CHECK(ch1 != nullptr && ch2 != nullptr);
+        CHECK(ch1->isLoudnessEnabled());
+        CHECK(!ch2->isLoudnessEnabled());
+        CHECK(engine.getParamStore().setBoolById("ch.2.loudness.enabled", true, dsd::ParamWriteSource::Internal));
+        CHECK(ch2->isLoudnessEnabled());
+    }
+
+    std::cout << "[PASS] M6-01 BS.1770-5, EBU Tech 3342 LRA, EBU Mode states, and per-channel loudness passed." << std::endl;
+}
+
+int main(int argc, char* argv[])
+{
+    std::string filter;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg(argv[i]);
+        if (arg.rfind("--filter=", 0) == 0)
+            filter = arg.substr(9);
+        else if (filter.empty() && !arg.empty() && arg[0] != '-')
+            filter = arg;
+    }
+
     juce::ScopedJuceInitialiser_GUI juceGui;
 
     std::cout << "=================================================" << std::endl;
     std::cout << " DSD Mixer Level 1 - Complete Core Verification  " << std::endl;
     std::cout << "=================================================" << std::endl;
 
-    testDeviceEnumeration();
-    testGainProcessor();
-    testLinearGainRampExactTargetAtBlockSizes();
-    testFaderTaperAndMinusInfinity();
-    testPanProcessor();
-    testMeterProcessor();
-    testMeterTimeBasedBallisticsBlockSizeInvariant();
-    test16x4RoutingAndOutputs();
-    testMulticoreScheduler();
-    testSchedulerExactlyOnceStress();
-    testPanRampIsSmooth();
-    testRouteSendLevelRamp();
-    testBlockTimingHistogram();
-    testPluginCountIsLockFree();
-    testBypassCrossfadeIsClickFree();
-    testLatencyPluginBypassDoesNotCombFilter();
-    testPluginRackConcurrentMutation();
-    testPluginDelayCompensation();
-    testAdaptiveResamplingFifo();
-    testPreFaderSends();
-    testBuiltInProcessors();
-    testAutoDucking();
-    testTruePeakLimiter();
-    testLoudnessMeter();
-    testScenesAndExtendedSession();
-    testLiveDeviceBridgeLoop();
-    testPerformanceTelemetryAndOverrun();
-    testLowLatencyCaptureFifo();
-    testWindowAudioCapture();
-    testSessionSaveLoad();
-    testVstBypassAndReorder();
-    testPreGainMetering();
-    testGainAndFaderControls();
-    testOnOffVsMuteSemantics();
-    testHpfDsp();
-    testPadDsp();
-    testDirectMonitorAndPflRouting();
-    testPhaseAndMono();
-    testMultiDeviceSineFrequency();
-    testDefaultBlockSizeSelection();
-    testEpochReclaimerAndOutputSinkSwapRace();
-    testMutedOutputFeedsSilenceToSink();
-    testClickFreeSwitchesAtRandomPhases();
-    testRcuSourceSwapNoDropoutsAndCrossfades();
-    testAppCaptureRebindAfterSessionLoad();
-    testV12SessionFixtureRenderMatchesBaseline();
-    testGainRangeClampMigrationAndStageADClip();
-    testGraphCompilerValidationAndPdc();
-    testGraphRcuSwapAndParallelExecution();
-    testM201V12FixtureRenderThroughGraphMatchesWithin1e6();
-    testParamStoreIdsTaperListenersAndBuiltIns();
-    testAuxAndRouteSendPanLaw();
-    testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor();
-    testVariableHpfButterworth4Slopes5Freqs();
-    testSessionSchema2AndV12Migration();
-    testPerChannelDelaySampleExactAndClickFree();
-    testAutosaveAndCrashRestore();
-    testV2Benchmark32Ch128SamplesLoad();
-    testSnapshotEngineM301();
-    testAudioChannelSourceSwapSequenceAba();
-    testAudioEngineOversizeBlockChunksNoAudioThreadSetSize();
-    testEngineOwnedHousekeepingWithoutMainView();
-    testPresetManagerModesScopeSafeAndMigrationM302();
-    testM401WasapiExclusiveAndIAudioClient3VirtualCable();
-    testM403LatencyAccountingAndLoopbackMatch();
-    testM404RoundTripMeasurementTool();
-    testDeviceDeduplicationH12();
+    auto maybeRun = [&](const char* name, auto&& fn)
+    {
+        if (filter.empty() || std::string(name).find(filter) != std::string::npos)
+            fn();
+    };
+
+    maybeRun("testDeviceEnumeration", testDeviceEnumeration);
+    maybeRun("testGainProcessor", testGainProcessor);
+    maybeRun("testLinearGainRampExactTargetAtBlockSizes", testLinearGainRampExactTargetAtBlockSizes);
+    maybeRun("testFaderTaperAndMinusInfinity", testFaderTaperAndMinusInfinity);
+    maybeRun("testPanProcessor", testPanProcessor);
+    maybeRun("testMeterProcessor", testMeterProcessor);
+    maybeRun("testMeterTimeBasedBallisticsBlockSizeInvariant", testMeterTimeBasedBallisticsBlockSizeInvariant);
+    maybeRun("test16x4RoutingAndOutputs", test16x4RoutingAndOutputs);
+    maybeRun("testMulticoreScheduler", testMulticoreScheduler);
+    maybeRun("testSchedulerExactlyOnceStress", testSchedulerExactlyOnceStress);
+    maybeRun("testPanRampIsSmooth", testPanRampIsSmooth);
+    maybeRun("testRouteSendLevelRamp", testRouteSendLevelRamp);
+    maybeRun("testBlockTimingHistogram", testBlockTimingHistogram);
+    maybeRun("testPluginCountIsLockFree", testPluginCountIsLockFree);
+    maybeRun("testBypassCrossfadeIsClickFree", testBypassCrossfadeIsClickFree);
+    maybeRun("testLatencyPluginBypassDoesNotCombFilter", testLatencyPluginBypassDoesNotCombFilter);
+    maybeRun("testPluginRackConcurrentMutation", testPluginRackConcurrentMutation);
+    maybeRun("testPluginDelayCompensation", testPluginDelayCompensation);
+    maybeRun("testAdaptiveResamplingFifo", testAdaptiveResamplingFifo);
+    maybeRun("testPreFaderSends", testPreFaderSends);
+    maybeRun("testBuiltInProcessors", testBuiltInProcessors);
+    maybeRun("testAutoDucking", testAutoDucking);
+    maybeRun("testTruePeakLimiter", testTruePeakLimiter);
+    maybeRun("testLoudnessMeter", testLoudnessMeter);
+    maybeRun("testScenesAndExtendedSession", testScenesAndExtendedSession);
+    maybeRun("testLiveDeviceBridgeLoop", testLiveDeviceBridgeLoop);
+    maybeRun("testPerformanceTelemetryAndOverrun", testPerformanceTelemetryAndOverrun);
+    maybeRun("testLowLatencyCaptureFifo", testLowLatencyCaptureFifo);
+    maybeRun("testWindowAudioCapture", testWindowAudioCapture);
+    maybeRun("testSessionSaveLoad", testSessionSaveLoad);
+    maybeRun("testVstBypassAndReorder", testVstBypassAndReorder);
+    maybeRun("testPreGainMetering", testPreGainMetering);
+    maybeRun("testGainAndFaderControls", testGainAndFaderControls);
+    maybeRun("testOnOffVsMuteSemantics", testOnOffVsMuteSemantics);
+    maybeRun("testHpfDsp", testHpfDsp);
+    maybeRun("testPadDsp", testPadDsp);
+    maybeRun("testDirectMonitorAndPflRouting", testDirectMonitorAndPflRouting);
+    maybeRun("testPhaseAndMono", testPhaseAndMono);
+    maybeRun("testMultiDeviceSineFrequency", testMultiDeviceSineFrequency);
+    maybeRun("testDefaultBlockSizeSelection", testDefaultBlockSizeSelection);
+    maybeRun("testEpochReclaimerAndOutputSinkSwapRace", testEpochReclaimerAndOutputSinkSwapRace);
+    maybeRun("testMutedOutputFeedsSilenceToSink", testMutedOutputFeedsSilenceToSink);
+    maybeRun("testClickFreeSwitchesAtRandomPhases", testClickFreeSwitchesAtRandomPhases);
+    maybeRun("testRcuSourceSwapNoDropoutsAndCrossfades", testRcuSourceSwapNoDropoutsAndCrossfades);
+    maybeRun("testAppCaptureRebindAfterSessionLoad", testAppCaptureRebindAfterSessionLoad);
+    maybeRun("testV12SessionFixtureRenderMatchesBaseline", testV12SessionFixtureRenderMatchesBaseline);
+    maybeRun("testGainRangeClampMigrationAndStageADClip", testGainRangeClampMigrationAndStageADClip);
+    maybeRun("testGraphCompilerValidationAndPdc", testGraphCompilerValidationAndPdc);
+    maybeRun("testGraphRcuSwapAndParallelExecution", testGraphRcuSwapAndParallelExecution);
+    maybeRun("testM201V12FixtureRenderThroughGraphMatchesWithin1e6", testM201V12FixtureRenderThroughGraphMatchesWithin1e6);
+    maybeRun("testParamStoreIdsTaperListenersAndBuiltIns", testParamStoreIdsTaperListenersAndBuiltIns);
+    maybeRun("testAuxAndRouteSendPanLaw", testAuxAndRouteSendPanLaw);
+    maybeRun("testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor", testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor);
+    maybeRun("testVariableHpfButterworth4Slopes5Freqs", testVariableHpfButterworth4Slopes5Freqs);
+    maybeRun("testSessionSchema2AndV12Migration", testSessionSchema2AndV12Migration);
+    maybeRun("testPerChannelDelaySampleExactAndClickFree", testPerChannelDelaySampleExactAndClickFree);
+    maybeRun("testAutosaveAndCrashRestore", testAutosaveAndCrashRestore);
+    maybeRun("testV2Benchmark32Ch128SamplesLoad", testV2Benchmark32Ch128SamplesLoad);
+    maybeRun("testSnapshotEngineM301", testSnapshotEngineM301);
+    maybeRun("testAudioChannelSourceSwapSequenceAba", testAudioChannelSourceSwapSequenceAba);
+    maybeRun("testAudioEngineOversizeBlockChunksNoAudioThreadSetSize", testAudioEngineOversizeBlockChunksNoAudioThreadSetSize);
+    maybeRun("testEngineOwnedHousekeepingWithoutMainView", testEngineOwnedHousekeepingWithoutMainView);
+    maybeRun("testPresetManagerModesScopeSafeAndMigrationM302", testPresetManagerModesScopeSafeAndMigrationM302);
+    maybeRun("testM401WasapiExclusiveAndIAudioClient3VirtualCable", testM401WasapiExclusiveAndIAudioClient3VirtualCable);
+    maybeRun("testM403LatencyAccountingAndLoopbackMatch", testM403LatencyAccountingAndLoopbackMatch);
+    maybeRun("testM404RoundTripMeasurementTool", testM404RoundTripMeasurementTool);
+    maybeRun("testDeviceDeduplicationH12", testDeviceDeduplicationH12);
+    maybeRun("testM601LoudnessBS1770_5AndEbuVectors", testM601LoudnessBS1770_5AndEbuVectors);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

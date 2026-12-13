@@ -78,10 +78,11 @@ namespace dsd::control
         DSDCPResponse doPluginList    (const DSDCPCommand& cmd);
         DSDCPResponse doPluginBypass  (const DSDCPCommand& cmd);
         DSDCPResponse doPluginParam   (const DSDCPCommand& cmd);
-        DSDCPResponse doRouteSet      (const DSDCPCommand& cmd);
-        DSDCPResponse doLoudnessReset (const DSDCPCommand& cmd);
-        DSDCPResponse doLoudnessTarget(const DSDCPCommand& cmd);
-        DSDCPResponse doLimiterSet    (const DSDCPCommand& cmd);
+        DSDCPResponse doRouteSet       (const DSDCPCommand& cmd);
+        DSDCPResponse doLoudnessReset  (const DSDCPCommand& cmd);
+        DSDCPResponse doLoudnessTarget (const DSDCPCommand& cmd);
+        DSDCPResponse doLoudnessControl(const DSDCPCommand& cmd);
+        DSDCPResponse doLimiterSet     (const DSDCPCommand& cmd);
         DSDCPResponse doDuckRuleSet   (const DSDCPCommand& cmd);
         DSDCPResponse doSystemInfo    (const DSDCPCommand& cmd);
         DSDCPResponse doNotImplemented(const DSDCPCommand& cmd, const char* owningTask);
