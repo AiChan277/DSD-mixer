@@ -307,6 +307,10 @@ namespace dsd
     MonitorBusNode::MonitorBusNode(int monitorIndex)
         : index(monitorIndex)
     {
+        // Headphone / monitor ear protection limiter at -6 dBFS by default (SPEC_BROADCAST 6).
+        hpLimiter.setEnabled(true);
+        hpLimiter.setCeilingDb(-6.0f);
+        hpLimiter.setReleaseMs(100.0f);
     }
 
     void MonitorBusNode::prepare(double sampleRate, int maxBlockSize)
@@ -334,6 +338,7 @@ namespace dsd
         phaseRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
         phaseRamp.reset(phaseCheck.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
 
+        hpLimiter.prepare(safeRate);
         meterProcessor.prepare(safeRate);
     }
 
@@ -345,6 +350,11 @@ namespace dsd
 
     void MonitorBusNode::processMonitor(const MixBusNode* selectedBus,
                                         const ChannelManager& channels,
+                                        const juce::AudioBuffer<float>* externalInputBuf,
+                                        const juce::AudioBuffer<float>* oscBuffer,
+                                        bool oscToMonitor,
+                                        bool talkbackDimActive,
+                                        bool sipEnabled,
                                         int numSamples)
     {
         const int safeSamples = std::min(numSamples, busBuffer.getNumSamples());
@@ -354,22 +364,55 @@ namespace dsd
         numSamples = safeSamples;
         busBuffer.clear(0, numSamples);
 
-        if (selectedBus != nullptr && selectedBus->getBuffer().getNumSamples() >= numSamples)
+        if (getSourceKind() == SourceKind::External)
+        {
+            if (externalInputBuf != nullptr && externalInputBuf->getNumSamples() >= numSamples && externalInputBuf->getNumChannels() > 0)
+            {
+                const int pair = std::clamp(extInputPair.load(std::memory_order_relaxed), 0, 15);
+                const int chL = std::min(pair * 2, externalInputBuf->getNumChannels() - 1);
+                const int chR = std::min(chL + 1, externalInputBuf->getNumChannels() - 1);
+                busBuffer.copyFrom(0, 0, externalInputBuf->getReadPointer(chL), numSamples);
+                busBuffer.copyFrom(1, 0, externalInputBuf->getReadPointer(chR), numSamples);
+            }
+        }
+        else if (selectedBus != nullptr && selectedBus->getBuffer().getNumSamples() >= numSamples)
         {
             busBuffer.copyFrom(0, 0, selectedBus->getBuffer().getReadPointer(0), numSamples);
             busBuffer.copyFrom(1, 0, selectedBus->getBuffer().getReadPointer(1), numSamples);
         }
 
-        // BCAST 6: PFL adds pre-fader listen signals into the monitor sum at PFL level
-        const float pflGain = GainProcessor::dbToLinear(pflLevelDb.load(std::memory_order_relaxed));
-        float* dL = busBuffer.getWritePointer(0);
-        float* dR = busBuffer.getWritePointer(1);
         const int numCh = channels.getNumChannels();
+        bool anyListenActive = false;
         for (int c = 0; c < numCh; ++c)
         {
             if (const auto* ch = channels.getChannel(c))
             {
-                if (ch->getPfl() && ch->getPflBuffer().getNumSamples() >= numSamples)
+                if (ch->getPfl() || ch->getAfl() || (!sipEnabled && ch->getSolo()))
+                {
+                    anyListenActive = true;
+                    break;
+                }
+            }
+        }
+
+        // Optional PFL/AFL dim on background program bed without muting it (D5).
+        if (anyListenActive && pflDimEnabled.load(std::memory_order_relaxed))
+        {
+            const float bgGain = GainProcessor::dbToLinear(dimDb.load(std::memory_order_relaxed));
+            busBuffer.applyGain(0, 0, numSamples, bgGain);
+            busBuffer.applyGain(1, 0, numSamples, bgGain);
+        }
+
+        // BCAST 6 & D5/D6: PFL, AFL, and non-SIP Solo add to the monitor mix (never replacing it).
+        const float pflGain = GainProcessor::dbToLinear(pflLevelDb.load(std::memory_order_relaxed));
+        float* dL = busBuffer.getWritePointer(0);
+        float* dR = busBuffer.getWritePointer(1);
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (const auto* ch = channels.getChannel(c))
+            {
+                const bool usePfl = ch->getPfl() || (!sipEnabled && ch->getSolo());
+                if (usePfl && ch->getPflBuffer().getNumSamples() >= numSamples)
                 {
                     const float* sL = ch->getPflBuffer().getReadPointer(0);
                     const float* sR = ch->getPflBuffer().getReadPointer(1);
@@ -379,7 +422,23 @@ namespace dsd
                         dR[s] += sR[s] * pflGain;
                     }
                 }
+                if (ch->getAfl() && ch->getDmBuffer().getNumSamples() >= numSamples)
+                {
+                    const float* sL = ch->getDmBuffer().getReadPointer(0);
+                    const float* sR = ch->getDmBuffer().getReadPointer(1);
+                    for (int s = 0; s < numSamples; ++s)
+                    {
+                        dL[s] += sL[s] * pflGain;
+                        dR[s] += sR[s] * pflGain;
+                    }
+                }
             }
+        }
+
+        if (oscToMonitor && oscBuffer != nullptr && oscBuffer->getNumSamples() >= numSamples && oscBuffer->getNumChannels() >= 2)
+        {
+            busBuffer.addFrom(0, 0, *oscBuffer, 0, 0, numSamples);
+            busBuffer.addFrom(1, 0, *oscBuffer, 1, 0, numSamples);
         }
 
         monoRamp.setTarget(mono.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
@@ -416,7 +475,7 @@ namespace dsd
         }
 
         const uint32_t lGen = levelRampTarget.writeGen.load(std::memory_order_acquire);
-        const bool dimOn = dimEnabled.load(std::memory_order_relaxed);
+        const bool dimOn = dimEnabled.load(std::memory_order_relaxed) || talkbackDimActive;
         const float dimAtten = dimDb.load(std::memory_order_relaxed);
         if (lGen != lastLevelRampGen || dimOn != lastDimEnabled || std::abs(dimAtten - lastDimDb) > 1.0e-5f)
         {
@@ -449,6 +508,8 @@ namespace dsd
         {
             busBuffer.clear(0, numSamples);
         }
+
+        hpLimiter.process(dL, dR, numSamples);
 
         meterProcessor.processBlock(busBuffer.getReadPointer(0),
                                     busBuffer.getReadPointer(1),
@@ -518,12 +579,19 @@ namespace dsd
 
     void MixerBusBank::prepare(double sampleRate, int maxBlockSize)
     {
-        for (auto& g : groups)   if (g) g->prepare(sampleRate, maxBlockSize);
-        for (auto& a : auxes)    if (a) a->prepare(sampleRate, maxBlockSize);
-        for (auto& m : masters)  if (m) m->prepare(sampleRate, maxBlockSize);
-        for (auto& x : matrices) if (x) x->prepare(sampleRate, maxBlockSize);
-        for (auto& n : monitors) if (n) n->prepare(sampleRate, maxBlockSize);
-        for (auto& mm : mixMinusNodes) mm.prepare(sampleRate, maxBlockSize);
+        const double safeRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
+        const int safeBlock = std::max(512, maxBlockSize);
+        oscSampleRate = safeRate;
+        oscPhase = 0.0;
+        oscBuffer.setSize(2, safeBlock, false, true, true);
+        oscBuffer.clear();
+
+        for (auto& g : groups)   if (g) g->prepare(safeRate, maxBlockSize);
+        for (auto& a : auxes)    if (a) a->prepare(safeRate, maxBlockSize);
+        for (auto& m : masters)  if (m) m->prepare(safeRate, maxBlockSize);
+        for (auto& x : matrices) if (x) x->prepare(safeRate, maxBlockSize);
+        for (auto& n : monitors) if (n) n->prepare(safeRate, maxBlockSize);
+        for (auto& mm : mixMinusNodes) mm.prepare(safeRate, maxBlockSize);
 
         for (auto& row : channelAuxRamps)
             for (auto& cell : row)
@@ -549,6 +617,121 @@ namespace dsd
         for (auto& x : matrices) if (x) x->releaseResources();
         for (auto& n : monitors) if (n) n->releaseResources();
         for (auto& mm : mixMinusNodes) mm.releaseResources();
+        oscBuffer.setSize(0, 0);
+    }
+
+    namespace
+    {
+        bool isRecordOutputName(const std::string& name) noexcept
+        {
+            if (name.size() < 3)
+                return false;
+            for (size_t i = 0; i + 2 < name.size(); ++i)
+            {
+                const char c0 = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
+                const char c1 = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i + 1])));
+                const char c2 = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i + 2])));
+                if (c0 == 'r' && c1 == 'e' && c2 == 'c')
+                    return true;
+            }
+            return false;
+        }
+    } // namespace
+
+    void MixerBusBank::setOscillatorMode(int modeInt) noexcept
+    {
+        const int clamped = std::clamp(modeInt, 0, 3);
+        oscMode.store(clamped, std::memory_order_relaxed);
+        if (clamped == static_cast<int>(OscillatorMode::Slate))
+            triggerSlate(10.0);
+        else
+            slateSamplesRemaining.store(0, std::memory_order_relaxed);
+    }
+
+    void MixerBusBank::triggerSlate(double durationSec) noexcept
+    {
+        const int64_t samples = std::max<int64_t>(0, std::llround(std::clamp(durationSec, 0.1, 30.0) * oscSampleRate));
+        oscMode.store(static_cast<int>(OscillatorMode::Slate), std::memory_order_relaxed);
+        slateSamplesRemaining.store(samples, std::memory_order_relaxed);
+    }
+
+    void MixerBusBank::processOscillatorBlock(const ChannelManager& channels, int numSamples) noexcept
+    {
+        const int safeN = std::min(numSamples, oscBuffer.getNumSamples());
+        if (safeN <= 0 || oscBuffer.getNumChannels() < 2)
+            return;
+
+        const int mode = oscMode.load(std::memory_order_relaxed);
+        if (mode == static_cast<int>(OscillatorMode::Off))
+        {
+            oscBuffer.clear(0, safeN);
+            return;
+        }
+
+        if (mode == static_cast<int>(OscillatorMode::Slate))
+        {
+            int64_t rem = slateSamplesRemaining.load(std::memory_order_relaxed);
+            if (rem <= 0)
+            {
+                oscBuffer.clear(0, safeN);
+                oscMode.store(static_cast<int>(OscillatorMode::Off), std::memory_order_relaxed);
+                return;
+            }
+            const int activeN = static_cast<int>(std::min<int64_t>(rem, safeN));
+            oscBuffer.clear(0, safeN);
+            const auto* tbCh = channels.getChannel(talkbackMicCh.load(std::memory_order_relaxed));
+            if (tbCh != nullptr && tbCh->getPflBuffer().getNumSamples() >= activeN && tbCh->getPflBuffer().getNumChannels() >= 2)
+            {
+                const float tbGain = GainProcessor::dbToLinear(talkbackLevelDb.load(std::memory_order_relaxed));
+                oscBuffer.copyFrom(0, 0, tbCh->getPflBuffer(), 0, 0, activeN);
+                oscBuffer.copyFrom(1, 0, tbCh->getPflBuffer(), 1, 0, activeN);
+                oscBuffer.applyGain(0, 0, activeN, tbGain);
+                oscBuffer.applyGain(1, 0, activeN, tbGain);
+            }
+            rem -= activeN;
+            slateSamplesRemaining.store(rem, std::memory_order_relaxed);
+            if (rem <= 0)
+                oscMode.store(static_cast<int>(OscillatorMode::Off), std::memory_order_relaxed);
+            return;
+        }
+
+        const float amp = GainProcessor::dbToLinear(oscLevelDb.load(std::memory_order_relaxed));
+        float* dL = oscBuffer.getWritePointer(0);
+        float* dR = oscBuffer.getWritePointer(1);
+
+        if (mode == static_cast<int>(OscillatorMode::Sine))
+        {
+            const double twoPi = 6.28318530717958647692;
+            const double inc = twoPi * static_cast<double>(oscFreqHz.load(std::memory_order_relaxed)) / oscSampleRate;
+            for (int i = 0; i < safeN; ++i)
+            {
+                const float v = amp * static_cast<float>(std::sin(oscPhase));
+                dL[i] = v;
+                dR[i] = v;
+                oscPhase += inc;
+                if (oscPhase >= twoPi)
+                    oscPhase -= twoPi;
+            }
+        }
+        else // PinkNoise (Paul Kellet deterministic generator, scaled so RMS matches -3.01 dB of peak amp or target dBFS)
+        {
+            for (int i = 0; i < safeN; ++i)
+            {
+                oscRng = oscRng * 6364136223846793005ULL + 1442695040888963407ULL;
+                const double white = (static_cast<double>(oscRng >> 33) / 1073741824.0) - 1.0;
+                pinkB0 = 0.99886 * pinkB0 + white * 0.0555179;
+                pinkB1 = 0.99332 * pinkB1 + white * 0.0750759;
+                pinkB2 = 0.96900 * pinkB2 + white * 0.1538520;
+                pinkB3 = 0.86650 * pinkB3 + white * 0.3104856;
+                pinkB4 = 0.55000 * pinkB4 + white * 0.5329522;
+                pinkB5 = -0.7616 * pinkB5 - white * 0.0168980;
+                const double pinkRaw = (pinkB0 + pinkB1 + pinkB2 + pinkB3 + pinkB4 + pinkB5 + pinkB6 + white * 0.5362) * 0.18;
+                pinkB6 = white * 0.115926;
+                const float v = static_cast<float>(std::clamp(pinkRaw * static_cast<double>(amp), -1.0, 1.0));
+                dL[i] = v;
+                dR[i] = v;
+            }
+        }
     }
 
     MixBusNode* MixerBusBank::getGroup(int i) noexcept { return (i >= 0 && i < getNumGroups()) ? groups[static_cast<size_t>(i)].get() : nullptr; }
@@ -791,6 +974,21 @@ namespace dsd
             }
         }
 
+        if (talkbackOn.load(std::memory_order_relaxed)
+            && ((talkbackToAuxMask.load(std::memory_order_relaxed) & (1u << static_cast<unsigned>(auxIdx))) != 0u))
+        {
+            if (const auto* tbCh = channels.getChannel(talkbackMicCh.load(std::memory_order_relaxed)))
+            {
+                const int safeTb = std::min({ numSamples, aux->getBuffer().getNumSamples(), tbCh->getPflBuffer().getNumSamples() });
+                if (safeTb > 0 && tbCh->getPflBuffer().getNumChannels() >= 2)
+                {
+                    const float tbGain = GainProcessor::dbToLinear(talkbackLevelDb.load(std::memory_order_relaxed));
+                    aux->getBuffer().addFrom(0, 0, tbCh->getPflBuffer(), 0, 0, safeTb, tbGain);
+                    aux->getBuffer().addFrom(1, 0, tbCh->getPflBuffer(), 1, 0, safeTb, tbGain);
+                }
+            }
+        }
+
         aux->processBlock(numSamples);
     }
 
@@ -820,6 +1018,14 @@ namespace dsd
                         mst->accumulateBuffer(ch->getOutputBuffer(), numSamples);
                 }
             }
+        }
+
+        const int om = oscMode.load(std::memory_order_relaxed);
+        const int od = oscDest.load(std::memory_order_relaxed);
+        if ((om == static_cast<int>(OscillatorMode::Sine) || om == static_cast<int>(OscillatorMode::PinkNoise))
+            && (od == 1 || od == 2))
+        {
+            mst->accumulateBuffer(oscBuffer, numSamples);
         }
 
         mst->processBlock(numSamples);
@@ -878,7 +1084,11 @@ namespace dsd
         mtx->processBlock(numSamples);
     }
 
-    void MixerBusBank::processMonitorNode(int monIdx, const ChannelManager& channels, int numSamples) noexcept
+    void MixerBusBank::processMonitorNode(int monIdx,
+                                          const ChannelManager& channels,
+                                          const juce::AudioBuffer<float>* externalInputBuf,
+                                          bool sipEnabled,
+                                          int numSamples) noexcept
     {
         auto* mon = getMonitor(monIdx);
         if (mon == nullptr || numSamples <= 0)
@@ -896,8 +1106,16 @@ namespace dsd
             case MonitorBusNode::SourceKind::Aux:
                 sel = getAux(mon->getSourceIndex());
                 break;
+            case MonitorBusNode::SourceKind::External:
+                sel = nullptr;
+                break;
         }
-        mon->processMonitor(sel, channels, numSamples);
+        const int om = oscMode.load(std::memory_order_relaxed);
+        const int od = oscDest.load(std::memory_order_relaxed);
+        const bool oscToMon = (om == static_cast<int>(OscillatorMode::Sine) || om == static_cast<int>(OscillatorMode::PinkNoise))
+                           && (od == 0 || od == 2);
+        const bool tbDim = talkbackOn.load(std::memory_order_relaxed) || isSlateActive();
+        mon->processMonitor(sel, channels, externalInputBuf, &oscBuffer, oscToMon, tbDim, sipEnabled, numSamples);
     }
 
     void MixerBusBank::processMixMinusNode(int guestChIdx,
@@ -1030,6 +1248,24 @@ namespace dsd
             }
         }
 
+        if (talkbackOn.load(std::memory_order_relaxed)
+            && talkbackToGuests.load(std::memory_order_relaxed)
+            && guestCh->getMixMinusTalkbackEnabled())
+        {
+            const int tgt = talkbackTargetGuestCh.load(std::memory_order_relaxed);
+            if (tgt < 0 || tgt == guestChIdx)
+            {
+                if (const auto* tbCh = channels.getChannel(talkbackMicCh.load(std::memory_order_relaxed)))
+                {
+                    if (guestChIdx != talkbackMicCh.load(std::memory_order_relaxed))
+                    {
+                        const float tbGain = GainProcessor::dbToLinear(talkbackLevelDb.load(std::memory_order_relaxed));
+                        mm.accumulateScaled(tbCh->getPflBuffer(), tbGain, tbGain, safeN);
+                    }
+                }
+            }
+        }
+
         mm.applyReturnGainAndMute(safeN, guestCh->getMixMinusLevelDb(), guestCh->getMixMinusMute());
     }
 
@@ -1064,7 +1300,56 @@ namespace dsd
         }
     }
 
-    void MixerBusBank::routeV2ToOutputNode(int outIdx, OutputManager& outputs, int numSamples) noexcept
+    void MixerBusBank::applyBroadcastExtrasToOutput(int outIdx,
+                                                    OutputManager& outputs,
+                                                    const ChannelManager& channels,
+                                                    int numSamples) noexcept
+    {
+        auto* outBus = outputs.getOutput(outIdx);
+        if (outBus == nullptr || numSamples <= 0)
+            return;
+
+        const int safeN = std::min(numSamples, outBus->getBuffer().getNumSamples());
+        if (safeN <= 0 || outBus->getBuffer().getNumChannels() < 2)
+            return;
+
+        const bool isRecOut = (outIdx == 3) || isRecordOutputName(outBus->getName());
+        if (isRecOut)
+        {
+            if (talkbackOn.load(std::memory_order_relaxed) && talkbackToRecord.load(std::memory_order_relaxed))
+            {
+                if (const auto* tbCh = channels.getChannel(talkbackMicCh.load(std::memory_order_relaxed)))
+                {
+                    if (tbCh->getPflBuffer().getNumSamples() >= safeN && tbCh->getPflBuffer().getNumChannels() >= 2)
+                    {
+                        const float tbGain = GainProcessor::dbToLinear(talkbackLevelDb.load(std::memory_order_relaxed));
+                        outBus->getBuffer().addFrom(0, 0, tbCh->getPflBuffer(), 0, 0, safeN, tbGain);
+                        outBus->getBuffer().addFrom(1, 0, tbCh->getPflBuffer(), 1, 0, safeN, tbGain);
+                    }
+                }
+            }
+            if (oscMode.load(std::memory_order_relaxed) == static_cast<int>(OscillatorMode::Slate)
+                && oscBuffer.getNumSamples() >= safeN && oscBuffer.getNumChannels() >= 2)
+            {
+                outBus->getBuffer().addFrom(0, 0, oscBuffer, 0, 0, safeN);
+                outBus->getBuffer().addFrom(1, 0, oscBuffer, 1, 0, safeN);
+            }
+        }
+
+        const int om = oscMode.load(std::memory_order_relaxed);
+        if ((om == static_cast<int>(OscillatorMode::Sine) || om == static_cast<int>(OscillatorMode::PinkNoise))
+            && oscDest.load(std::memory_order_relaxed) == 2
+            && oscBuffer.getNumSamples() >= safeN && oscBuffer.getNumChannels() >= 2)
+        {
+            outBus->getBuffer().addFrom(0, 0, oscBuffer, 0, 0, safeN);
+            outBus->getBuffer().addFrom(1, 0, oscBuffer, 1, 0, safeN);
+        }
+    }
+
+    void MixerBusBank::routeV2ToOutputNode(int outIdx,
+                                           const ChannelManager& channels,
+                                           OutputManager& outputs,
+                                           int numSamples) noexcept
     {
         auto* outBus = outputs.getOutput(outIdx);
         if (outBus == nullptr || numSamples <= 0)
@@ -1100,6 +1385,7 @@ namespace dsd
         }
 
         accumulateMixMinusToOutput(outIdx, outputs, numSamples);
+        applyBroadcastExtrasToOutput(outIdx, outputs, channels, numSamples);
 
         outBus->processBlock(numSamples);
     }

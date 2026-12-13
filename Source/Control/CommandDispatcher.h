@@ -41,6 +41,7 @@ namespace dsd::control
         DSDCPResponse doChannelFader  (const DSDCPCommand& cmd);
         DSDCPResponse doChannelPan    (const DSDCPCommand& cmd);
         DSDCPResponse doChannelPfl    (const DSDCPCommand& cmd);
+        DSDCPResponse doChannelAfl    (const DSDCPCommand& cmd);
         DSDCPResponse doChannelDm     (const DSDCPCommand& cmd);
         DSDCPResponse doChannelSolo   (const DSDCPCommand& cmd);
         DSDCPResponse doChannelOn     (const DSDCPCommand& cmd);
@@ -85,6 +86,9 @@ namespace dsd::control
         DSDCPResponse doLimiterSet     (const DSDCPCommand& cmd);
         DSDCPResponse doMeterModeSet   (const DSDCPCommand& cmd);
         DSDCPResponse doMixMinusSet    (const DSDCPCommand& cmd);
+        DSDCPResponse doTalkbackSet    (const DSDCPCommand& cmd);
+        DSDCPResponse doMonitorSet     (const DSDCPCommand& cmd);
+        DSDCPResponse doOscillatorSet  (const DSDCPCommand& cmd);
         DSDCPResponse doDuckRuleSet   (const DSDCPCommand& cmd);
         DSDCPResponse doSystemInfo    (const DSDCPCommand& cmd);
         DSDCPResponse doNotImplemented(const DSDCPCommand& cmd, const char* owningTask);

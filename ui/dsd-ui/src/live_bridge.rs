@@ -467,12 +467,14 @@ fn handle_outgoing_command(
                 timeout,
             );
         }
+        ShellCommand::SetTalkback(on) => {
+            let _ = client.send_command("talkback.set", json!({ "on": on }), timeout);
+        }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
         | ShellCommand::Undo
         | ShellCommand::Redo
         | ShellCommand::SetSurfaceLock(_)
-        | ShellCommand::SetTalkback(_)
         | ShellCommand::ExportEventLogObs
         | ShellCommand::ExportEventLogCsv
         | ShellCommand::TogglePanel(_)

@@ -316,6 +316,14 @@ namespace dsd
             [this]() -> MainWindow* { return ensureMainWindowCreated(); },
             remoteOnlyModeActive);
         systemTray->setAudioEngine(audioEngine.get());
+        systemTray->setTalkbackAction(
+            [this]() -> bool { return audioEngine != nullptr && audioEngine->getBusBank().isTalkbackEnabled(); },
+            [this]() {
+                if (audioEngine == nullptr)
+                    return;
+                const bool next = !audioEngine->getBusBank().isTalkbackEnabled();
+                audioEngine->getParamStore().setBoolById("sys.talkback.on", next, ParamWriteSource::UI);
+            });
         if (mainWindow != nullptr)
         {
             mainWindow->setMinimizedToTrayCallback([this]() {

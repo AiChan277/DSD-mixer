@@ -28,6 +28,7 @@ namespace dsd
         bool hasAnySoloChannel() const noexcept;
         bool hasAnyDirectMonitorChannel() const noexcept;
         bool hasAnyPflChannel() const noexcept;
+        bool hasAnyAflChannel() const noexcept;
 
     private:
         std::vector<std::unique_ptr<AudioChannel>> channels;

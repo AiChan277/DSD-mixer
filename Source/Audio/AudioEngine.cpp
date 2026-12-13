@@ -24,6 +24,7 @@ namespace dsd
             bool anySolo{false};
             bool anyPfl{false};
             bool anyDirectMonitor{false};
+            bool sipEnabled{false};
         };
 
         void executeGraphStageTask(void* rawCtx, int taskIdx) noexcept
@@ -71,7 +72,11 @@ namespace dsd
 
                 case NodeType::Monitor:
                     if (ctx->busBank != nullptr)
-                        ctx->busBank->processMonitorNode(node.entityIndex, *ctx->channelManager, ctx->numSamples);
+                        ctx->busBank->processMonitorNode(node.entityIndex,
+                                                         *ctx->channelManager,
+                                                         ctx->tempInputBuffer,
+                                                         ctx->sipEnabled,
+                                                         ctx->numSamples);
                     break;
 
                 case NodeType::MixMinus:
@@ -86,7 +91,10 @@ namespace dsd
                 case NodeType::Output:
                     if (ctx->plan->usesExtendedBuses && ctx->busBank != nullptr)
                     {
-                        ctx->busBank->routeV2ToOutputNode(node.entityIndex, *ctx->outputManager, ctx->numSamples);
+                        ctx->busBank->routeV2ToOutputNode(node.entityIndex,
+                                                          *ctx->channelManager,
+                                                          *ctx->outputManager,
+                                                          ctx->numSamples);
                     }
                     else
                     {
@@ -97,9 +105,16 @@ namespace dsd
                             ctx->anySolo,
                             ctx->anyPfl,
                             ctx->anyDirectMonitor,
-                            ctx->numSamples);
+                            ctx->numSamples,
+                            ctx->sipEnabled);
                         if (ctx->busBank != nullptr)
+                        {
                             ctx->busBank->accumulateMixMinusToOutput(node.entityIndex, *ctx->outputManager, ctx->numSamples);
+                            ctx->busBank->applyBroadcastExtrasToOutput(node.entityIndex,
+                                                                       *ctx->outputManager,
+                                                                       *ctx->channelManager,
+                                                                       ctx->numSamples);
+                        }
                         if (auto* outBus = ctx->outputManager->getOutput(node.entityIndex))
                             outBus->processBlock(ctx->numSamples);
                     }
@@ -272,6 +287,7 @@ namespace dsd
                 bool anySolo = false;
                 bool anyPfl = false;
                 bool anyDirectMonitor = false;
+                const bool sipEnabled = isEffectiveSipEnabled();
 
                 for (const auto& stage : plan->stages)
                 {
@@ -288,6 +304,7 @@ namespace dsd
                         anySolo = channelManager.hasAnySoloChannel();
                         anyPfl = channelManager.hasAnyPflChannel();
                         anyDirectMonitor = channelManager.hasAnyDirectMonitorChannel();
+                        busBank.processOscillatorBlock(channelManager, safeChunk);
                         if (!plan->usesExtendedBuses)
                             busBank.processAllActiveMixMinusNodes(channelManager, &routingEngine, false, safeChunk);
                         autoDuckApplied = true;
@@ -304,7 +321,8 @@ namespace dsd
                         safeChunk,
                         anySolo,
                         anyPfl,
-                        anyDirectMonitor
+                        anyDirectMonitor,
+                        sipEnabled
                     };
                     dspScheduler.dispatchStageParallel(
                         static_cast<int>(stage.plannedNodeIndices.size()),
@@ -316,7 +334,8 @@ namespace dsd
                 if (!autoDuckApplied)
                 {
                     autoDucker.process(channelManager, safeChunk);
-                    routingEngine.routeChannelsToOutputs(channelManager, outputManager, safeChunk);
+                    busBank.processOscillatorBlock(channelManager, safeChunk);
+                    routingEngine.routeChannelsToOutputs(channelManager, outputManager, safeChunk, sipEnabled);
                     outputManager.processOutputs(safeChunk);
                 }
             }
@@ -324,7 +343,8 @@ namespace dsd
             {
                 dspScheduler.processChannelsParallel(channelManager, tempInputBuffer, safeChunk);
                 autoDucker.process(channelManager, safeChunk);
-                routingEngine.routeChannelsToOutputs(channelManager, outputManager, safeChunk);
+                busBank.processOscillatorBlock(channelManager, safeChunk);
+                routingEngine.routeChannelsToOutputs(channelManager, outputManager, safeChunk, isEffectiveSipEnabled());
                 outputManager.processOutputs(safeChunk);
             }
         }

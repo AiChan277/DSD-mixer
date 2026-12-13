@@ -76,7 +76,7 @@ namespace dsd
         {
             if (p)
             {
-                const int k = std::clamp(static_cast<int>(std::llround(v)), 0, 2);
+                const int k = std::clamp(static_cast<int>(std::llround(v)), 0, 3);
                 static_cast<MonitorBusNode*>(p)->setSourceKind(static_cast<MonitorBusNode::SourceKind>(k));
             }
         }
@@ -119,6 +119,28 @@ namespace dsd
         void applyChMmLevel(void* p, float v) noexcept        { static_cast<AudioChannel*>(p)->setMixMinusLevelDb(v); }
         void applyChMmMute(void* p, float v) noexcept         { static_cast<AudioChannel*>(p)->setMixMinusMute(v >= 0.5f); }
         void applyChMmTalkback(void* p, float v) noexcept     { static_cast<AudioChannel*>(p)->setMixMinusTalkbackEnabled(v >= 0.5f); }
+        void applyChAfl(void* p, float v) noexcept            { static_cast<AudioChannel*>(p)->setAfl(v >= 0.5f); }
+
+        void applyMonExtInput(void* p, float v) noexcept      { if (p) static_cast<MonitorBusNode*>(p)->setExternalInputPair(static_cast<int>(std::lround(v))); }
+        void applyMonPflDim(void* p, float v) noexcept        { if (p) static_cast<MonitorBusNode*>(p)->setPflDimEnabled(v >= 0.5f); }
+        void applyMonLimEn(void* p, float v) noexcept         { if (p) static_cast<MonitorBusNode*>(p)->getLimiter().setEnabled(v >= 0.5f); }
+        void applyMonLimCeil(void* p, float v) noexcept       { if (p) static_cast<MonitorBusNode*>(p)->getLimiter().setCeilingDb(v); }
+        void applyMonLimRel(void* p, float v) noexcept        { if (p) static_cast<MonitorBusNode*>(p)->getLimiter().setReleaseMs(v); }
+
+        void applySysSipAllowed(void* p, float v) noexcept    { static_cast<AudioEngine*>(p)->setSipAllowed(v >= 0.5f); }
+        void applySysLive(void* p, float v) noexcept          { static_cast<AudioEngine*>(p)->setLiveState(v >= 0.5f); }
+        void applyTbOn(void* p, float v) noexcept             { static_cast<MixerBusBank*>(p)->setTalkbackEnabled(v >= 0.5f); }
+        void applyTbMom(void* p, float v) noexcept            { static_cast<MixerBusBank*>(p)->setTalkbackMomentary(v >= 0.5f); }
+        void applyTbMicCh(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setTalkbackMicChannel(static_cast<int>(std::lround(v))); }
+        void applyTbLevel(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setTalkbackLevelDb(v); }
+        void applyTbToGuests(void* p, float v) noexcept       { static_cast<MixerBusBank*>(p)->setTalkbackToGuests(v >= 0.5f); }
+        void applyTbGuestCh(void* p, float v) noexcept        { static_cast<MixerBusBank*>(p)->setTalkbackTargetGuestChannel(static_cast<int>(std::lround(v))); }
+        void applyTbAuxMask(void* p, float v) noexcept        { static_cast<MixerBusBank*>(p)->setTalkbackToAuxMask(static_cast<uint32_t>(std::max(0.0f, std::round(v)))); }
+        void applyTbToRec(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setTalkbackToRecord(v >= 0.5f); }
+        void applyOscMode(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setOscillatorMode(static_cast<int>(std::lround(v))); }
+        void applyOscFreq(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setOscillatorFreqHz(v); }
+        void applyOscLevel(void* p, float v) noexcept         { static_cast<MixerBusBank*>(p)->setOscillatorLevelDb(v); }
+        void applyOscDest(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setOscillatorDest(static_cast<int>(std::lround(v))); }
 
         enum class BuiltInParamKind
         {
@@ -295,6 +317,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "mix_minus.level",         ParamType::Float,  MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB", ParamTaper::Fader, 5.0f, RecallClass::Mix, ch, &applyChMmLevel));
             store.registerParam(makeDesc(prefix + "mix_minus.mute",          ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix, ch, &applyChMmMute));
             store.registerParam(makeDesc(prefix + "mix_minus.talkback",      ParamType::Bool,   0.0f,  1.0f,  1.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, ch, &applyChMmTalkback));
+            store.registerParam(makeDesc(prefix + "afl",                     ParamType::Bool,   0.0f,  1.0f,  0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Mix, ch, &applyChAfl));
         }
 
         for (int o = 0; o < numOut; ++o)
@@ -393,9 +416,14 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "mono",         ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,     mon, &applyMonMono));
             store.registerParam(makeDesc(prefix + "phase_check",  ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 3.0f, RecallClass::Mix,     mon, &applyMonPhase));
             store.registerParam(makeDesc(prefix + "pfl_level",    ParamType::Float, MIN_FADER_DB, MAX_FADER_DB, 0.0f,  "dB",   ParamTaper::Fader,  5.0f, RecallClass::Mix,     mon, &applyMonPflLevel));
-            store.registerParam(makeDesc(prefix + "source_kind",  ParamType::Int,   0.0f,         2.0f,         0.0f,  "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, mon, &applyMonSrcKind));
-            store.registerParam(makeDesc(prefix + "source_index", ParamType::Int,   0.0f,         15.0f,        0.0f,  "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, mon, &applyMonSrcIdx));
-            store.registerParam(makeDesc(prefix + "meter.mode",   ParamType::Int,  -1.0f,         static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, mon, &applyMonMeterMode));
+            store.registerParam(makeDesc(prefix + "source_kind",     ParamType::Int,   0.0f,    3.0f,    0.0f,   "",     ParamTaper::Linear, 0.0f, RecallClass::Routing,    mon, &applyMonSrcKind));
+            store.registerParam(makeDesc(prefix + "source_index",    ParamType::Int,   0.0f,   15.0f,    0.0f,   "",     ParamTaper::Linear, 0.0f, RecallClass::Routing,    mon, &applyMonSrcIdx));
+            store.registerParam(makeDesc(prefix + "ext_input",       ParamType::Int,   0.0f,   15.0f,    0.0f,   "",     ParamTaper::Linear, 0.0f, RecallClass::Routing,    mon, &applyMonExtInput));
+            store.registerParam(makeDesc(prefix + "pfl_dim",         ParamType::Bool,  0.0f,    1.0f,    0.0f,   "bool", ParamTaper::Linear, 0.0f, RecallClass::System,     mon, &applyMonPflDim));
+            store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,    1.0f,    1.0f,   "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, mon, &applyMonLimEn));
+            store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,  0.0f,   -6.0f,   "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mon, &applyMonLimCeil));
+            store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float,  10.0f, 1000.0f, 100.0f,  "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, mon, &applyMonLimRel));
+            store.registerParam(makeDesc(prefix + "meter.mode",      ParamType::Int,  -1.0f,   static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, mon, &applyMonMeterMode));
         }
 
         for (int r = 0; r < AutoDucker::kMaxRules; ++r)
@@ -415,7 +443,23 @@ namespace dsd
 
         store.registerParam(makeDesc("sys.pdc.enabled",  ParamType::Bool,  0.0f, 1.0f,  0.0f,   "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysPdcEn));
         store.registerParam(makeDesc("sys.meter.mode",   ParamType::Int,   0.0f, static_cast<float>(kMaxMeterModeInt), 0.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysMeterMode));
-        store.registerParam(makeDesc("sys.meter.vu_ref", ParamType::Float, -24.0f, -12.0f, -18.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &engine, &applySysMeterVuRef));
+        store.registerParam(makeDesc("sys.meter.vu_ref",       ParamType::Float, -24.0f,  -12.0f, -18.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysMeterVuRef));
+        store.registerParam(makeDesc("sys.solo.sip_allowed", ParamType::Bool,    0.0f,    1.0f,   0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysSipAllowed));
+        store.registerParam(makeDesc("sys.live",             ParamType::Bool,    0.0f,    1.0f,   0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &engine,  &applySysLive));
+
+        store.registerParam(makeDesc("sys.talkback.on",          ParamType::Bool,   0.0f,     1.0f,    0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Mix,     &busBank, &applyTbOn));
+        store.registerParam(makeDesc("sys.talkback.momentary",   ParamType::Bool,   0.0f,     1.0f,    0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System,  &busBank, &applyTbMom));
+        store.registerParam(makeDesc("sys.talkback.mic_ch",      ParamType::Int,    0.0f,    31.0f,    0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, &busBank, &applyTbMicCh));
+        store.registerParam(makeDesc("sys.talkback.level",       ParamType::Float,  MIN_FADER_DB, MAX_FADER_DB, 0.0f, "dB", ParamTaper::Fader, 5.0f, RecallClass::Mix, &busBank, &applyTbLevel));
+        store.registerParam(makeDesc("sys.talkback.to_guests",   ParamType::Bool,   0.0f,     1.0f,    1.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, &busBank, &applyTbToGuests));
+        store.registerParam(makeDesc("sys.talkback.guest_ch",    ParamType::Int,   -1.0f,    31.0f,   -1.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, &busBank, &applyTbGuestCh));
+        store.registerParam(makeDesc("sys.talkback.to_aux_mask", ParamType::Int,    0.0f,   255.0f,    0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::Routing, &busBank, &applyTbAuxMask));
+        store.registerParam(makeDesc("sys.talkback.to_record",   ParamType::Bool,   0.0f,     1.0f,    0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Routing, &busBank, &applyTbToRec));
+
+        store.registerParam(makeDesc("sys.osc.mode",  ParamType::Int,    0.0f,     3.0f,     0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::System, &busBank, &applyOscMode));
+        store.registerParam(makeDesc("sys.osc.freq",  ParamType::Float, 20.0f, 20000.0f,  1000.0f, "Hz",   ParamTaper::LogFreq, 0.0f, RecallClass::System, &busBank, &applyOscFreq));
+        store.registerParam(makeDesc("sys.osc.level", ParamType::Float, MIN_FADER_DB, 0.0f, -18.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &busBank, &applyOscLevel));
+        store.registerParam(makeDesc("sys.osc.dest",  ParamType::Int,    0.0f,     2.0f,     0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::System, &busBank, &applyOscDest));
     }
 
     void syncParamStoreFromEngine(ParamStore& store, const AudioEngine& engine)
@@ -464,6 +508,7 @@ namespace dsd
             syncNum(prefix + "mix_minus.level",         ch->getMixMinusLevelDb());
             syncNum(prefix + "mix_minus.mute",          ch->getMixMinusMute() ? 1.0f : 0.0f);
             syncNum(prefix + "mix_minus.talkback",      ch->getMixMinusTalkbackEnabled() ? 1.0f : 0.0f);
+            syncNum(prefix + "afl",                     ch->getAfl() ? 1.0f : 0.0f);
             store.syncStringWithoutApply(prefix + "name", ch->getName(), ParamWriteSource::Session);
         }
 
@@ -564,8 +609,13 @@ namespace dsd
             syncNum("mon.phase_check",  mon->getPhaseCheck() ? 1.0f : 0.0f);
             syncNum("mon.pfl_level",    mon->getPflLevelDb());
             syncNum("mon.source_kind",  static_cast<float>(mon->getSourceKind()));
-            syncNum("mon.source_index", static_cast<float>(mon->getSourceIndex()));
-            syncNum("mon.meter.mode",   static_cast<float>(mon->getMeterModeOverride()));
+            syncNum("mon.source_index",    static_cast<float>(mon->getSourceIndex()));
+            syncNum("mon.ext_input",       static_cast<float>(mon->getExternalInputPair()));
+            syncNum("mon.pfl_dim",         mon->getPflDimEnabled() ? 1.0f : 0.0f);
+            syncNum("mon.limiter.enabled", mon->getLimiter().isEnabled() ? 1.0f : 0.0f);
+            syncNum("mon.limiter.ceiling", mon->getLimiter().getCeilingDb());
+            syncNum("mon.limiter.release", mon->getLimiter().getReleaseMs());
+            syncNum("mon.meter.mode",      static_cast<float>(mon->getMeterModeOverride()));
         }
 
         for (int r = 0; r < AutoDucker::kMaxRules; ++r)
@@ -582,9 +632,23 @@ namespace dsd
             syncNum(dPrefix + "release",     rule.releaseMs.load(std::memory_order_relaxed));
         }
 
-        syncNum("sys.pdc.enabled",  engine.isPluginDelayCompensationEnabled() ? 1.0f : 0.0f);
-        syncNum("sys.meter.mode",   static_cast<float>(engine.getGlobalMeterModeInt()));
-        syncNum("sys.meter.vu_ref", engine.getVuReferenceDb());
+        syncNum("sys.pdc.enabled",         engine.isPluginDelayCompensationEnabled() ? 1.0f : 0.0f);
+        syncNum("sys.meter.mode",          static_cast<float>(engine.getGlobalMeterModeInt()));
+        syncNum("sys.meter.vu_ref",        engine.getVuReferenceDb());
+        syncNum("sys.solo.sip_allowed",    engine.isSipAllowed() ? 1.0f : 0.0f);
+        syncNum("sys.live",                engine.isLiveState() ? 1.0f : 0.0f);
+        syncNum("sys.talkback.on",         busBank.isTalkbackEnabled() ? 1.0f : 0.0f);
+        syncNum("sys.talkback.momentary",  busBank.isTalkbackMomentary() ? 1.0f : 0.0f);
+        syncNum("sys.talkback.mic_ch",     static_cast<float>(busBank.getTalkbackMicChannel()));
+        syncNum("sys.talkback.level",      busBank.getTalkbackLevelDb());
+        syncNum("sys.talkback.to_guests",  busBank.getTalkbackToGuests() ? 1.0f : 0.0f);
+        syncNum("sys.talkback.guest_ch",   static_cast<float>(busBank.getTalkbackTargetGuestChannel()));
+        syncNum("sys.talkback.to_aux_mask", static_cast<float>(busBank.getTalkbackToAuxMask()));
+        syncNum("sys.talkback.to_record",  busBank.getTalkbackToRecord() ? 1.0f : 0.0f);
+        syncNum("sys.osc.mode",            static_cast<float>(busBank.getOscillatorMode()));
+        syncNum("sys.osc.freq",            busBank.getOscillatorFreqHz());
+        syncNum("sys.osc.level",           busBank.getOscillatorLevelDb());
+        syncNum("sys.osc.dest",            static_cast<float>(busBank.getOscillatorDest()));
     }
 
     std::optional<std::string> paramIdForV1Command(dsd::control::CommandMethod method,
@@ -602,6 +666,7 @@ namespace dsd
             case CM::ChannelFader:  return chPfx + "fader";
             case CM::ChannelPan:    return chPfx + "pan";
             case CM::ChannelPfl:    return chPfx + "pfl";
+            case CM::ChannelAfl:    return chPfx + "afl";
             case CM::ChannelDm:     return chPfx + "dm";
             case CM::ChannelSolo:   return chPfx + "solo";
             case CM::ChannelOn:     return chPfx + "on";

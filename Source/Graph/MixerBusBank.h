@@ -174,9 +174,10 @@ namespace dsd
     public:
         enum class SourceKind : int
         {
-            Master = 0,
-            Matrix = 1,
-            Aux    = 2
+            Master   = 0,
+            Matrix   = 1,
+            Aux      = 2,
+            External = 3
         };
 
         explicit MonitorBusNode(int monitorIndex = 0);
@@ -185,6 +186,11 @@ namespace dsd
         void releaseResources();
         void processMonitor(const MixBusNode* selectedBus,
                             const ChannelManager& channels,
+                            const juce::AudioBuffer<float>* externalInputBuf,
+                            const juce::AudioBuffer<float>* oscBuffer,
+                            bool oscToMonitor,
+                            bool talkbackDimActive,
+                            bool sipEnabled,
                             int numSamples);
 
         void setSourceKind(SourceKind kind) noexcept { sourceKind.store(static_cast<int>(kind), std::memory_order_relaxed); }
@@ -192,6 +198,15 @@ namespace dsd
 
         void setSourceIndex(int idx) noexcept { sourceIndex.store(std::max(0, idx), std::memory_order_relaxed); }
         int getSourceIndex() const noexcept { return sourceIndex.load(std::memory_order_relaxed); }
+
+        void setExternalInputPair(int pairIdx) noexcept { extInputPair.store(std::clamp(pairIdx, 0, 15), std::memory_order_relaxed); }
+        int getExternalInputPair() const noexcept { return extInputPair.load(std::memory_order_relaxed); }
+
+        void setPflDimEnabled(bool en) noexcept { pflDimEnabled.store(en, std::memory_order_relaxed); }
+        bool getPflDimEnabled() const noexcept { return pflDimEnabled.load(std::memory_order_relaxed); }
+
+        TruePeakLimiter& getLimiter() noexcept { return hpLimiter; }
+        const TruePeakLimiter& getLimiter() const noexcept { return hpLimiter; }
 
         void setLevelDb(float db) noexcept { setLevelDbWithRamp(db, -1.0f, false); }
         void setLevelDbWithRamp(float db, float rampMs, bool rampInDbDomain = false) noexcept
@@ -236,9 +251,11 @@ namespace dsd
         void setVuReferenceDb(float refDbfs) noexcept { meterProcessor.setVuReferenceDb(refDbfs); }
 
     private:
-        int index{0};
+        std::atomic<int> index{0};
         std::atomic<int> sourceKind{0};
         std::atomic<int> sourceIndex{0};
+        std::atomic<int> extInputPair{0};
+        std::atomic<bool> pflDimEnabled{false};
         std::atomic<float> levelDb{0.0f};
         std::atomic<bool> dimEnabled{false};
         std::atomic<float> dimDb{-20.0f};
@@ -256,6 +273,7 @@ namespace dsd
         LinearSwitchRamp muteRamp;
         LinearSwitchRamp monoRamp;
         LinearSwitchRamp phaseRamp;
+        TruePeakLimiter hpLimiter;
         MeterProcessor meterProcessor;
         MeterValues meterValues;
         juce::AudioBuffer<float> busBuffer;
@@ -436,11 +454,16 @@ namespace dsd
 
         // RT stage executors invoked by AudioEngine graph workers
         void applyVcaScalingToMembers(ChannelManager& channels) noexcept;
+        void processOscillatorBlock(const ChannelManager& channels, int numSamples) noexcept;
         void processGroupNode(int grpIdx, const ChannelManager& channels, int numSamples) noexcept;
         void processAuxNode(int auxIdx, const ChannelManager& channels, int numSamples) noexcept;
         void processMasterNode(int mstIdx, const ChannelManager& channels, int numSamples) noexcept;
         void processMatrixNode(int mtxIdx, int numSamples) noexcept;
-        void processMonitorNode(int monIdx, const ChannelManager& channels, int numSamples) noexcept;
+        void processMonitorNode(int monIdx,
+                                const ChannelManager& channels,
+                                const juce::AudioBuffer<float>* externalInputBuf,
+                                bool sipEnabled,
+                                int numSamples) noexcept;
         void processMixMinusNode(int guestChIdx,
                                  const ChannelManager& channels,
                                  const RoutingEngine* routing,
@@ -451,11 +474,55 @@ namespace dsd
                                            bool useV2Graph,
                                            int numSamples) noexcept;
         void accumulateMixMinusToOutput(int outIdx, OutputManager& outputs, int numSamples) noexcept;
+        void applyBroadcastExtrasToOutput(int outIdx, OutputManager& outputs, const ChannelManager& channels, int numSamples) noexcept;
         const MixMinusNode* getMixMinusNode(int guestChIdx) const noexcept
         {
             return (guestChIdx >= 0 && guestChIdx < kMaxChannels) ? &mixMinusNodes[static_cast<size_t>(guestChIdx)] : nullptr;
         }
-        void routeV2ToOutputNode(int outIdx, OutputManager& outputs, int numSamples) noexcept;
+        void routeV2ToOutputNode(int outIdx, const ChannelManager& channels, OutputManager& outputs, int numSamples) noexcept;
+
+        // Talkback & Oscillator / Slate configuration (SPEC_BROADCAST 6, M6-04).
+        enum class OscillatorMode : int
+        {
+            Off       = 0,
+            Sine      = 1,
+            PinkNoise = 2,
+            Slate     = 3
+        };
+
+        void setTalkbackEnabled(bool on) noexcept { talkbackOn.store(on, std::memory_order_relaxed); }
+        bool isTalkbackEnabled() const noexcept { return talkbackOn.load(std::memory_order_relaxed); }
+        void setTalkbackMomentary(bool mom) noexcept { talkbackMomentary.store(mom, std::memory_order_relaxed); }
+        bool isTalkbackMomentary() const noexcept { return talkbackMomentary.load(std::memory_order_relaxed); }
+        void setTalkbackMicChannel(int chIdx0) noexcept { talkbackMicCh.store(std::clamp(chIdx0, 0, kMaxChannels - 1), std::memory_order_relaxed); }
+        int getTalkbackMicChannel() const noexcept { return talkbackMicCh.load(std::memory_order_relaxed); }
+        void setTalkbackLevelDb(float db) noexcept { talkbackLevelDb.store(std::clamp(db, MIN_FADER_DB, MAX_FADER_DB), std::memory_order_relaxed); }
+        float getTalkbackLevelDb() const noexcept { return talkbackLevelDb.load(std::memory_order_relaxed); }
+        void setTalkbackToGuests(bool en) noexcept { talkbackToGuests.store(en, std::memory_order_relaxed); }
+        bool getTalkbackToGuests() const noexcept { return talkbackToGuests.load(std::memory_order_relaxed); }
+        void setTalkbackTargetGuestChannel(int chIdx0OrAll) noexcept
+        {
+            talkbackTargetGuestCh.store(chIdx0OrAll < 0 ? -1 : std::clamp(chIdx0OrAll, 0, kMaxChannels - 1),
+                                        std::memory_order_relaxed);
+        }
+        int getTalkbackTargetGuestChannel() const noexcept { return talkbackTargetGuestCh.load(std::memory_order_relaxed); }
+        void setTalkbackToAuxMask(uint32_t mask) noexcept { talkbackToAuxMask.store(mask & 0xFFFFu, std::memory_order_relaxed); }
+        uint32_t getTalkbackToAuxMask() const noexcept { return talkbackToAuxMask.load(std::memory_order_relaxed); }
+        void setTalkbackToRecord(bool en) noexcept { talkbackToRecord.store(en, std::memory_order_relaxed); }
+        bool getTalkbackToRecord() const noexcept { return talkbackToRecord.load(std::memory_order_relaxed); }
+
+        void setOscillatorMode(int modeInt) noexcept;
+        int getOscillatorMode() const noexcept { return oscMode.load(std::memory_order_relaxed); }
+        void setOscillatorFreqHz(float hz) noexcept { oscFreqHz.store(std::clamp(hz, 20.0f, 20000.0f), std::memory_order_relaxed); }
+        float getOscillatorFreqHz() const noexcept { return oscFreqHz.load(std::memory_order_relaxed); }
+        void setOscillatorLevelDb(float db) noexcept { oscLevelDb.store(std::clamp(db, MIN_FADER_DB, 0.0f), std::memory_order_relaxed); }
+        float getOscillatorLevelDb() const noexcept { return oscLevelDb.load(std::memory_order_relaxed); }
+        void setOscillatorDest(int dest) noexcept { oscDest.store(std::clamp(dest, 0, 2), std::memory_order_relaxed); }
+        int getOscillatorDest() const noexcept { return oscDest.load(std::memory_order_relaxed); }
+        void triggerSlate(double durationSec = 10.0) noexcept;
+        bool isSlateActive() const noexcept { return slateSamplesRemaining.load(std::memory_order_relaxed) > 0; }
+        int64_t getSlateRemainingSamples() const noexcept { return slateSamplesRemaining.load(std::memory_order_relaxed); }
+        const juce::AudioBuffer<float>& getOscillatorBuffer() const noexcept { return oscBuffer; }
 
     private:
         std::vector<std::unique_ptr<MixBusNode>>     groups;
@@ -486,5 +553,25 @@ namespace dsd
 
         std::array<std::atomic<int>, kMaxMatrices> matrixToOutput{};
         std::array<MixMinusNode, kMaxChannels> mixMinusNodes{};
+
+        std::atomic<bool> talkbackOn{false};
+        std::atomic<bool> talkbackMomentary{false};
+        std::atomic<int>  talkbackMicCh{0};
+        std::atomic<float> talkbackLevelDb{0.0f};
+        std::atomic<bool> talkbackToGuests{true};
+        std::atomic<int>  talkbackTargetGuestCh{-1};
+        std::atomic<uint32_t> talkbackToAuxMask{0};
+        std::atomic<bool> talkbackToRecord{false};
+
+        std::atomic<int>   oscMode{0};
+        std::atomic<float> oscFreqHz{1000.0f};
+        std::atomic<float> oscLevelDb{-18.0f};
+        std::atomic<int>   oscDest{0}; // 0=Monitor, 1=Master, 2=AllOutputs
+        std::atomic<int64_t> slateSamplesRemaining{0};
+        double oscSampleRate{DEFAULT_SAMPLE_RATE};
+        double oscPhase{0.0};
+        uint64_t oscRng{0xD5D05C1A7EULL};
+        double pinkB0{0.0}, pinkB1{0.0}, pinkB2{0.0}, pinkB3{0.0}, pinkB4{0.0}, pinkB5{0.0}, pinkB6{0.0};
+        juce::AudioBuffer<float> oscBuffer;
     };
 } // namespace dsd

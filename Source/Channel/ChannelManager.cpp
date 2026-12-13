@@ -108,4 +108,14 @@ namespace dsd
         }
         return false;
     }
+
+    bool ChannelManager::hasAnyAflChannel() const noexcept
+    {
+        for (const auto& ch : channels)
+        {
+            if (ch != nullptr && ch->getAfl())
+                return true;
+        }
+        return false;
+    }
 } // namespace dsd

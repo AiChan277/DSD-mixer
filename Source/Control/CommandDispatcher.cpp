@@ -297,6 +297,7 @@ namespace dsd::control
             case CommandMethod::ChannelFader:   resp = doChannelFader  (command); break;
             case CommandMethod::ChannelPan:     resp = doChannelPan    (command); break;
             case CommandMethod::ChannelPfl:     resp = doChannelPfl    (command); break;
+            case CommandMethod::ChannelAfl:     resp = doChannelAfl    (command); break;
             case CommandMethod::ChannelDm:      resp = doChannelDm     (command); break;
             case CommandMethod::ChannelSolo:    resp = doChannelSolo   (command); break;
             case CommandMethod::ChannelOn:      resp = doChannelOn     (command); break;
@@ -347,7 +348,9 @@ namespace dsd::control
             case CommandMethod::RecMarker:      resp = doNotImplemented(command, "M6-07"); break;
             case CommandMethod::DelayDump:      resp = doNotImplemented(command, "M6-05"); break;
             case CommandMethod::DelaySet:       resp = doNotImplemented(command, "M6-05"); break;
-            case CommandMethod::TalkbackSet:    resp = doNotImplemented(command, "M6-04"); break;
+            case CommandMethod::TalkbackSet:    resp = doTalkbackSet   (command); break;
+            case CommandMethod::MonitorSet:     resp = doMonitorSet    (command); break;
+            case CommandMethod::OscillatorSet:  resp = doOscillatorSet (command); break;
             case CommandMethod::SurfaceLock:    resp = doNotImplemented(command, "M6-08"); break;
             case CommandMethod::SystemInfo:     resp = doSystemInfo    (command); break;
 
@@ -422,6 +425,10 @@ namespace dsd::control
                                                         PresetDefinition& batchDef,
                                                         juce::var resultData)
     {
+        batchDef.scope.includeMix = true;
+        batchDef.scope.includeProcessing = true;
+        batchDef.scope.includeRouting = true;
+        batchDef.scope.includeSystem = true;
         auto& store = engine_.getParamStore();
         auto compiled = engine_.getSnapshotEngine().compile(batchDef, store);
         if (compiled == nullptr)
@@ -573,6 +580,22 @@ namespace dsd::control
 
         if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
             ch->setDirectMonitor(val);
+        return DSDCPResponse::ok(cmd.id);
+    }
+
+    DSDCPResponse CommandDispatcher::doChannelAfl(const DSDCPCommand& cmd)
+    {
+        int  idx = 0;
+        bool val = false;
+        if (auto e = requireChannelIndex(cmd.params, cmd.id, idx)) return *e;
+        if (auto e = requireBoolValue   (cmd.params, cmd.id, val)) return *e;
+
+        DSDCPResponse err;
+        auto* ch = resolveChannel(idx, cmd.id, err);
+        if (!ch) return err;
+
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setAfl(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -1979,6 +2002,266 @@ namespace dsd::control
 
         if (batchDef.entries.empty())
             return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "No mix-minus parameters specified");
+
+        return enqueueAtomicBatch(cmd, batchDef);
+    }
+
+    DSDCPResponse CommandDispatcher::doTalkbackSet(const DSDCPCommand& cmd)
+    {
+        const bool hasOn   = cmd.params.hasProperty("on");
+        const bool hasDest = cmd.params.hasProperty("destination");
+        const bool hasLat  = cmd.params.hasProperty("latch");
+        const bool hasLvl  = cmd.params.hasProperty("levelDb");
+        const bool hasMic  = cmd.params.hasProperty("micCh");
+        if (!hasOn && !hasDest && !hasLat && !hasLvl && !hasMic)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing talkback parameters");
+
+        auto& store = engine_.getParamStore();
+        PresetDefinition batchDef;
+        batchDef.id = "talkback.set";
+        batchDef.name = "talkback.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        if (hasOn)
+        {
+            if (!cmd.params["on"].isBool())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'on' expects a boolean");
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.on", static_cast<bool>(cmd.params["on"]) ? 1.0f : 0.0f, 0.0f);
+        }
+        if (hasLat)
+        {
+            if (!cmd.params["latch"].isBool())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'latch' expects a boolean");
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.momentary", static_cast<bool>(cmd.params["latch"]) ? 0.0f : 1.0f, 0.0f);
+        }
+        if (hasLvl)
+        {
+            const auto idxOpt = store.findIndex("sys.talkback.level");
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (descOpt.has_value())
+            {
+                float lvl = 0.0f;
+                ErrorCode code = ErrorCode::InvalidParameterType;
+                juce::String msg;
+                if (!parseEngineeringFloat(*descOpt, cmd.params["levelDb"], lvl, code, msg))
+                    return DSDCPResponse::forCommandFail(cmd, code, msg);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.level", lvl, 0.0f);
+            }
+        }
+        if (hasMic)
+        {
+            int ch1 = 0;
+            if (!parseOneBasedTargetIndex(cmd.params["micCh"], "ch", ch1) || ch1 < 1 || ch1 > engine_.getChannelManager().getNumChannels())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Talkback micCh out of range");
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.mic_ch", static_cast<float>(ch1 - 1), 0.0f);
+        }
+        if (hasDest)
+        {
+            if (!cmd.params["destination"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'destination' expects a string");
+            const std::string dst = toLowerTrimmed(cmd.params["destination"].toString().toStdString());
+            int idx1 = 0;
+            if (dst == "none" || dst == "off")
+            {
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_guests", 0.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_aux_mask", 0.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_record", 0.0f, 0.0f);
+            }
+            else if (dst == "guests" || dst == "guest")
+            {
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_guests", 1.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.guest_ch", -1.0f, 0.0f);
+            }
+            else if (dst == "all")
+            {
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_guests", 1.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.guest_ch", -1.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_aux_mask", 255.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_record", 1.0f, 0.0f);
+            }
+            else if (dst == "record" || dst == "rec")
+            {
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_record", 1.0f, 0.0f);
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["destination"], "guest", idx1)
+                     || parseOneBasedTargetIndex(cmd.params["destination"], "ch", idx1))
+            {
+                if (idx1 < 1 || idx1 > engine_.getChannelManager().getNumChannels())
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Guest channel index out of range");
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_guests", 1.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.guest_ch", static_cast<float>(idx1 - 1), 0.0f);
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["destination"], "aux", idx1))
+            {
+                if (idx1 < 1 || idx1 > engine_.getBusBank().getNumAux())
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Aux destination index out of range");
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_guests", 0.0f, 0.0f);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.to_aux_mask",
+                                                static_cast<float>(1u << static_cast<unsigned>(idx1 - 1)), 0.0f);
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown talkback destination");
+            }
+        }
+
+        return enqueueAtomicBatch(cmd, batchDef);
+    }
+
+    DSDCPResponse CommandDispatcher::doMonitorSet(const DSDCPCommand& cmd)
+    {
+        auto& store = engine_.getParamStore();
+        PresetDefinition batchDef;
+        batchDef.id = "monitor.set";
+        batchDef.name = "monitor.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        auto queueMonParam = [&](const char* key, const std::string& pid) -> std::optional<DSDCPResponse>
+        {
+            if (!cmd.params.hasProperty(key))
+                return std::nullopt;
+            const auto idxOpt = store.findIndex(pid);
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Monitor parameter missing");
+            float parsed = 0.0f;
+            ErrorCode code = ErrorCode::InvalidParameterType;
+            juce::String msg;
+            if (!parseEngineeringFloat(*descOpt, cmd.params[key], parsed, code, msg))
+                return DSDCPResponse::forCommandFail(cmd, code, msg);
+            SnapshotEngine::appendEntryById(batchDef, store, pid, parsed, 0.0f);
+            return std::nullopt;
+        };
+
+        if (cmd.params.hasProperty("source"))
+        {
+            if (!cmd.params["source"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'source' expects a string");
+            const std::string src = toLowerTrimmed(cmd.params["source"].toString().toStdString());
+            int kind = 0, idx0 = 0, idx1 = 0;
+            if (src == "master" || src == "master.1")
+            {
+                kind = 0;
+            }
+            else if (src == "ext" || src == "external")
+            {
+                kind = 3;
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["source"], "mtx", idx1) && idx1 >= 1 && idx1 <= engine_.getBusBank().getNumMatrices())
+            {
+                kind = 1;
+                idx0 = idx1 - 1;
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["source"], "aux", idx1) && idx1 >= 1 && idx1 <= engine_.getBusBank().getNumAux())
+            {
+                kind = 2;
+                idx0 = idx1 - 1;
+            }
+            else if (parseOneBasedTargetIndex(cmd.params["source"], "ext", idx1) && idx1 >= 1 && idx1 <= 16)
+            {
+                kind = 3;
+                SnapshotEngine::appendEntryById(batchDef, store, "mon.ext_input", static_cast<float>(idx1 - 1), 0.0f);
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown monitor source");
+            }
+            SnapshotEngine::appendEntryById(batchDef, store, "mon.source_kind", static_cast<float>(kind), 0.0f);
+            if (kind == 1 || kind == 2)
+                SnapshotEngine::appendEntryById(batchDef, store, "mon.source_index", static_cast<float>(idx0), 0.0f);
+        }
+
+        if (auto e = queueMonParam("levelDb",          "mon.level"))            return *e;
+        if (auto e = queueMonParam("dim",              "mon.dim"))              return *e;
+        if (auto e = queueMonParam("dimDb",            "mon.dim_db"))           return *e;
+        if (auto e = queueMonParam("mute",             "mon.mute"))             return *e;
+        if (auto e = queueMonParam("mono",             "mon.mono"))             return *e;
+        if (auto e = queueMonParam("phaseCheck",       "mon.phase_check"))      return *e;
+        if (auto e = queueMonParam("pflLevelDb",       "mon.pfl_level"))        return *e;
+        if (auto e = queueMonParam("pflDim",           "mon.pfl_dim"))          return *e;
+        if (auto e = queueMonParam("limiterEnabled",   "mon.limiter.enabled"))  return *e;
+        if (auto e = queueMonParam("limiterCeilingDb", "mon.limiter.ceiling"))  return *e;
+        if (auto e = queueMonParam("sipAllowed",       "sys.solo.sip_allowed")) return *e;
+
+        if (batchDef.entries.empty())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Provide at least one monitor field");
+
+        return enqueueAtomicBatch(cmd, batchDef);
+    }
+
+    DSDCPResponse CommandDispatcher::doOscillatorSet(const DSDCPCommand& cmd)
+    {
+        auto& store = engine_.getParamStore();
+        PresetDefinition batchDef;
+        batchDef.id = "oscillator.set";
+        batchDef.name = "oscillator.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        if (cmd.params.hasProperty("mode"))
+        {
+            if (!cmd.params["mode"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'mode' expects a string");
+            const std::string m = toLowerTrimmed(cmd.params["mode"].toString().toStdString());
+            int mInt = 0;
+            if (m == "off") mInt = 0;
+            else if (m == "sine") mInt = 1;
+            else if (m == "pink" || m == "pink_noise") mInt = 2;
+            else if (m == "slate") mInt = 3;
+            else return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown oscillator mode (expected off, sine, pink, slate)");
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.osc.mode", static_cast<float>(mInt), 0.0f);
+        }
+        if (cmd.params.hasProperty("slate"))
+        {
+            if (!cmd.params["slate"].isBool())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'slate' expects a boolean");
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.osc.mode", static_cast<bool>(cmd.params["slate"]) ? 3.0f : 0.0f, 0.0f);
+        }
+        if (cmd.params.hasProperty("dest"))
+        {
+            if (!cmd.params["dest"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'dest' expects a string");
+            const std::string d = toLowerTrimmed(cmd.params["dest"].toString().toStdString());
+            int dInt = 0;
+            if (d == "monitor" || d == "mon") dInt = 0;
+            else if (d == "master") dInt = 1;
+            else if (d == "all") dInt = 2;
+            else return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Unknown oscillator dest (expected monitor, master, all)");
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.osc.dest", static_cast<float>(dInt), 0.0f);
+        }
+        if (cmd.params.hasProperty("freqHz"))
+        {
+            const auto idxOpt = store.findIndex("sys.osc.freq");
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (descOpt.has_value())
+            {
+                float f = 1000.0f;
+                ErrorCode code = ErrorCode::InvalidParameterType;
+                juce::String msg;
+                if (!parseEngineeringFloat(*descOpt, cmd.params["freqHz"], f, code, msg))
+                    return DSDCPResponse::forCommandFail(cmd, code, msg);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.osc.freq", f, 0.0f);
+            }
+        }
+        if (cmd.params.hasProperty("levelDb"))
+        {
+            const auto idxOpt = store.findIndex("sys.osc.level");
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (descOpt.has_value())
+            {
+                float lvl = -18.0f;
+                ErrorCode code = ErrorCode::InvalidParameterType;
+                juce::String msg;
+                if (!parseEngineeringFloat(*descOpt, cmd.params["levelDb"], lvl, code, msg))
+                    return DSDCPResponse::forCommandFail(cmd, code, msg);
+                SnapshotEngine::appendEntryById(batchDef, store, "sys.osc.level", lvl, 0.0f);
+            }
+        }
+
+        if (batchDef.entries.empty())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Provide at least one oscillator field");
 
         return enqueueAtomicBatch(cmd, batchDef);
     }

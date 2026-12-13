@@ -534,6 +534,7 @@ namespace dsd::control
             case CommandMethod::ChannelSolo:
             case CommandMethod::ChannelOn:
             case CommandMethod::ChannelPfl:
+            case CommandMethod::ChannelAfl:
             case CommandMethod::ChannelDm:
             case CommandMethod::OutputMute:
             case CommandMethod::OutputFader:
@@ -547,6 +548,7 @@ namespace dsd::control
             case CommandMethod::RecStop:
             case CommandMethod::RecMarker:
             case CommandMethod::TalkbackSet:
+            case CommandMethod::MonitorSet:
             case CommandMethod::SyncRequest:
             case CommandMethod::SystemInfo:
                 return true;

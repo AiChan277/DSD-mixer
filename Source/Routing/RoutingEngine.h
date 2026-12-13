@@ -21,7 +21,8 @@ namespace dsd
         // Routes all 16 channels to the 4 customizable output buses via the 16x4 matrix
         void routeChannelsToOutputs(const ChannelManager& channelManager,
                                     OutputManager& outputManager,
-                                    int numSamples);
+                                    int numSamples,
+                                    bool sipAllowed = false);
 
         // Thread-safe per-output routing pass (writes exclusively to outputIdx's buffer & sendState).
         void routeChannelsToSingleOutput(const ChannelManager& channelManager,
@@ -30,7 +31,8 @@ namespace dsd
                                          bool anySolo,
                                          bool anyPfl,
                                          bool anyDirectMonitor,
-                                         int numSamples);
+                                         int numSamples,
+                                         bool sipAllowed = false);
 
         // Matrix Cell access
         bool isRouteEnabled(int channelIdx, int outputIdx) const noexcept;

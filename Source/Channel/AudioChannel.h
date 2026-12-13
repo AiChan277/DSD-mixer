@@ -75,6 +75,10 @@ namespace dsd
         void setPfl(bool enable) noexcept;
         bool getPfl() const noexcept { return pfl.load(std::memory_order_relaxed); }
 
+        // After-Fader Listen (additive to monitor bus, D5/BCAST 6)
+        void setAfl(bool enable) noexcept { afl.store(enable, std::memory_order_relaxed); }
+        bool getAfl() const noexcept { return afl.load(std::memory_order_relaxed); }
+
         void setHpfEnabled(bool enable) noexcept;
         bool getHpfEnabled() const noexcept { return hpfEnabled.load(std::memory_order_relaxed); }
 
@@ -270,6 +274,7 @@ namespace dsd
         std::atomic<bool> solo{false};
         std::atomic<bool> directMonitor{false};
         std::atomic<bool> pfl{false};
+        std::atomic<bool> afl{false};
         std::atomic<bool> disableOutput{false};
         std::atomic<bool> phaseInvert{false};
         std::atomic<bool> forceMono{false};

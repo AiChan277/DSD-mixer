@@ -3524,6 +3524,23 @@ void testRcuSourceSwapNoDropoutsAndCrossfades()
         dsd::AudioEngine engine;
         engine.prepare(kSampleRate, kBlockSize, 2);
 
+        auto toneMagDbfs = [](const float* data, int nSamples, double freqHz, double sr) -> double
+        {
+            double re = 0.0, im = 0.0, winSum = 0.0;
+            const double twoPi = 6.28318530717958647692;
+            for (int n = 0; n < nSamples; ++n)
+            {
+                const double w = 0.5 * (1.0 - std::cos(twoPi * static_cast<double>(n) / static_cast<double>(nSamples - 1)));
+                const double ang = twoPi * freqHz * static_cast<double>(n) / sr;
+                const double x = static_cast<double>(data[n]) * w;
+                re += x * std::cos(ang);
+                im -= x * std::sin(ang);
+                winSum += w;
+            }
+            const double amp = 2.0 * std::sqrt(re * re + im * im) / std::max(winSum, 1.0);
+            return 20.0 * std::log10(std::max(amp, 1.0e-12));
+        };
+
         auto& chMgr = engine.getChannelManager();
         for (int c = 1; c <= 3; ++c)
         {
@@ -4668,7 +4685,7 @@ void testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor()
     // 7. Monitor bus source select, Dim, Mono, Phase check, Mute, and additive PFL
     setParam("mon.source_kind", 1.0f); // Matrix
     setParam("mon.source_index", 1.0f);
-    runBlocks(10);
+    runBlocks(200); // allow M6-04 default -6 dBFS HP limiter (100 ms tau) to recover from Step 5 overdrive
     const float monMtxL = busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128);
     const float monMtxR = busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128);
     CHECK(std::abs(monMtxL - 0.25f) < 0.02f);
@@ -7327,6 +7344,299 @@ void testM603MixMinusRejectionAndMusicExclusion()
     std::cout << "[PASS] M6-03 mix-minus >90 dB rejection, music exclusion, multi-guest, Aux source, and v1 fallback passed." << std::endl;
 }
 
+void testM604MonitorTalkbackOscillatorAndSoloRework()
+{
+    std::cout << "[TEST] M6-04 Monitor section, additive PFL/AFL, talkback + auto-dim, oscillator + 10s slate, HP ceiling, and D6 solo rework..." << std::endl;
+
+    auto toneMagDbfs = [](const float* data, int nSamples, double freqHz, double sr) -> double
+    {
+        double re = 0.0, im = 0.0, winSum = 0.0;
+        const double twoPi = 6.28318530717958647692;
+        for (int n = 0; n < nSamples; ++n)
+        {
+            const double w = 0.5 * (1.0 - std::cos(twoPi * static_cast<double>(n) / static_cast<double>(nSamples - 1)));
+            const double ang = twoPi * freqHz * static_cast<double>(n) / sr;
+            const double x = static_cast<double>(data[n]) * w;
+            re += x * std::cos(ang);
+            im -= x * std::sin(ang);
+            winSum += w;
+        }
+        const double amp = 2.0 * std::sqrt(re * re + im * im) / std::max(winSum, 1.0);
+        return 20.0 * std::log10(std::max(amp, 1.0e-12));
+    };
+
+    // 1. v2 Graph Monitor, Talkback, Oscillator, HP Limiter & Solo/SIP tests
+    {
+        dsd::AudioEngine engine;
+        engine.initializeV2Defaults();
+        constexpr double kSr = 48000.0;
+        constexpr int kBs = 128;
+        engine.prepare(kSr, kBs, 2);
+
+        auto& chMgr = engine.getChannelManager();
+        auto& busBank = engine.getBusBank();
+        auto& outMgr = engine.getOutputManager();
+        auto* mon = busBank.getMonitor(0);
+        CHECK(mon != nullptr);
+
+        auto attachSine = [&](int chIdx, float freqHz, float amp)
+        {
+            auto s = std::make_unique<dsd::SineGeneratorSource>(freqHz, amp);
+            s->setEnabled(true);
+            chMgr.getChannel(chIdx)->setInputSource(std::move(s));
+        };
+        attachSine(0, 1000.0f, 0.30f); // CH 1 Host / Master bed
+        attachSine(1, 2200.0f, 0.30f); // CH 2 Guest 1
+        attachSine(2, 3400.0f, 0.35f); // CH 3 Talkback mic (muted on Master)
+        attachSine(3, 4600.0f, 0.40f); // CH 4 AFL / PFL audition target (fader down or unassigned from Master)
+
+        busBank.setChannelMasterAssign(2, false);
+        busBank.setChannelMasterAssign(3, false);
+        chMgr.getChannel(1)->setGuest(true);
+        chMgr.getChannel(1)->setMixMinusOutputIndex(2); // Out 3 guest return
+        busBank.getChannelAuxSend(0, 0)->enabled.store(true, std::memory_order_relaxed);
+        busBank.getChannelAuxSend(0, 0)->sendGainDb.store(0.0f, std::memory_order_relaxed);
+
+        // Prepare synthetic external hardware input pair 0 (700 Hz)
+        std::vector<float> extL(kBs), extR(kBs);
+        double extPhase = 0.0;
+        const double extInc = 6.28318530717958647692 * 700.0 / kSr;
+
+        auto runAndCapture = [&](std::vector<float>& capMon,
+                                 std::vector<float>& capMst,
+                                 std::vector<float>& capAux0,
+                                 std::vector<float>& capOut3Guest,
+                                 std::vector<float>& capOut4Rec,
+                                 int settleBlocks = 8,
+                                 int capBlocks = 32)
+        {
+            juce::AudioBuffer<float> hwOut(8, kBs);
+            juce::AudioIODeviceCallbackContext ctx{};
+            const int total = settleBlocks + capBlocks;
+            for (int b = 0; b < total; ++b)
+            {
+                for (int s = 0; s < kBs; ++s)
+                {
+                    const float v = 0.25f * static_cast<float>(std::sin(extPhase));
+                    extL[static_cast<size_t>(s)] = v;
+                    extR[static_cast<size_t>(s)] = v;
+                    extPhase += extInc;
+                    if (extPhase >= 6.28318530717958647692) extPhase -= 6.28318530717958647692;
+                }
+                const float* inPtrs[2]{ extL.data(), extR.data() };
+                hwOut.clear();
+                float* outPtrs[8]{};
+                for (int o = 0; o < 8; ++o) outPtrs[o] = hwOut.getWritePointer(o);
+                engine.audioDeviceIOCallbackWithContext(inPtrs, 2, outPtrs, 8, kBs, ctx);
+                if (b >= settleBlocks)
+                {
+                    const auto* bMon = mon->getBuffer().getReadPointer(0);
+                    const auto* bMst = busBank.getMaster(0)->getBuffer().getReadPointer(0);
+                    const auto* bAux = busBank.getAux(0)->getBuffer().getReadPointer(0);
+                    const auto* bG   = outMgr.getOutput(2)->getBuffer().getReadPointer(0);
+                    const auto* bRec = outMgr.getOutput(3)->getBuffer().getReadPointer(0);
+                    capMon.insert(capMon.end(), bMon, bMon + kBs);
+                    capMst.insert(capMst.end(), bMst, bMst + kBs);
+                    capAux0.insert(capAux0.end(), bAux, bAux + kBs);
+                    capOut3Guest.insert(capOut3Guest.end(), bG, bG + kBs);
+                    capOut4Rec.insert(capOut4Rec.end(), bRec, bRec + kBs);
+                }
+            }
+        };
+
+        std::vector<float> monBuf, mstBuf, auxBuf, gBuf, recBuf;
+        // 1a. External source check (700 Hz enters Monitor when SourceKind::External)
+        mon->setSourceKind(dsd::MonitorBusNode::SourceKind::External);
+        mon->setExternalInputPair(0);
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        const int nCap = static_cast<int>(monBuf.size());
+        CHECK(toneMagDbfs(monBuf.data(), nCap, 700.0, kSr) > -15.0);
+        CHECK(toneMagDbfs(monBuf.data(), nCap, 1000.0, kSr) < -90.0);
+
+        // 1b. Aux source check (Monitor follows Aux 1 which carries CH 1 1000 Hz, NOT CH 2 2200 Hz)
+        mon->setSourceKind(dsd::MonitorBusNode::SourceKind::Aux);
+        mon->setSourceIndex(0);
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        CHECK(toneMagDbfs(monBuf.data(), nCap, 1000.0, kSr) > -18.0);
+        CHECK(toneMagDbfs(monBuf.data(), nCap, 2200.0, kSr) < -90.0);
+
+        // 1c. D5 additive PFL & AFL + optional pflDim (CH 4 fader=-6 dB: PFL stays hot, AFL follows -6 dB fader, Master remains audible!)
+        mon->setSourceKind(dsd::MonitorBusNode::SourceKind::Master);
+        chMgr.getChannel(3)->setFaderDb(-6.0f);
+        chMgr.getChannel(3)->setPfl(true);
+        mon->setPflDimEnabled(true);
+        mon->setDimDb(-20.0f);
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        const double bedNormal = toneMagDbfs(mstBuf.data(), nCap, 1000.0, kSr);
+        const double bedWithPflDim = toneMagDbfs(monBuf.data(), nCap, 1000.0, kSr);
+        CHECK(toneMagDbfs(monBuf.data(), nCap, 4600.0, kSr) > -12.0); // PFL added cleanly
+        CHECK(bedWithPflDim > -45.0); // D5: Master bed still present, dimmed by ~20 dB
+        CHECK(std::abs((bedNormal - bedWithPflDim) - 20.0) < 2.0);
+
+        // Switch from PFL to AFL -> follows -6 dB fader, and disabling pflDim restores full Master bed!
+        chMgr.getChannel(3)->setPfl(false);
+        chMgr.getChannel(3)->setAfl(true);
+        mon->setPflDimEnabled(false);
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        const double aflDb = toneMagDbfs(monBuf.data(), nCap, 4600.0, kSr);
+        CHECK(aflDb > -20.0 && aflDb < -12.0);
+        CHECK(std::abs(toneMagDbfs(monBuf.data(), nCap, 1000.0, kSr) - bedNormal) < 1.5);
+        chMgr.getChannel(3)->setAfl(false);
+
+        // 1d. Talkback -> Guests + Aux 1 + Record + Monitor Auto-Dim (-20 dB), NEVER into Master!
+        busBank.setTalkbackMicChannel(2); // 3400 Hz
+        busBank.setTalkbackLevelDb(0.0f);
+        busBank.setTalkbackToGuests(true);
+        busBank.setTalkbackTargetGuestChannel(1); // CH 2
+        busBank.setTalkbackToAuxMask(1u << 0);    // Aux 1
+        busBank.setTalkbackToRecord(true);        // Out 4 ("RECORDING")
+        busBank.setTalkbackEnabled(true);
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        CHECK(toneMagDbfs(gBuf.data(), nCap, 3400.0, kSr) > -14.0);
+        CHECK(toneMagDbfs(auxBuf.data(), nCap, 3400.0, kSr) > -14.0);
+        CHECK(toneMagDbfs(recBuf.data(), nCap, 3400.0, kSr) > -14.0);
+        CHECK(toneMagDbfs(mstBuf.data(), nCap, 3400.0, kSr) < -96.0); // Never bleeds on air!
+        CHECK(std::abs((bedNormal - toneMagDbfs(monBuf.data(), nCap, 1000.0, kSr)) - 20.0) < 2.0); // Auto-dim active
+        busBank.setTalkbackEnabled(false);
+
+        // 1e. Oscillator (1 kHz sine @ -18 dBFS to Monitor only) & 10s Slate auto-expire
+        busBank.setOscillatorFreqHz(1750.0f);
+        busBank.setOscillatorLevelDb(-18.0f);
+        busBank.setOscillatorDest(0); // Monitor only
+        busBank.setOscillatorMode(static_cast<int>(dsd::MixerBusBank::OscillatorMode::Sine));
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        const double oscMonDb = toneMagDbfs(monBuf.data(), nCap, 1750.0, kSr);
+        CHECK(std::abs(oscMonDb - (-18.0)) < 1.5);
+        CHECK(toneMagDbfs(mstBuf.data(), nCap, 1750.0, kSr) < -96.0);
+
+        busBank.setOscillatorMode(static_cast<int>(dsd::MixerBusBank::OscillatorMode::PinkNoise));
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf, 2, 8);
+        float pinkPeak = 0.0f;
+        for (float v : monBuf) pinkPeak = std::max(pinkPeak, std::abs(v));
+        CHECK(pinkPeak > 0.05f);
+
+        // Slate routes talkback mic to RECORDING only & auto-expires
+        busBank.triggerSlate(0.1); // 0.1 s = 4800 samples (~37.5 blocks)
+        CHECK(busBank.isSlateActive());
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf, 2, 16); // captures within 0.1 s window
+        CHECK(toneMagDbfs(recBuf.data(), static_cast<int>(recBuf.size()), 3400.0, kSr) > -14.0);
+        CHECK(toneMagDbfs(mstBuf.data(), static_cast<int>(mstBuf.size()), 3400.0, kSr) < -96.0);
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf, 40, 8); // > 0.1 s -> expired!
+        CHECK(!busBank.isSlateActive());
+        CHECK(busBank.getOscillatorMode() == static_cast<int>(dsd::MixerBusBank::OscillatorMode::Off));
+
+        // 1f. Headphone protection ceiling (-6 dBFS default clamps +6 dBFS input)
+        mon->setLevelDb(15.0f); // boost 0.30*0.707 = 0.212 by +15 dB (~5.62x) -> 1.19 (> +1.5 dBFS pre-limiter)
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        float hpClampedPeak = 0.0f;
+        for (float v : monBuf) hpClampedPeak = std::max(hpClampedPeak, std::abs(v));
+        CHECK(hpClampedPeak <= std::pow(10.0f, -6.0f / 20.0f) + 0.02f);
+        CHECK(hpClampedPeak > 0.35f);
+
+        mon->getLimiter().setEnabled(false);
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf);
+        float hpUnlimitedPeak = 0.0f;
+        for (float v : monBuf) hpUnlimitedPeak = std::max(hpUnlimitedPeak, std::abs(v));
+        CHECK(hpUnlimitedPeak > 1.0f);
+        mon->getLimiter().setEnabled(true);
+        mon->setLevelDb(0.0f);
+
+        // 1g. D6 Solo rework & LIVE lockout on Master/Stream + Monitor audition
+        CHECK(!engine.isSipAllowed());
+        CHECK(!engine.isEffectiveSipEnabled());
+        chMgr.getChannel(0)->setSolo(true); // Solo CH 1 -> MUST NOT mute CH 2 (2200 Hz) on Master!
+        monBuf.clear(); mstBuf.clear(); auxBuf.clear(); gBuf.clear(); recBuf.clear();
+        runAndCapture(monBuf, mstBuf, auxBuf, gBuf, recBuf, 48, 32); // allow 100 ms HP limiter release + fader ramp to settle
+        const int nD6 = static_cast<int>(mstBuf.size());
+        CHECK(toneMagDbfs(mstBuf.data(), nD6, 2200.0, kSr) > -18.0);
+        CHECK(toneMagDbfs(monBuf.data(), nD6, 1000.0, kSr) > -12.0); // CH 1 auditioned in Monitor
+
+        // Enabling SIP allows SIP ONLY when LIVE is off; setting LIVE immediately disables SIP
+        engine.setSipAllowed(true);
+        CHECK(engine.isEffectiveSipEnabled());
+        engine.setLiveState(true);
+        CHECK(!engine.isEffectiveSipEnabled());
+        engine.setLiveState(false);
+        CHECK(engine.isEffectiveSipEnabled());
+    }
+
+    // 2. Legacy v1 RoutingEngine D6 SIP gate verification
+    {
+        dsd::AudioEngine v1;
+        constexpr double kSr = 48000.0;
+        constexpr int kBs = 128;
+        v1.prepare(kSr, kBs, 2);
+
+        auto& chMgr = v1.getChannelManager();
+        auto& routing = v1.getRoutingEngine();
+        auto& outMgr = v1.getOutputManager();
+        outMgr.getOutput(0)->setMonitor(false); // Program Master
+        outMgr.getOutput(1)->setMonitor(true);  // Monitor
+
+        auto s0 = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.35f); s0->setEnabled(true);
+        auto s1 = std::make_unique<dsd::SineGeneratorSource>(2000.0f, 0.35f); s1->setEnabled(true);
+        chMgr.getChannel(0)->setInputSource(std::move(s0));
+        chMgr.getChannel(1)->setInputSource(std::move(s1));
+        routing.setRouteEnabled(0, 0, true);
+        routing.setRouteEnabled(1, 0, true);
+        routing.setRouteEnabled(0, 1, true);
+        routing.setRouteEnabled(1, 1, true);
+
+        chMgr.getChannel(0)->setSolo(true);
+
+        auto runV1 = [&](std::vector<float>& capProg, std::vector<float>& capMon)
+        {
+            juce::AudioBuffer<float> hwOut(4, kBs);
+            juce::AudioIODeviceCallbackContext ctx{};
+            for (int b = 0; b < 32; ++b)
+            {
+                hwOut.clear();
+                float* ptrs[4]{};
+                for (int o = 0; o < 4; ++o) ptrs[o] = hwOut.getWritePointer(o);
+                v1.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 4, kBs, ctx);
+                if (b >= 8)
+                {
+                    capProg.insert(capProg.end(), outMgr.getOutput(0)->getBuffer().getReadPointer(0),
+                                   outMgr.getOutput(0)->getBuffer().getReadPointer(0) + kBs);
+                    capMon.insert(capMon.end(), outMgr.getOutput(1)->getBuffer().getReadPointer(0),
+                                  outMgr.getOutput(1)->getBuffer().getReadPointer(0) + kBs);
+                }
+            }
+        };
+
+        std::vector<float> p1, m1;
+        runV1(p1, m1);
+        const int nV1 = static_cast<int>(p1.size());
+        // Default SIP OFF: Program still carries CH 2 (2000 Hz), Monitor isolates soloed CH 1 (1000 Hz)
+        CHECK(toneMagDbfs(p1.data(), nV1, 2000.0, kSr) > -18.0);
+        CHECK(toneMagDbfs(m1.data(), nV1, 1000.0, kSr) > -18.0);
+        CHECK(toneMagDbfs(m1.data(), nV1, 2000.0, kSr) < -90.0);
+
+        // SIP ON while not LIVE -> cuts CH 2 on Program; setting LIVE -> restores CH 2 immediately!
+        v1.setSipAllowed(true);
+        std::vector<float> p2, m2;
+        runV1(p2, m2);
+        CHECK(toneMagDbfs(p2.data(), nV1, 2000.0, kSr) < -90.0);
+
+        v1.setLiveState(true);
+        std::vector<float> p3, m3;
+        runV1(p3, m3);
+        CHECK(toneMagDbfs(p3.data(), nV1, 2000.0, kSr) > -18.0);
+    }
+
+    std::cout << "[PASS] M6-04 monitor section, talkback + auto-dim, oscillator + 10s slate, HP ceiling, and D6 solo rework passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -7421,6 +7731,7 @@ int main(int argc, char* argv[])
     maybeRun("testM601LoudnessBS1770_5AndEbuVectors", testM601LoudnessBS1770_5AndEbuVectors);
     maybeRun("testM602MeterModesBallisticsAtFourBlockSizes", testM602MeterModesBallisticsAtFourBlockSizes);
     maybeRun("testM603MixMinusRejectionAndMusicExclusion", testM603MixMinusRejectionAndMusicExclusion);
+    maybeRun("testM604MonitorTalkbackOscillatorAndSoloRework", testM604MonitorTalkbackOscillatorAndSoloRework);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

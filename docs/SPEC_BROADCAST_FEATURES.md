@@ -144,6 +144,8 @@ in `[-24, -12]` dBFS defaulting to `-18.0`) and per-channel / per-bus overrides 
 | Solo | v1 global solo-in-place is replaced by PFL; SIP remains available only behind a setup option and never in a live state (fixes D6) |
 | Headphone protection | a limiter at -6 dBFS on headphone outputs (adjustable) |
 
+Monitor, Talkback, Oscillator, and Solo parameters: `ch.<N>.afl`, `mon.source_kind` (`0..3`: Master, Matrix, Aux, External), `mon.ext_input`, `mon.pfl_dim`, `mon.limiter.enabled`, `mon.limiter.ceiling`, `mon.limiter.release`, `sys.solo.sip_allowed`, `sys.live`, `sys.talkback.{on,momentary,mic_ch,level,to_guests,guest_ch,to_aux_mask,to_record}`, `sys.osc.{mode,freq,level,dest}`. Also controllable via `talkback.set`, `monitor.set`, `oscillator.set`, and `channel.afl`.
+
 ## 7. Broadcast delay
 
 - On any Matrix (default: Stream), 0 to 30 s, set before going live.

@@ -144,7 +144,8 @@ namespace dsd
 
     void RoutingEngine::routeChannelsToOutputs(const ChannelManager& channelManager,
                                               OutputManager& outputManager,
-                                              int numSamples)
+                                              int numSamples,
+                                              bool sipAllowed)
     {
         if (numSamples <= 0)
             return;
@@ -157,7 +158,7 @@ namespace dsd
         for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
         {
             routeChannelsToSingleOutput(channelManager, outputManager, outIdx,
-                                        anySolo, anyPfl, anyDirectMonitor, numSamples);
+                                        anySolo, anyPfl, anyDirectMonitor, numSamples, sipAllowed);
         }
     }
 
@@ -167,7 +168,8 @@ namespace dsd
                                                     bool anySolo,
                                                     bool anyPfl,
                                                     bool anyDirectMonitor,
-                                                    int numSamples)
+                                                    int numSamples,
+                                                    bool sipAllowed)
     {
         if (numSamples <= 0 || outIdx < 0 || outIdx >= NUM_OUTPUT_BUSES_LEVEL1)
             return;
@@ -189,13 +191,14 @@ namespace dsd
             if (chIdx < NUM_CHANNELS_LEVEL1)
             {
                     // Monitoring path:
-                    // If any channel has PFL or DM active, and this output is a designated MONITOR output:
-                    if ((anyPfl || anyDirectMonitor) && isMonitorBus)
+                    // If any channel has PFL, DM, or non-SIP Solo active, and this output is a designated MONITOR output:
+                    if ((anyPfl || anyDirectMonitor || (!sipAllowed && anySolo)) && isMonitorBus)
                     {
-                        if (anyPfl)
+                        if (anyPfl || (!anyDirectMonitor && !sipAllowed && anySolo))
                         {
-                            // PFL mode: audition PFL-active channels using PRE-FADER / POST-VST tap
-                            if (!ch->getPfl())
+                            // PFL / non-SIP Solo mode: audition active channels using PRE-FADER / POST-VST tap
+                            const bool listenThis = anyPfl ? ch->getPfl() : ch->getSolo();
+                            if (!listenThis)
                                 continue;
 
                             const auto& pflBuf = ch->getPflBuffer();
@@ -236,10 +239,10 @@ namespace dsd
                     else
                     {
                         // Normal Program Routing path:
-                        // Solo filtering and matrix route enable cut immediately;
-                        // channel ON/OFF (!disableOutput) and PRE mute crossfade over 3 ms (ARCH RT-3).
+                        // D6 solo rework: v1 global solo cuts programme ONLY when SIP setup option is explicitly enabled and not LIVE.
                         auto& smoothing = sendState[chIdx][outIdx];
-                        const bool routeMatrixAllowed = !(anySolo && !ch->getSolo())
+                        const bool sipCuts = sipAllowed && anySolo && !ch->getSolo();
+                        const bool routeMatrixAllowed = !sipCuts
                                                      && matrix[chIdx][outIdx].enabled.load(std::memory_order_relaxed);
                         const bool channelOn = !ch->getDisableOutput();
                         const bool preFaderTap = matrix[chIdx][outIdx].preFader.load(std::memory_order_relaxed);

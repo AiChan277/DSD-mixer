@@ -161,6 +161,16 @@ namespace dsd
         bool isPluginDelayCompensationEnabled() const noexcept { return pdcEnabled.load(std::memory_order_relaxed); }
         int getCompensatedLatencySamples() const noexcept { return pdcLatencySamples.load(std::memory_order_relaxed); }
 
+        // Solo-In-Place setup guard & LIVE interlock (D6: SIP off by default, never active when LIVE).
+        void setSipAllowed(bool allowed) noexcept { sipAllowed.store(allowed, std::memory_order_relaxed); }
+        bool isSipAllowed() const noexcept { return sipAllowed.load(std::memory_order_relaxed); }
+        void setLiveState(bool live) noexcept { liveState.store(live, std::memory_order_relaxed); }
+        bool isLiveState() const noexcept { return liveState.load(std::memory_order_relaxed); }
+        bool isEffectiveSipEnabled() const noexcept
+        {
+            return sipAllowed.load(std::memory_order_relaxed) && !liveState.load(std::memory_order_relaxed);
+        }
+
         // Global meter ballistics mode & 0 VU reference (BCAST 4.3).
         void setGlobalMeterMode(MeterMode mode) noexcept
         {
@@ -266,6 +276,8 @@ namespace dsd
         std::atomic<int> pdcLatencySamples{0};
         std::atomic<int> primaryDeviceInputLatencySamples{0};
         std::atomic<int> primaryDeviceOutputLatencySamples{0};
+        std::atomic<bool> sipAllowed{false};
+        std::atomic<bool> liveState{false};
         std::atomic<int> globalMeterModeInt{0};
         std::atomic<float> vuReferenceDbfs{-18.0f};
 

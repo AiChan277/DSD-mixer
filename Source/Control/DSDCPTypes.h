@@ -153,6 +153,7 @@ namespace dsd::control
         ChannelFader,
         ChannelPan,
         ChannelPfl,
+        ChannelAfl,
         ChannelDm,
         ChannelSolo,
         ChannelOn,
@@ -204,6 +205,8 @@ namespace dsd::control
         DelayDump,
         DelaySet,
         TalkbackSet,
+        MonitorSet,
+        OscillatorSet,
         SurfaceLock,
         SystemInfo,
     };
@@ -217,6 +220,7 @@ namespace dsd::control
             case CommandMethod::ChannelFader:   return "channel.fader";
             case CommandMethod::ChannelPan:     return "channel.pan";
             case CommandMethod::ChannelPfl:     return "channel.pfl";
+            case CommandMethod::ChannelAfl:     return "channel.afl";
             case CommandMethod::ChannelDm:      return "channel.dm";
             case CommandMethod::ChannelSolo:    return "channel.solo";
             case CommandMethod::ChannelOn:      return "channel.on";
@@ -260,6 +264,8 @@ namespace dsd::control
             case CommandMethod::DelayDump:      return "delay.dump";
             case CommandMethod::DelaySet:       return "delay.set";
             case CommandMethod::TalkbackSet:    return "talkback.set";
+            case CommandMethod::MonitorSet:     return "monitor.set";
+            case CommandMethod::OscillatorSet:  return "oscillator.set";
             case CommandMethod::SurfaceLock:    return "surface.lock";
             case CommandMethod::SystemInfo:     return "system.info";
             default:                            return "unknown";
@@ -273,6 +279,7 @@ namespace dsd::control
         if (s == "channel.fader")   return CommandMethod::ChannelFader;
         if (s == "channel.pan")     return CommandMethod::ChannelPan;
         if (s == "channel.pfl")     return CommandMethod::ChannelPfl;
+        if (s == "channel.afl")     return CommandMethod::ChannelAfl;
         if (s == "channel.dm")      return CommandMethod::ChannelDm;
         if (s == "channel.solo")    return CommandMethod::ChannelSolo;
         if (s == "channel.on")      return CommandMethod::ChannelOn;
@@ -316,6 +323,8 @@ namespace dsd::control
         if (s == "delay.dump")      return CommandMethod::DelayDump;
         if (s == "delay.set")       return CommandMethod::DelaySet;
         if (s == "talkback.set")    return CommandMethod::TalkbackSet;
+        if (s == "monitor.set")     return CommandMethod::MonitorSet;
+        if (s == "oscillator.set")  return CommandMethod::OscillatorSet;
         if (s == "surface.lock")    return CommandMethod::SurfaceLock;
         if (s == "system.info")     return CommandMethod::SystemInfo;
         return CommandMethod::Unknown;

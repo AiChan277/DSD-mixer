@@ -2684,14 +2684,17 @@ void testDscpV2EveryMethodM304()
         CHECK(rSys.data["latency"].hasProperty("totalInputToOutputMs"));
     }
 
-    // 9. R-02 explicit M6 stubs (rec.*, delay.*, talkback.set, surface.lock)
+    // 9. R-02 explicit M6 stubs (rec.*, delay.*, surface.lock) + implemented talkback.set
     {
         auto rRec = runV2(31, "rec.start", "{}");
         CHECK(!rRec.success && rRec.errorCode == ErrorCode::NotImplemented && rRec.errorMessage.contains("M6-07"));
         auto rDel = runV2(32, "delay.dump", "{\"bus\":\"master\"}");
         CHECK(!rDel.success && rDel.errorCode == ErrorCode::NotImplemented && rDel.errorMessage.contains("M6-05"));
         auto rTb = runV2(33, "talkback.set", "{\"on\":true}");
-        CHECK(!rTb.success && rTb.errorCode == ErrorCode::NotImplemented && rTb.errorMessage.contains("M6-04"));
+        CHECK(rTb.success);
+        CHECK(engine->getBusBank().isTalkbackEnabled());
+        CHECK(runV2(35, "talkback.set", "{\"on\":false}").success);
+        CHECK(!engine->getBusBank().isTalkbackEnabled());
         auto rLock = runV2(34, "surface.lock", "{\"locked\":true}");
         CHECK(!rLock.success && rLock.errorCode == ErrorCode::NotImplemented && rLock.errorMessage.contains("M6-08"));
     }
@@ -5785,6 +5788,129 @@ void testMixMinusCommandAndParamsM603()
     std::cout << "[PASS] M6-03 mixminus.set and ParamStore integration passed." << std::endl;
 }
 
+void testMonitorTalkbackOscillatorAflM604()
+{
+    std::cout << "[TEST] M6-04 monitor.set, talkback.set, oscillator.set, channel.afl, and OSC /dsd/talkback..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->initializeV2Defaults();
+    CommandDispatcher dispatcher(*engine);
+
+    juce::int64 nextSeq = 1;
+    auto runCmd = [&](const char* method, const char* paramsJson, ClientRole role = ClientRole::Control) -> DSDCPResponse
+    {
+        DSDCPCommand cmd;
+        cmd.id = juce::String("c") + juce::String(nextSeq);
+        cmd.seq = nextSeq++;
+        cmd.protocolVersion = DSDCP_VERSION_V2;
+        cmd.method = commandMethodFromString(method);
+        cmd.params = juce::JSON::parse(paramsJson);
+        std::string denyReason;
+        if (!ClientManager::isCommandAllowedForRole(role, cmd, denyReason))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::PermissionDenied, juce::String(denyReason));
+        return dispatcher.execute(cmd, 1, static_cast<uint64_t>(*cmd.seq), false);
+    };
+
+    auto& bank = engine->getBusBank();
+    auto* mon = bank.getMonitor(0);
+    CHECK(mon != nullptr);
+
+    // 1. monitor.set controls & validation (plus Operator role permission)
+    CHECK(runCmd("monitor.set",
+                 "{\"source\":\"mtx.2\",\"levelDb\":-6.0,\"dim\":true,\"dimDb\":-18.0,\"mono\":true,\"phaseCheck\":true,\"pflLevelDb\":-3.0,\"pflDim\":true,\"limiterEnabled\":true,\"limiterCeilingDb\":-4.0,\"sipAllowed\":true}",
+                 ClientRole::Operator).success);
+    CHECK(mon->getSourceKind() == MonitorBusNode::SourceKind::Matrix);
+    CHECK(mon->getSourceIndex() == 1);
+    CHECK(std::abs(mon->getLevelDb() - (-6.0f)) < 0.01f);
+    CHECK(mon->getDimEnabled());
+    CHECK(std::abs(mon->getDimDb() - (-18.0f)) < 0.01f);
+    CHECK(mon->getMono());
+    CHECK(mon->getPhaseCheck());
+    CHECK(std::abs(mon->getPflLevelDb() - (-3.0f)) < 0.01f);
+    CHECK(mon->getPflDimEnabled());
+    CHECK(mon->getLimiter().isEnabled());
+    CHECK(std::abs(mon->getLimiter().getCeilingDb() - (-4.0f)) < 0.01f);
+    CHECK(engine->isSipAllowed());
+
+    CHECK(runCmd("monitor.set", "{\"source\":\"aux.3\"}").success);
+    CHECK(mon->getSourceKind() == MonitorBusNode::SourceKind::Aux);
+    CHECK(mon->getSourceIndex() == 2);
+    CHECK(runCmd("monitor.set", "{\"source\":\"ext.2\"}").success);
+    CHECK(mon->getSourceKind() == MonitorBusNode::SourceKind::External);
+    CHECK(mon->getExternalInputPair() == 1);
+    CHECK(runCmd("monitor.set", "{\"source\":\"master\",\"dim\":false,\"mono\":false,\"phaseCheck\":false}").success);
+    CHECK(mon->getSourceKind() == MonitorBusNode::SourceKind::Master);
+    CHECK(!mon->getDimEnabled());
+    CHECK(!runCmd("monitor.set", "{}").success);
+    CHECK(!runCmd("monitor.set", "{\"source\":\"bogus\"}").success);
+
+    // 2. talkback.set controls & validation + OSC /dsd/talkback
+    CHECK(runCmd("talkback.set",
+                 "{\"on\":true,\"latch\":true,\"micCh\":2,\"levelDb\":-2.5,\"destination\":\"guest.4\"}",
+                 ClientRole::Operator).success);
+    CHECK(bank.isTalkbackEnabled());
+    CHECK(!bank.isTalkbackMomentary());
+    CHECK(bank.getTalkbackMicChannel() == 1);
+    CHECK(std::abs(bank.getTalkbackLevelDb() - (-2.5f)) < 0.01f);
+    CHECK(bank.getTalkbackToGuests());
+    CHECK(bank.getTalkbackTargetGuestChannel() == 3);
+
+    CHECK(runCmd("talkback.set", "{\"destination\":\"aux.2\",\"latch\":false}").success);
+    CHECK(!bank.getTalkbackToGuests());
+    CHECK(bank.getTalkbackToAuxMask() == (1u << 1));
+    CHECK(bank.isTalkbackMomentary());
+
+    CHECK(runCmd("talkback.set", "{\"destination\":\"all\"}").success);
+    CHECK(bank.getTalkbackToGuests());
+    CHECK(bank.getTalkbackToAuxMask() == 255u);
+    CHECK(bank.getTalkbackToRecord());
+
+    CHECK(runCmd("talkback.set", "{\"on\":false,\"destination\":\"none\"}").success);
+    CHECK(!bank.isTalkbackEnabled());
+    CHECK(!bank.getTalkbackToGuests());
+    CHECK(bank.getTalkbackToAuxMask() == 0u);
+    CHECK(!bank.getTalkbackToRecord());
+    CHECK(!runCmd("talkback.set", "{}").success);
+    CHECK(!runCmd("talkback.set", "{\"destination\":\"mars\"}").success);
+
+    OscServer osc(*engine);
+    OscMessage oscTbOn;
+    oscTbOn.address = "/dsd/talkback";
+    oscTbOn.args.push_back(OscArg::makeBool(true));
+    CHECK(osc.dispatchMessage(oscTbOn));
+    CHECK(bank.isTalkbackEnabled());
+    OscMessage oscTbOff;
+    oscTbOff.address = "/dsd/talkback";
+    oscTbOff.args.push_back(OscArg::makeBool(false));
+    CHECK(osc.dispatchMessage(oscTbOff));
+    CHECK(!bank.isTalkbackEnabled());
+
+    // 3. oscillator.set controls & 10s slate
+    CHECK(runCmd("oscillator.set", "{\"mode\":\"sine\",\"freqHz\":1000.0,\"levelDb\":-18.0,\"dest\":\"monitor\"}").success);
+    CHECK(bank.getOscillatorMode() == static_cast<int>(MixerBusBank::OscillatorMode::Sine));
+    CHECK(std::abs(bank.getOscillatorFreqHz() - 1000.0f) < 0.01f);
+    CHECK(std::abs(bank.getOscillatorLevelDb() - (-18.0f)) < 0.01f);
+    CHECK(bank.getOscillatorDest() == 0);
+
+    CHECK(runCmd("oscillator.set", "{\"slate\":true}").success);
+    CHECK(bank.getOscillatorMode() == static_cast<int>(MixerBusBank::OscillatorMode::Slate));
+    CHECK(bank.isSlateActive());
+    CHECK(bank.getSlateRemainingSamples() > 400000);
+
+    CHECK(runCmd("oscillator.set", "{\"mode\":\"off\"}").success);
+    CHECK(!bank.isSlateActive());
+    CHECK(!runCmd("oscillator.set", "{}").success);
+    CHECK(!runCmd("oscillator.set", "{\"mode\":\"triangle\"}").success);
+
+    // 4. channel.afl
+    CHECK(runCmd("channel.afl", "{\"channel\":0,\"value\":true}", ClientRole::Operator).success);
+    CHECK(engine->getChannelManager().getChannel(0)->getAfl());
+    CHECK(runCmd("channel.afl", "{\"channel\":0,\"value\":false}", ClientRole::Operator).success);
+    CHECK(!engine->getChannelManager().getChannel(0)->getAfl());
+
+    std::cout << "[PASS] M6-04 monitor, talkback, oscillator, AFL, and OSC /dsd/talkback passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -5901,6 +6027,7 @@ static void runTests(const std::string& filter)
     maybeRun("testLoudnessControlLraAndGateStateM601", 20, testLoudnessControlLraAndGateStateM601);
     maybeRun("testMeterModeSetAndParamRegistryM602", 20, testMeterModeSetAndParamRegistryM602);
     maybeRun("testMixMinusCommandAndParamsM603", 20, testMixMinusCommandAndParamsM603);
+    maybeRun("testMonitorTalkbackOscillatorAflM604", 20, testMonitorTalkbackOscillatorAflM604);
 }
 
 int main(int argc, char* argv[])

@@ -342,10 +342,21 @@ namespace dsd::control
             lastError_ = msg.address + " is not implemented yet (owning task: M6-07)";
             return false;
         }
-        if (msg.address == "/dsd/talkback")
+        if (msg.address == "/dsd/talkback" && !msg.args.empty())
         {
-            std::lock_guard<std::mutex> lock(configMutex_);
-            lastError_ = "/dsd/talkback is not implemented yet (owning task: M6-04)";
+            bool on = false;
+            const auto& arg0 = msg.args[0];
+            if (arg0.type == OscArg::Type::BoolTrue) on = true;
+            else if (arg0.type == OscArg::Type::BoolFalse) on = false;
+            else if (arg0.type == OscArg::Type::Int32) on = (arg0.i != 0);
+            else if (arg0.type == OscArg::Type::Float32) on = (arg0.f >= 0.5f);
+            else return false;
+
+            if (engine_.getParamStore().setBoolById("sys.talkback.on", on, ParamWriteSource::Network, seq))
+            {
+                messagesApplied_.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
             return false;
         }
 
