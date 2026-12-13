@@ -105,6 +105,26 @@ fn main() -> Result<(), ApplicationError> {
         }
     }
 
+    if let Some(dir_str) = parse_arg_value(&args, "--snapshot-panels=") {
+        let dir = PathBuf::from(dir_str);
+        let state = dsd_widgets::shell_state::DesktopShellState::default();
+        match dsd_widgets::panels_detail::render_panel_gallery_snapshots(&dir, &state) {
+            Ok(results) => {
+                for (name, r) in results {
+                    println!(
+                        "PANEL_SNAPSHOT_OK file={} size={}x{} render_ms={:.2} encode_ms={:.2}",
+                        name, r.width_px, r.height_px, r.render_ms, r.encode_ms
+                    );
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("PANEL_SNAPSHOT_ERR: {err}");
+                std::process::exit(2);
+            }
+        }
+    }
+
     if let Some(dir_str) = parse_arg_value(&args, "--spike-snapshot=") {
         let dir = PathBuf::from(dir_str);
         match dsd_widgets::spike::run_spike_snapshot(&dir) {

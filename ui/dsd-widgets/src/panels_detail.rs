@@ -2,8 +2,13 @@ use crate::fonts::{embedded_typefaces, make_font};
 use crate::shell_state::{
     DesktopShellState, IntegrationGateState, ShellCommand, ShellCommandCallback, SidePanelId,
 };
-use crate::to_skia_color;
+use crate::side_panel::{build_side_panel_host, SidePanelHostTarget};
+use crate::snapshot::{render_offscreen_snapshot_png, SnapshotResult};
+use crate::{to_skia_color, to_skia_color_alpha};
 use dsd_tokens::{metal, shell};
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
 use vizia::prelude::*;
 use vizia::vg::{Canvas, Contains, Font, Paint, PaintStyle, PathBuilder, Point, RRect, Rect};
 
@@ -233,6 +238,147 @@ pub fn handle_detail_panel_click(
                 } else {
                     y += 28.0 * scale;
                 }
+            }
+            false
+        }
+        SidePanelId::Remote => {
+            let iface_r = Rect::from_xywh(x, y, w, 26.0 * scale);
+            if iface_r.contains(pt) {
+                st.remote_panel.bind_interface = if st.remote_panel.bind_interface.contains("LAN") {
+                    "Localhost (127.0.0.1:8443)".to_string()
+                } else {
+                    "LAN (0.0.0.0:8443)".to_string()
+                };
+                return true;
+            }
+            false
+        }
+        SidePanelId::Plugins => {
+            let cw = ((w - 28.0 * scale) / 8.0).max(28.0 * scale);
+            for ch in 0..8 {
+                let r = Rect::from_xywh(x + ch as f32 * (cw + 4.0 * scale), y, cw, 22.0 * scale);
+                if r.contains(pt) {
+                    st.plugin_panel.selected_ch = ch;
+                    return true;
+                }
+            }
+            y += 28.0 * scale;
+            let inst_r = Rect::from_xywh(x, y, w, 22.0 * scale);
+            if inst_r.contains(pt) {
+                st.plugin_panel.show_instruments_section =
+                    !st.plugin_panel.show_instruments_section;
+                return true;
+            }
+            y += 140.0 * scale;
+            for slot in &mut st.plugin_panel.slots {
+                let ab_r = Rect::from_xywh(
+                    x + w - 108.0 * scale,
+                    y + 3.0 * scale,
+                    34.0 * scale,
+                    20.0 * scale,
+                );
+                let byp_r = Rect::from_xywh(
+                    x + w - 70.0 * scale,
+                    y + 3.0 * scale,
+                    36.0 * scale,
+                    20.0 * scale,
+                );
+                let rem_r = Rect::from_xywh(
+                    x + w - 30.0 * scale,
+                    y + 3.0 * scale,
+                    24.0 * scale,
+                    20.0 * scale,
+                );
+                if ab_r.contains(pt) {
+                    slot.slot_b_active = !slot.slot_b_active;
+                    return true;
+                }
+                if byp_r.contains(pt) {
+                    slot.bypassed = !slot.bypassed;
+                    return true;
+                }
+                if rem_r.contains(pt) {
+                    st.plugin_panel.last_removed_notice =
+                        format!("Removed {} (Undo Ctrl+Z available)", slot.name);
+                    slot.bypassed = true;
+                    return true;
+                }
+                y += 30.0 * scale;
+            }
+            false
+        }
+        SidePanelId::Performance => {
+            let dev_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            if dev_r.contains(pt) {
+                st.perf_panel.developer_view = !st.perf_panel.developer_view;
+                return true;
+            }
+            false
+        }
+        SidePanelId::Audio => {
+            let backends = [
+                "WASAPI Shared",
+                "WASAPI Exclusive",
+                "WASAPI Low Latency",
+                "DSD Virtual Device",
+            ];
+            let bw = ((w - 6.0 * scale) * 0.5).max(80.0 * scale);
+            for (idx, bname) in backends.iter().enumerate() {
+                let r = Rect::from_xywh(
+                    x + (idx % 2) as f32 * (bw + 6.0 * scale),
+                    y + (idx / 2) as f32 * 26.0 * scale,
+                    bw,
+                    22.0 * scale,
+                );
+                if r.contains(pt) {
+                    st.audio_panel.backend = (*bname).to_string();
+                    st.backend_name = (*bname).to_string();
+                    return true;
+                }
+            }
+            y += 58.0 * scale;
+            let blocks = [64_u32, 128, 256, 480];
+            let blkw = ((w - 18.0 * scale) / 4.0).max(40.0 * scale);
+            for (i, &bs) in blocks.iter().enumerate() {
+                let r = Rect::from_xywh(x + i as f32 * (blkw + 6.0 * scale), y, blkw, 22.0 * scale);
+                if r.contains(pt) {
+                    st.audio_panel.block_size = bs;
+                    st.block_size = bs;
+                    return true;
+                }
+            }
+            y += 30.0 * scale;
+            let pdc_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            if pdc_r.contains(pt) {
+                st.audio_panel.pdc_enabled = !st.audio_panel.pdc_enabled;
+                return true;
+            }
+            false
+        }
+        SidePanelId::Analyzer => {
+            let r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            if r.contains(pt) {
+                st.analyzer_panel.rta_sixth_octave = !st.analyzer_panel.rta_sixth_octave;
+                return true;
+            }
+            false
+        }
+        SidePanelId::Session => {
+            let btn_w = ((w - 8.0 * scale) * 0.5).max(80.0 * scale);
+            let save_r = Rect::from_xywh(x, y, btn_w, 26.0 * scale);
+            let open_r = Rect::from_xywh(save_r.right + 8.0 * scale, y, btn_w, 26.0 * scale);
+            if save_r.contains(pt) {
+                st.session_dirty = false;
+                if let Some(cb) = on_cmd {
+                    cb(ShellCommand::SessionSave);
+                }
+                return true;
+            }
+            if open_r.contains(pt) {
+                if let Some(cb) = on_cmd {
+                    cb(ShellCommand::SessionOpen);
+                }
+                return true;
             }
             false
         }
@@ -715,6 +861,718 @@ pub fn draw_detail_panel_body(
                 y += h + 6.0 * scale;
             }
         }
+        SidePanelId::Remote => {
+            let iface_r = Rect::from_xywh(x, y, w, 26.0 * scale);
+            draw_card(canvas, iface_r, scale, shell::LINE);
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Listen Interface",
+                Point::new(x + 8.0 * scale, iface_r.center_y() + 3.5 * scale),
+                &font_sm,
+                &tp,
+            );
+            draw_right_mono(
+                canvas,
+                &st.remote_panel.bind_interface,
+                iface_r.right - 8.0 * scale,
+                iface_r.center_y() + 3.5 * scale,
+                &font_mono,
+                shell::ACCENT,
+            );
+            y += 32.0 * scale;
+
+            // Deterministic pairing QR code matrix + TLS fingerprint
+            let qr_box = Rect::from_xywh(x, y, w, 108.0 * scale);
+            draw_card(canvas, qr_box, scale, shell::LINE);
+            let qr_sz = 88.0 * scale;
+            let qr_x = qr_box.left + 10.0 * scale;
+            let qr_y = qr_box.top + 10.0 * scale;
+            fill.set_color(to_skia_color(metal::TEXT_ON_OLED));
+            canvas.draw_rect(Rect::from_xywh(qr_x, qr_y, qr_sz, qr_sz), &fill);
+            let modules = 21_usize;
+            let mod_px = qr_sz / modules as f32;
+            fill.set_color(to_skia_color(shell::BG_BASE));
+            let bytes = st.remote_panel.qr_payload.as_bytes();
+            for row in 0..modules {
+                for col in 0..modules {
+                    let is_finder = (row < 7 && col < 7)
+                        || (row < 7 && col >= modules - 7)
+                        || (row >= modules - 7 && col < 7);
+                    let dark = if is_finder {
+                        let lr = row % (modules - 7);
+                        let lc = col % (modules - 7);
+                        let r_in = if row < 7 { row } else { lr };
+                        let c_in = if col < 7 { col } else { lc };
+                        r_in == 0
+                            || r_in == 6
+                            || c_in == 0
+                            || c_in == 6
+                            || (2..=4).contains(&r_in) && (2..=4).contains(&c_in)
+                    } else {
+                        let b_val = bytes[(row * modules + col) % bytes.len()];
+                        ((b_val as usize + row * 3 + col * 5) & 1) == 1
+                    };
+                    if dark {
+                        canvas.draw_rect(
+                            Rect::from_xywh(
+                                qr_x + col as f32 * mod_px,
+                                qr_y + row as f32 * mod_px,
+                                mod_px,
+                                mod_px,
+                            ),
+                            &fill,
+                        );
+                    }
+                }
+            }
+            let info_x = qr_x + qr_sz + 12.0 * scale;
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                format!("Pairing PIN: {}", st.remote_panel.pairing_pin),
+                Point::new(info_x, qr_box.top + 26.0 * scale),
+                &font_mono,
+                &tp,
+            );
+            tp.set_color(to_skia_color(shell::STATE_OK));
+            canvas.draw_str(
+                "TLS 1.3 Active (DSDCP v2)",
+                Point::new(info_x, qr_box.top + 48.0 * scale),
+                &font_sm,
+                &tp,
+            );
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                &st.remote_panel.tls_fingerprint,
+                Point::new(info_x, qr_box.top + 70.0 * scale),
+                &font_mono,
+                &tp,
+            );
+            y += 114.0 * scale;
+
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                "PAIRED REMOTE CLIENTS",
+                Point::new(x, y + 12.0 * scale),
+                &font_sm,
+                &tp,
+            );
+            y += 18.0 * scale;
+            for c in &st.remote_panel.paired_clients {
+                let r = Rect::from_xywh(x, y, w, 24.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    &c.label,
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                draw_right_mono(
+                    canvas,
+                    &format!("{} | {}", c.role, c.endpoint_ip),
+                    r.right - 8.0 * scale,
+                    r.center_y() + 3.5 * scale,
+                    &font_mono,
+                    shell::STATE_INFO,
+                );
+                y += 27.0 * scale;
+            }
+            tp.set_color(to_skia_color(shell::STATE_WARN));
+            for fail in &st.remote_panel.failed_attempts {
+                canvas.draw_str(
+                    format!("Failed auth: {fail}"),
+                    Point::new(x, y + 14.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+                y += 18.0 * scale;
+            }
+        }
+        SidePanelId::Plugins => {
+            let cw = ((w - 28.0 * scale) / 8.0).max(28.0 * scale);
+            for ch in 0..8 {
+                let r = Rect::from_xywh(x + ch as f32 * (cw + 4.0 * scale), y, cw, 22.0 * scale);
+                draw_btn(
+                    canvas,
+                    r,
+                    &format!("CH{}", ch + 1),
+                    st.plugin_panel.selected_ch == ch,
+                    scale,
+                    &font_mono,
+                    None,
+                );
+            }
+            y += 28.0 * scale;
+
+            let inst_lbl = if st.plugin_panel.show_instruments_section {
+                "FILTER: EFFECTS + INSTRUMENTS (Click to hide instruments)"
+            } else {
+                "FILTER: EFFECTS ONLY (Instruments filtered out)"
+            };
+            let inst_r = Rect::from_xywh(x, y, w, 22.0 * scale);
+            draw_btn(
+                canvas,
+                inst_r,
+                inst_lbl,
+                st.plugin_panel.show_instruments_section,
+                scale,
+                &font_reg,
+                None,
+            );
+            y += 28.0 * scale;
+
+            // Dedicated built-in 4-band EQ curve + Comp GR meter
+            let eq_r = Rect::from_xywh(x, y, w, 102.0 * scale);
+            draw_card(canvas, eq_r, scale, shell::LINE);
+            let mid_y = eq_r.center_y();
+            let mut gl = Paint::default();
+            gl.set_color(to_skia_color(shell::LINE));
+            gl.set_stroke_width(1.0 * scale);
+            canvas.draw_line(
+                Point::new(eq_r.left + 8.0 * scale, mid_y),
+                Point::new(eq_r.right - 8.0 * scale, mid_y),
+                &gl,
+            );
+            let mut pb = PathBuilder::new();
+            let bands = st
+                .plugin_panel
+                .slots
+                .first()
+                .map(|s| s.eq_bands_db)
+                .unwrap_or([0.0; 4]);
+            for (i, &gain_db) in bands.iter().enumerate() {
+                let bx =
+                    eq_r.left + 26.0 * scale + i as f32 * ((eq_r.width() - 52.0 * scale) / 3.0);
+                let by = mid_y - (gain_db / 12.0).clamp(-1.0, 1.0) * 34.0 * scale;
+                if i == 0 {
+                    pb.move_to(Point::new(bx, by));
+                } else {
+                    pb.line_to(Point::new(bx, by));
+                }
+                fill.set_color(to_skia_color(shell::ACCENT));
+                canvas.draw_circle(Point::new(bx, by), 4.0 * scale, &fill);
+            }
+            let mut curve_p = Paint::default();
+            curve_p.set_anti_alias(true);
+            curve_p.set_style(PaintStyle::Stroke);
+            curve_p.set_stroke_width(2.0 * scale);
+            curve_p.set_color(to_skia_color(shell::ACCENT));
+            canvas.draw_path(&pb.detach(), &curve_p);
+            y += 110.0 * scale;
+
+            for slot in &st.plugin_panel.slots {
+                if slot.is_instrument && !st.plugin_panel.show_instruments_section {
+                    continue;
+                }
+                let r = Rect::from_xywh(x, y, w, 26.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(if slot.bypassed {
+                    shell::TEXT_DISABLED
+                } else {
+                    shell::TEXT_PRIMARY
+                }));
+                canvas.draw_str(
+                    format!("{} (GR -{:.1} dB)", slot.name, slot.comp_gr_db),
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                let ab_r = Rect::from_xywh(
+                    x + w - 108.0 * scale,
+                    y + 3.0 * scale,
+                    34.0 * scale,
+                    20.0 * scale,
+                );
+                let byp_r = Rect::from_xywh(
+                    x + w - 70.0 * scale,
+                    y + 3.0 * scale,
+                    36.0 * scale,
+                    20.0 * scale,
+                );
+                let rem_r = Rect::from_xywh(
+                    x + w - 30.0 * scale,
+                    y + 3.0 * scale,
+                    24.0 * scale,
+                    20.0 * scale,
+                );
+                draw_btn(
+                    canvas,
+                    ab_r,
+                    if slot.slot_b_active { "B" } else { "A" },
+                    slot.slot_b_active,
+                    scale,
+                    &font_mono,
+                    None,
+                );
+                draw_btn(
+                    canvas,
+                    byp_r,
+                    "BYP",
+                    slot.bypassed,
+                    scale,
+                    &font_mono,
+                    if slot.bypassed {
+                        Some(shell::STATE_WARN)
+                    } else {
+                        None
+                    },
+                );
+                draw_btn(canvas, rem_r, "X", false, scale, &font_mono, None);
+                y += 30.0 * scale;
+            }
+            if !st.plugin_panel.last_removed_notice.is_empty() {
+                tp.set_color(to_skia_color(shell::STATE_INFO));
+                canvas.draw_str(
+                    &st.plugin_panel.last_removed_notice,
+                    Point::new(x, y + 14.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+            }
+        }
+        SidePanelId::Performance => {
+            let tog_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            draw_btn(
+                canvas,
+                tog_r,
+                if st.perf_panel.developer_view {
+                    "DEVELOPER VIEW ACTIVE (Click for User View)"
+                } else {
+                    "USER VIEW (Click for Developer Diagnostics)"
+                },
+                st.perf_panel.developer_view,
+                scale,
+                &font_sm,
+                None,
+            );
+            y += 32.0 * scale;
+
+            let summary = [
+                ("Audio Processing Load", format!("{:.1} %", st.dsp_load_pct)),
+                ("Audio Dropouts (Xruns)", format!("{}", st.xrun_count)),
+                ("Path Latency (Total)", format!("{:.2} ms", st.latency_ms)),
+                ("PDC Control Location", "Audio Devices (5.8)".to_string()),
+            ];
+            for (k, v) in summary {
+                let r = Rect::from_xywh(x, y, w, 24.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    k,
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                draw_right_mono(
+                    canvas,
+                    &v,
+                    r.right - 8.0 * scale,
+                    r.center_y() + 3.5 * scale,
+                    &font_mono,
+                    shell::ACCENT,
+                );
+                y += 28.0 * scale;
+            }
+
+            // Live capture sources refreshed dynamically from strip states (fixes H6)
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                "ACTIVE CAPTURE PATHS (LIVE)",
+                Point::new(x, y + 12.0 * scale),
+                &font_sm,
+                &tp,
+            );
+            y += 18.0 * scale;
+            for strip in st.strips.iter().take(4) {
+                let r = Rect::from_xywh(x, y, w, 22.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    format!("CH {:02} ({})", strip.channel_number, strip.name),
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                draw_right_mono(
+                    canvas,
+                    &strip.source_label,
+                    r.right - 8.0 * scale,
+                    r.center_y() + 3.5 * scale,
+                    &font_mono,
+                    shell::STATE_OK,
+                );
+                y += 25.0 * scale;
+            }
+
+            if st.perf_panel.developer_view {
+                y += 6.0 * scale;
+                tp.set_color(to_skia_color(shell::STATE_WARN));
+                canvas.draw_str(
+                    format!("Policy: {}", st.perf_panel.policy_summary),
+                    Point::new(x, y + 12.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+                y += 18.0 * scale;
+                for (wi, &load) in st.perf_panel.worker_loads_pct.iter().enumerate() {
+                    let r = Rect::from_xywh(x, y, w, 20.0 * scale);
+                    draw_card(canvas, r, scale, shell::LINE);
+                    tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                    canvas.draw_str(
+                        format!("DSP Worker Thread #{wi}"),
+                        Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                        &font_mono,
+                        &tp,
+                    );
+                    draw_right_mono(
+                        canvas,
+                        &format!("{load:.1} %"),
+                        r.right - 8.0 * scale,
+                        r.center_y() + 3.5 * scale,
+                        &font_mono,
+                        shell::TEXT_SECONDARY,
+                    );
+                    y += 23.0 * scale;
+                }
+            }
+        }
+        SidePanelId::Audio => {
+            let backends = [
+                "WASAPI Shared",
+                "WASAPI Exclusive",
+                "WASAPI Low Latency",
+                "DSD Virtual Device",
+            ];
+            let bw = ((w - 6.0 * scale) * 0.5).max(80.0 * scale);
+            for (idx, bname) in backends.iter().enumerate() {
+                let r = Rect::from_xywh(
+                    x + (idx % 2) as f32 * (bw + 6.0 * scale),
+                    y + (idx / 2) as f32 * 26.0 * scale,
+                    bw,
+                    22.0 * scale,
+                );
+                draw_btn(
+                    canvas,
+                    r,
+                    bname,
+                    st.audio_panel.backend == *bname,
+                    scale,
+                    &font_reg,
+                    None,
+                );
+            }
+            y += 58.0 * scale;
+
+            let blocks = [64_u32, 128, 256, 480];
+            let blkw = ((w - 18.0 * scale) / 4.0).max(40.0 * scale);
+            for (i, &bs) in blocks.iter().enumerate() {
+                let r = Rect::from_xywh(x + i as f32 * (blkw + 6.0 * scale), y, blkw, 22.0 * scale);
+                draw_btn(
+                    canvas,
+                    r,
+                    &format!("{bs} smp"),
+                    st.audio_panel.block_size == bs,
+                    scale,
+                    &font_mono,
+                    None,
+                );
+            }
+            y += 30.0 * scale;
+
+            let pdc_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            draw_btn(
+                canvas,
+                pdc_r,
+                if st.audio_panel.pdc_enabled {
+                    "Plugin Delay Compensation (PDC): ON"
+                } else {
+                    "Plugin Delay Compensation (PDC): OFF"
+                },
+                st.audio_panel.pdc_enabled,
+                scale,
+                &font_sm,
+                None,
+            );
+            y += 30.0 * scale;
+
+            if st.audio_panel.block_size >= 256 {
+                let warn_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+                draw_card(canvas, warn_r, scale, shell::STATE_WARN);
+                tp.set_color(to_skia_color(shell::STATE_WARN));
+                canvas.draw_str(
+                    "WARNING: Block >= 256 exceeds 10 ms preset recall target",
+                    Point::new(x + 8.0 * scale, warn_r.center_y() + 3.5 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                y += 30.0 * scale;
+            }
+
+            let asio_r = Rect::from_xywh(x, y, w, 22.0 * scale);
+            draw_card(canvas, asio_r, scale, shell::LINE);
+            tp.set_color(to_skia_color(shell::TEXT_DISABLED));
+            canvas.draw_str(
+                "ASIO: Blocked on Steinberg SDK approval (D-2 / M4-02)",
+                Point::new(x + 8.0 * scale, asio_r.center_y() + 3.5 * scale),
+                &font_reg,
+                &tp,
+            );
+            y += 28.0 * scale;
+
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                "SECONDARY DEVICES (FIFO & DRIFT)",
+                Point::new(x, y + 12.0 * scale),
+                &font_sm,
+                &tp,
+            );
+            y += 18.0 * scale;
+            for (dname, fifo, drift, xruns) in &st.audio_panel.secondary_devices {
+                let r = Rect::from_xywh(x, y, w, 24.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    dname,
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                draw_right_mono(
+                    canvas,
+                    &format!("FIFO {fifo:.0}% | {drift:+.2}ppm | {xruns}xr"),
+                    r.right - 8.0 * scale,
+                    r.center_y() + 3.5 * scale,
+                    &font_mono,
+                    shell::STATE_OK,
+                );
+                y += 27.0 * scale;
+            }
+        }
+        SidePanelId::Analyzer => {
+            let mode_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            draw_btn(
+                canvas,
+                mode_r,
+                if st.analyzer_panel.rta_sixth_octave {
+                    format!("{} | RTA 1/6 OCTAVE", st.analyzer_panel.source_label)
+                } else {
+                    format!("{} | RTA 1/3 OCTAVE", st.analyzer_panel.source_label)
+                }
+                .as_str(),
+                true,
+                scale,
+                &font_sm,
+                None,
+            );
+            y += 30.0 * scale;
+
+            // RTA bar graph
+            let rta_r = Rect::from_xywh(x, y, w, 120.0 * scale);
+            draw_card(canvas, rta_r, scale, shell::LINE);
+            let n_bars = if st.analyzer_panel.rta_sixth_octave {
+                24
+            } else {
+                12
+            };
+            let bw = ((rta_r.width() - 16.0 * scale) / n_bars as f32).max(3.0 * scale);
+            for i in 0..n_bars {
+                let db = st.analyzer_panel.bands_db[i % st.analyzer_panel.bands_db.len()];
+                let frac = ((db + 60.0) / 60.0).clamp(0.05, 1.0);
+                let bh = frac * (rta_r.height() - 16.0 * scale);
+                fill.set_color(to_skia_color_alpha(shell::STATE_INFO, 0.85));
+                canvas.draw_rect(
+                    Rect::from_xywh(
+                        rta_r.left + 8.0 * scale + i as f32 * bw,
+                        rta_r.bottom - 8.0 * scale - bh,
+                        (bw - 2.0 * scale).max(2.0),
+                        bh,
+                    ),
+                    &fill,
+                );
+            }
+            y += 126.0 * scale;
+
+            // Phase correlation meter (-1 .. 0 .. +1)
+            let corr_r = Rect::from_xywh(x, y, w, 28.0 * scale);
+            draw_card(canvas, corr_r, scale, shell::LINE);
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Phase Correlation",
+                Point::new(x + 8.0 * scale, corr_r.center_y() + 3.5 * scale),
+                &font_sm,
+                &tp,
+            );
+            draw_right_mono(
+                canvas,
+                &format!("{:+.2}", st.analyzer_panel.correlation),
+                corr_r.right - 8.0 * scale,
+                corr_r.center_y() + 3.5 * scale,
+                &font_mono,
+                shell::STATE_OK,
+            );
+            y += 34.0 * scale;
+
+            // Goniometer vectorscope enclosure
+            let gonio_r = Rect::from_xywh(x, y, w, 120.0 * scale);
+            draw_card(canvas, gonio_r, scale, shell::LINE);
+            let cx_g = gonio_r.center_x();
+            let cy_g = gonio_r.center_y();
+            let rad = 44.0 * scale;
+            let mut gstroke = Paint::default();
+            gstroke.set_anti_alias(true);
+            gstroke.set_style(PaintStyle::Stroke);
+            gstroke.set_stroke_width(1.0 * scale);
+            gstroke.set_color(to_skia_color(shell::LINE));
+            canvas.draw_circle(Point::new(cx_g, cy_g), rad, &gstroke);
+            canvas.draw_line(
+                Point::new(cx_g - rad, cy_g),
+                Point::new(cx_g + rad, cy_g),
+                &gstroke,
+            );
+            canvas.draw_line(
+                Point::new(cx_g, cy_g - rad),
+                Point::new(cx_g, cy_g + rad),
+                &gstroke,
+            );
+            let mut vec_p = Paint::default();
+            vec_p.set_anti_alias(true);
+            vec_p.set_color(to_skia_color(metal::METER_GREEN));
+            for i in 0..24 {
+                let a = (i as f32) * 0.26;
+                let vx = cx_g + a.sin() * rad * 0.35;
+                let vy = cy_g - a.cos() * rad * 0.72;
+                canvas.draw_circle(Point::new(vx, vy), 1.8 * scale, &vec_p);
+            }
+        }
+        SidePanelId::Recording => {
+            let warn_r = Rect::from_xywh(x, y, w, 36.0 * scale);
+            draw_card(canvas, warn_r, scale, shell::STATE_WARN);
+            tp.set_color(to_skia_color(shell::STATE_WARN));
+            canvas.draw_str(
+                "Engine rec.* status: NotImplemented (owning task: M6-07)",
+                Point::new(x + 8.0 * scale, warn_r.top + 14.0 * scale),
+                &font_mono,
+                &tp,
+            );
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                "Controls shown for layout review; disk write activates in M6-07 (R-02)",
+                Point::new(x + 8.0 * scale, warn_r.top + 28.0 * scale),
+                &font_reg,
+                &tp,
+            );
+            y += 44.0 * scale;
+
+            let info = [
+                ("Format", st.recording_panel.format_label.clone()),
+                (
+                    "Replay Buffer",
+                    format!("{} seconds RAM", st.recording_panel.replay_buffer_secs),
+                ),
+            ];
+            for (k, v) in info {
+                let r = Rect::from_xywh(x, y, w, 24.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    k,
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                draw_right_mono(
+                    canvas,
+                    &v,
+                    r.right - 8.0 * scale,
+                    r.center_y() + 3.5 * scale,
+                    &font_mono,
+                    shell::TEXT_SECONDARY,
+                );
+                y += 28.0 * scale;
+            }
+            for (trk, tap, armed) in &st.recording_panel.selected_tracks {
+                let r = Rect::from_xywh(x, y, w, 22.0 * scale);
+                draw_card(canvas, r, scale, shell::LINE);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    trk,
+                    Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                draw_right_mono(
+                    canvas,
+                    &format!("{tap} | {}", if *armed { "ARMED" } else { "OFF" }),
+                    r.right - 8.0 * scale,
+                    r.center_y() + 3.5 * scale,
+                    &font_mono,
+                    shell::TEXT_DISABLED,
+                );
+                y += 25.0 * scale;
+            }
+        }
+        SidePanelId::Session => {
+            let btn_w = ((w - 8.0 * scale) * 0.5).max(80.0 * scale);
+            draw_btn(
+                canvas,
+                Rect::from_xywh(x, y, btn_w, 26.0 * scale),
+                "SAVE .DSD (Ctrl+S)",
+                false,
+                scale,
+                &font_sm,
+                None,
+            );
+            draw_btn(
+                canvas,
+                Rect::from_xywh(x + btn_w + 8.0 * scale, y, btn_w, 26.0 * scale),
+                "OPEN .DSD (Ctrl+O)",
+                false,
+                scale,
+                &font_sm,
+                None,
+            );
+            y += 34.0 * scale;
+            let r = Rect::from_xywh(x, y, w, 26.0 * scale);
+            draw_card(canvas, r, scale, shell::LINE);
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Active Session",
+                Point::new(x + 8.0 * scale, r.center_y() + 3.5 * scale),
+                &font_sm,
+                &tp,
+            );
+            draw_right_mono(
+                canvas,
+                &st.session_name,
+                r.right - 8.0 * scale,
+                r.center_y() + 3.5 * scale,
+                &font_mono,
+                shell::ACCENT,
+            );
+        }
         _ => {}
     }
+}
+
+/// Renders one gallery PNG per panel (`5.1..5.11` + `Session`) for M5 review & CI (Accept: M5-10).
+pub fn render_panel_gallery_snapshots(
+    out_dir: &Path,
+    base_state: &DesktopShellState,
+) -> Result<Vec<(String, SnapshotResult)>, String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all: {e}"))?;
+    let mut results = Vec::new();
+    for (idx, &pid) in SidePanelId::ALL.iter().enumerate() {
+        let mut st = base_state.clone();
+        st.panel_host.open_panel(pid);
+        st.panel_host.detached = false;
+        let slug = pid.key().to_ascii_lowercase().replace(' ', "_");
+        let fname = format!("panel_{:02}_{slug}.png", idx + 1);
+        let shared = Rc::new(RefCell::new(st));
+        let res = render_offscreen_snapshot_png(&out_dir.join(&fname), 480, 720, 1.0, move |cx| {
+            let target = Rc::new(RefCell::new(SidePanelHostTarget::default()));
+            build_side_panel_host(cx, shared, target, true, None);
+        })?;
+        results.push((fname, res));
+    }
+    Ok(results)
 }

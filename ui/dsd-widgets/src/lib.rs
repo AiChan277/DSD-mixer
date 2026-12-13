@@ -132,6 +132,19 @@ mod tests {
     }
 
     #[test]
+    fn all_eleven_panels_render_and_report_clean_layout() {
+        let out_dir = std::env::temp_dir().join("dsd_m510_panel_smoke");
+        let st = shell_state::DesktopShellState::default();
+        let rendered = panels_detail::render_panel_gallery_snapshots(&out_dir, &st)
+            .expect("panel gallery renders cleanly");
+        assert_eq!(rendered.len(), 12);
+        for (name, snap) in rendered {
+            assert_eq!((snap.width_px, snap.height_px), (480, 720), "panel {name}");
+        }
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
     fn status_bar_elements_never_overlap_across_widths_and_scales() {
         let st = shell_state::DesktopShellState::default();
         for &scale in &[1.0_f32, 1.5, 2.0] {

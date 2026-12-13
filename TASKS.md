@@ -193,7 +193,7 @@ the UI (AGENTS R-18).
   window. Accept: faders usable with any panel open.
 - [x] **M5-09 Status bar, event log, command palette, shortcuts** (UI 4.4, 4.5, 5.10, CREATOR CF-7).
   Accept: every action reachable from the palette; shortcut tests.
-- [ ] **M5-10 Panels** (UI 5.1 to 5.9). One commit per panel allowed (`M5-10a` ...). Accept: gallery per
+- [x] **M5-10 Panels** (UI 5.1 to 5.9). One commit per panel allowed (`M5-10a` ...). Accept: gallery per
   panel; anti-slop review list (UI 9) answered in the report.
 - [ ] **M5-11 Plugin editor windows owned by the UI** (ARCH 12.5). Accept: editor opens above the UI
   window, follows minimize, survives a UI restart by closing cleanly.

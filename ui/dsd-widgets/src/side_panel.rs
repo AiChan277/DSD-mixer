@@ -795,9 +795,9 @@ impl View for SidePanelGenericBodyView {
             return;
         }
 
-        if matches!(
+        if !matches!(
             st.panel_host.active_tab,
-            SidePanelId::Presets | SidePanelId::Loudness | SidePanelId::Ducking
+            SidePanelId::Routing | SidePanelId::EventLog
         ) {
             draw_detail_panel_body(st.panel_host.active_tab, &st, canvas, b, scale);
             return;
