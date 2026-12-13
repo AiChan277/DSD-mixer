@@ -19,9 +19,10 @@ DSDKnob::DSDKnob(const juce::String& labelText, KnobStyle style, double minVal, 
         }
         else
         {
-            if (v <= minValue + 0.5)
+            if (minValue < -20.0 && v <= minValue + 0.5)
                 return "-inf";
-            return (v > 0 ? "+" : "") + juce::String(v, 1) + " dB";
+            const double rounded = std::abs(v) < 0.05 ? 0.0 : v;
+            return (rounded > 0.0 ? "+" : "") + juce::String(rounded, 1) + " dB";
         }
     };
 }
@@ -154,26 +155,17 @@ void DSDKnob::paint(juce::Graphics& g)
     float rotAngle = 0.0f;
     if (knobStyle == KnobStyle::GainKnob)
     {
-        // 0.0 dB is unity gain at 12 o'clock (rotAngle = 0)
-        if (value >= 0.0)
+        // Symmetric trim scale (-20 dB to +20 dB) with 0.0 dB at 12 o'clock
+        const double clamped = juce::jlimit(minValue, maxValue, value);
+        if (clamped >= 0.0)
         {
-            float norm = static_cast<float>(value / (maxValue > 0.0 ? maxValue : 24.0));
+            const float norm = static_cast<float>(clamped / (maxValue > 0.0 ? maxValue : 20.0));
             rotAngle = norm * maxAngle;
         }
         else
         {
-            // 0 to -20 dB maps from 0 to -75% of travel (-101.25°)
-            // -20 to -60 dB maps the remaining 25% down to -135°
-            if (value >= -20.0)
-            {
-                float norm = static_cast<float>(value / -20.0);
-                rotAngle = -norm * (maxAngle * 0.75f);
-            }
-            else
-            {
-                float norm = static_cast<float>((-value - 20.0) / 40.0);
-                rotAngle = -(maxAngle * 0.75f + norm * (maxAngle * 0.25f));
-            }
+            const float norm = static_cast<float>(clamped / (minValue < 0.0 ? minValue : -20.0));
+            rotAngle = -norm * maxAngle;
         }
     }
     else if (bipolar)
@@ -230,7 +222,7 @@ void DSDKnob::mouseDown(const juce::MouseEvent& e)
 void DSDKnob::mouseDrag(const juce::MouseEvent& e)
 {
     float deltaY = dragStartPos.y - e.position.y;
-    constexpr double sensitivity = 0.005;
+    const double sensitivity = e.mods.isShiftDown() ? 0.001 : 0.0035;
     double newNorm = dragStartValue + static_cast<double>(deltaY) * sensitivity;
     setNormalisedValue(newNorm, true);
 }

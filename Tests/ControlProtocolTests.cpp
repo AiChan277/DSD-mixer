@@ -264,7 +264,7 @@ void testParameterValidationHelpers()
         // Wrong type (string)
         auto params = juce::JSON::parse("{\"value\":\"loud\"}");
         float val = 0.0f;
-        auto err = requireFloatValue(params, "x", -60.0f, 24.0f, val);
+        auto err = requireFloatValue(params, "x", MIN_GAIN_DB, MAX_GAIN_DB, val);
         CHECK(err.has_value());
         CHECK(err->errorCode == ErrorCode::InvalidParameterType);
     }
@@ -607,24 +607,36 @@ void testDispatcherGainRange()
     CHECK(resp.success);
     CHECK(std::abs(engine->getChannelManager().getChannel(0)->getGainDb() - 0.0f) < 0.001f);
 
-    // Valid: boundary values
+    // Valid: boundary values ([-20, +20] dB trim range per BCAST 4.2 / H3)
     resp = disp.execute(makeCommand("g2", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":-60.0}"));
+                                    "{\"channel\":0,\"value\":-20.0}"));
     CHECK(resp.success);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getGainDb() - (-20.0f)) < 0.001f);
 
     resp = disp.execute(makeCommand("g3", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":24.0}"));
+                                    "{\"channel\":0,\"value\":20.0}"));
     CHECK(resp.success);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getGainDb() - 20.0f) < 0.001f);
 
-    // Invalid: above max
+    // Invalid: above max (and old +24 dB bound)
     resp = disp.execute(makeCommand("g4", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":24.1}"));
+                                    "{\"channel\":0,\"value\":20.1}"));
     CHECK(!resp.success);
     CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
 
-    // Invalid: below min
+    resp = disp.execute(makeCommand("g4b", CommandMethod::ChannelGain,
+                                    "{\"channel\":0,\"value\":24.0}"));
+    CHECK(!resp.success);
+    CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
+
+    // Invalid: below min (and old -60 dB bound)
     resp = disp.execute(makeCommand("g5", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":-60.1}"));
+                                    "{\"channel\":0,\"value\":-20.1}"));
+    CHECK(!resp.success);
+    CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
+
+    resp = disp.execute(makeCommand("g5b", CommandMethod::ChannelGain,
+                                    "{\"channel\":0,\"value\":-60.0}"));
     CHECK(!resp.success);
     CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
 

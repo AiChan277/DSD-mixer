@@ -1,4 +1,5 @@
 #include "Session/SceneManager.h"
+#include "Session/SessionManager.h"
 #include "Audio/AudioEngine.h"
 
 namespace dsd
@@ -163,7 +164,17 @@ namespace dsd
                 if (ch == nullptr || !item.isObject())
                     continue;
 
-                ch->setGainDb(static_cast<float>(item.getProperty("gainDb", ch->getGainDb())));
+                const float rawGainDb = static_cast<float>(item.getProperty("gainDb", ch->getGainDb()));
+                const float clampedGainDb = juce::jlimit(MIN_GAIN_DB, MAX_GAIN_DB, rawGainDb);
+                if (rawGainDb < MIN_GAIN_DB || rawGainDb > MAX_GAIN_DB)
+                {
+                    SessionManager::recordMigrationWarning(
+                        "Scene channel " + juce::String(i + 1) + " (" + juce::String(ch->getName())
+                        + "): trim gainDb " + juce::String(rawGainDb, 1)
+                        + " dB exceeded [-20, +20] dB; clamped to "
+                        + juce::String(clampedGainDb, 1) + " dB.");
+                }
+                ch->setGainDb(clampedGainDb);
                 ch->setFaderDb(static_cast<float>(item.getProperty("faderDb", ch->getFaderDb())));
                 ch->setPan(static_cast<float>(item.getProperty("pan", ch->getPan())));
                 ch->setMute(static_cast<bool>(item.getProperty("mute", ch->getMute())));

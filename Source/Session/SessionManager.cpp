@@ -5,9 +5,43 @@
 #include "Plugin/PluginManager.h"
 #include "Session/SceneManager.h"
 #include <juce_data_structures/juce_data_structures.h>
+#include <mutex>
 
 namespace dsd
 {
+    namespace
+    {
+        std::mutex& migrationWarningsMutex()
+        {
+            static std::mutex mtx;
+            return mtx;
+        }
+
+        juce::StringArray& migrationWarningsStorage()
+        {
+            static juce::StringArray warnings;
+            return warnings;
+        }
+    }
+
+    juce::StringArray SessionManager::getLastMigrationWarnings()
+    {
+        std::lock_guard<std::mutex> lock(migrationWarningsMutex());
+        return migrationWarningsStorage();
+    }
+
+    void SessionManager::clearMigrationWarnings()
+    {
+        std::lock_guard<std::mutex> lock(migrationWarningsMutex());
+        migrationWarningsStorage().clear();
+    }
+
+    void SessionManager::recordMigrationWarning(const juce::String& message)
+    {
+        juce::Logger::writeToLog("[Migration] " + message);
+        std::lock_guard<std::mutex> lock(migrationWarningsMutex());
+        migrationWarningsStorage().add(message);
+    }
     bool SessionManager::saveSessionToFile(const juce::File& file,
                                           const AudioEngine& engine,
                                           const AudioDeviceManager& devManager)
@@ -153,6 +187,8 @@ namespace dsd
         auto runningApps = WindowAudioCapture::getRunningApplications();
         auto winInputs = MultiDeviceManager::getInstance().getAvailableInputDevices();
 
+        clearMigrationWarnings();
+
         // 1. Restore Channels
         if (rootObj->hasProperty("channels"))
         {
@@ -168,7 +204,17 @@ namespace dsd
                     if (ch == nullptr) continue;
 
                     ch->setName(item["name"].toString().toStdString());
-                    ch->setGainDb(static_cast<float>(item["gainDb"]));
+                    const float rawGainDb = static_cast<float>(item["gainDb"]);
+                    const float clampedGainDb = juce::jlimit(MIN_GAIN_DB, MAX_GAIN_DB, rawGainDb);
+                    if (rawGainDb < MIN_GAIN_DB || rawGainDb > MAX_GAIN_DB)
+                    {
+                        recordMigrationWarning(
+                            "Channel " + juce::String(i + 1) + " (" + juce::String(ch->getName())
+                            + "): trim gainDb " + juce::String(rawGainDb, 1)
+                            + " dB exceeded [-20, +20] dB; clamped to "
+                            + juce::String(clampedGainDb, 1) + " dB.");
+                    }
+                    ch->setGainDb(clampedGainDb);
                     ch->setFaderDb(static_cast<float>(item["faderDb"]));
                     ch->setPan(static_cast<float>(item["pan"]));
                     ch->setMute(static_cast<bool>(item["mute"]));

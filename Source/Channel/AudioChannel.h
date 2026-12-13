@@ -145,6 +145,24 @@ namespace dsd
         const MeterValues& getMeter(MeterStage stage) const noexcept;
         MeterValues& getMeter(MeterStage stage) noexcept;
 
+        // Returns true if any channel metering stage (A..D) has latched a clip.
+        bool hasAnyStageClipped() const noexcept
+        {
+            return meterInputValues.clipped.load(std::memory_order_relaxed)
+                || meterPostGainValues.clipped.load(std::memory_order_relaxed)
+                || meterPostVSTValues.clipped.load(std::memory_order_relaxed)
+                || meterValues.clipped.load(std::memory_order_relaxed);
+        }
+
+        // Clears the clip latch on all channel metering stages (A..D).
+        void resetAllStageClips() noexcept
+        {
+            meterInputValues.resetClip();
+            meterPostGainValues.resetClip();
+            meterPostVSTValues.resetClip();
+            meterValues.resetClip();
+        }
+
         // Audio thread: scale the post-fader output (program and DM taps) by a
         // linear ramp g0 -> g1 across the block. Used by the auto-ducker.
         void applyOutputGainRamp(float g0, float g1, int numSamples) noexcept;

@@ -2418,18 +2418,22 @@ void testPreGainMetering()
     CHECK(postGain.peakL.load() > 0.40f);
     CHECK(postGain.peakL.load() > preGain.peakL.load() * 2.5f);
 
-    // Now test extreme cut: Gain = -60 dB (settle IEC 20 dB / 1.7 s meter decay > 5.5 s)
+    // Now test minimum trim cut: Gain = -20 dB (0.1x), settle IEC 20 dB / 1.7 s meter decay > 2.5 s
+    ch.setGainDb(-20.0f);
+    CHECK(std::abs(ch.getGainDb() - (-20.0f)) < 1.0e-5f);
     ch.setGainDb(-60.0f);
-    for (int b = 0; b < 2200; ++b)
+    CHECK(std::abs(ch.getGainDb() - (-20.0f)) < 1.0e-5f);
+
+    for (int b = 0; b < 1500; ++b)
         ch.processBlock(devIn, 128);
 
     // Stage A Pre-Gain meter must STILL read ~0.12589f
     const auto& preGain2 = ch.getMeterPreGain();
     CHECK(std::abs(preGain2.peakL.load() - inputAmplitude) < 0.02f);
 
-    // Post-gain meter must be 0
+    // Post-gain meter must read ~0.012589f (-20 dB = 0.1x)
     const auto& postGain2 = ch.getMeterPostGain();
-    CHECK(postGain2.peakL.load() < 0.001f);
+    CHECK(std::abs(postGain2.peakL.load() - (inputAmplitude * 0.1f)) < 0.002f);
 
     std::cout << "[PASS] Pre-Gain Metering (Stage A) tests passed." << std::endl;
 }
@@ -2470,11 +2474,12 @@ void testGainAndFaderControls()
     CHECK(std::abs(postGain2 - 1.0f) < 0.05f);
     CHECK(std::abs(postFader2 - 0.5f * kCentrePan) < 0.05f);
 
-    // 3. Gain at -60 dB (silence; allow IEC 20 dB / 1.7 s meter fall to drop below -60 dBFS)
-    ch.setGainDb(-60.0f);
+    // 3. Trim at -20 dB (0.1x -> 0.05f post-gain) and Fader at -60 dB (silence on post-fader)
+    ch.setGainDb(-20.0f);
+    ch.setFaderDb(-60.0f);
     for (int b = 0; b < 2200; ++b)
         ch.processBlock(devIn, 128);
-    CHECK(ch.getMeterPostGain().peakL.load() < 0.001f);
+    CHECK(std::abs(ch.getMeterPostGain().peakL.load() - 0.05f) < 0.005f);
     CHECK(ch.getMeterPostFader().peakL.load() < 0.001f);
 
     std::cout << "[PASS] Gain and Fader controls tests passed." << std::endl;
@@ -3813,6 +3818,122 @@ void testV12SessionFixtureRenderMatchesBaseline()
               << " (< 1e-6), output M=" << out0->getLoudnessMeter().getMomentaryLufs() << " LUFS." << std::endl;
 }
 
+void testGainRangeClampMigrationAndStageADClip()
+{
+    std::cout << "[TEST] M1-11 Gain range [-20, +20], session/scene migration clamp & log, and stage A-D clip detection..." << std::endl;
+
+    CHECK(dsd::MIN_GAIN_DB == -20.0f);
+    CHECK(dsd::MAX_GAIN_DB == 20.0f);
+
+    // 1. Legacy session with gainDb=-60.0 (CH 01) and gainDb=+24.0 (CH 02) migrates by clamping + logging warnings
+    const juce::File tmpSession = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                      .getChildFile("dsd_m111_legacy_gain_migration.dsd");
+    tmpSession.deleteFile();
+    const juce::String sessionJson = R"({
+        "product": "DSD Mixer Level 1",
+        "version": "1.2",
+        "sampleRate": 48000.0,
+        "bufferSize": 128,
+        "channels": [
+            { "id": 1, "name": "LowTrim",  "gainDb": -60.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "id": 2, "name": "HighTrim", "gainDb":  24.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "id": 3, "name": "ValidTrim","gainDb":   6.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 }
+        ],
+        "routes": [],
+        "outputs": []
+    })";
+    CHECK(tmpSession.replaceWithText(sessionJson));
+
+    dsd::AudioDeviceManager devMgr;
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+    CHECK(dsd::SessionManager::loadSessionFromFile(tmpSession, engine, devMgr));
+    tmpSession.deleteFile();
+
+    auto& chMgr = engine.getChannelManager();
+    CHECK(std::abs(chMgr.getChannel(0)->getGainDb() - (-20.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(1)->getGainDb() - 20.0f) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(2)->getGainDb() - 6.0f) < 1.0e-5f);
+
+    const auto sessionWarnings = dsd::SessionManager::getLastMigrationWarnings();
+    CHECK(sessionWarnings.size() == 2);
+    CHECK(sessionWarnings[0].contains("LowTrim") && sessionWarnings[0].contains("-60.0"));
+    CHECK(sessionWarnings[1].contains("HighTrim") && sessionWarnings[1].contains("24.0"));
+
+    // Scene mix state migration also clamps and records warnings
+    dsd::SessionManager::clearMigrationWarnings();
+    const juce::var sceneVar = juce::JSON::parse(R"({
+        "channels": [
+            { "gainDb": -35.0, "faderDb": 0.0 },
+            { "gainDb":  22.5, "faderDb": 0.0 }
+        ]
+    })");
+    dsd::SceneManager::applyMixState(engine, sceneVar);
+    CHECK(std::abs(chMgr.getChannel(0)->getGainDb() - (-20.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(1)->getGainDb() - 20.0f) < 1.0e-5f);
+    CHECK(dsd::SessionManager::getLastMigrationWarnings().size() == 2);
+
+    // 2. Stage A..D clip aggregation & resetAllStageClips()
+    dsd::AudioChannel ch(0, "ClipTest");
+    ch.prepare(48000.0, 128);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f); // -6 dBFS
+    sine->setEnabled(true);
+    ch.setInputSource(std::move(sine));
+
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+
+    // Advance past 250 ms MeterProcessor clip warmup at safe level
+    ch.setGainDb(0.0f);
+    ch.setFaderDb(0.0f);
+    for (int b = 0; b < 110; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.hasAnyStageClipped());
+
+    // Stage B clip (Stage A stays -6 dBFS unclipped; +12 dB gain yields ~2.0f peak post-gain)
+    ch.setGainDb(12.0f);
+    ch.setFaderDb(-20.0f);
+    for (int b = 0; b < 10; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.getMeterPreGain().clipped.load());
+    CHECK(ch.getMeterPostGain().clipped.load());
+    CHECK(ch.hasAnyStageClipped());
+    ch.resetAllStageClips();
+    CHECK(!ch.hasAnyStageClipped());
+
+    // Stage C clip (Stages A & B at 0 dB = 0.5f; plugin boosts 4x -> ~2.0f post-VST)
+    ch.setGainDb(0.0f);
+    for (int b = 0; b < 20; ++b)
+        ch.processBlock(devIn, 128);
+    ch.resetAllStageClips();
+    const auto pluginId = ch.getPluginRack().addPlugin(
+        std::make_unique<MockAudioPluginInstance>("Boost4x", 4.0f, 0.0f), "Boost4x");
+    CHECK(pluginId != 0);
+    for (int b = 0; b < 10; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.getMeterPreGain().clipped.load());
+    CHECK(!ch.getMeterPostGain().clipped.load());
+    CHECK(ch.getMeterPostVST().clipped.load());
+    CHECK(ch.hasAnyStageClipped());
+    ch.getPluginRack().removePluginById(pluginId);
+    ch.resetAllStageClips();
+    CHECK(!ch.hasAnyStageClipped());
+
+    // Stage D clip (Stages A..C at 0.5f; fader +12 dB boosts post-pan ~1.407f >= 1.0f)
+    ch.setFaderDb(12.0f);
+    for (int b = 0; b < 10; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.getMeterPreGain().clipped.load());
+    CHECK(!ch.getMeterPostGain().clipped.load());
+    CHECK(!ch.getMeterPostVST().clipped.load());
+    CHECK(ch.getMeterPostFader().clipped.load());
+    CHECK(ch.hasAnyStageClipped());
+    ch.resetAllStageClips();
+    CHECK(!ch.hasAnyStageClipped());
+
+    std::cout << "[PASS] M1-11 Gain range clamp, migration log, and stage A-D clip visibility verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -3867,6 +3988,7 @@ int main()
     testRcuSourceSwapNoDropoutsAndCrossfades();
     testAppCaptureRebindAfterSessionLoad();
     testV12SessionFixtureRenderMatchesBaseline();
+    testGainRangeClampMigrationAndStageADClip();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

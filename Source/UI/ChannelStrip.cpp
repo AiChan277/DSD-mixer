@@ -69,27 +69,27 @@ namespace dsd
         preGainDbfsReadout.setTooltip("Pre-gain peak level (dBFS)");
         addAndMakeVisible(preGainDbfsReadout);
 
-        // 6. PRE-GAIN meter (Stage A) - horizontal segmented LED bar
+        // 6. PRE-GAIN meter (Stage A) + stage A-D clip indication - horizontal segmented LED bar
         topMeter.setClipResetCallback([this]()
         {
-            channelRef.getMeterInput().resetClip();
+            channelRef.resetAllStageClips();
+            updateMeterFromAudio();
         });
-        topMeter.setTooltip("PRE-GAIN: raw input before gain and fader");
+        topMeter.setTooltip("PRE-GAIN meter with stage A-D clip indicator (click to clear clip)");
         addAndMakeVisible(topMeter);
 
         // 7. GAIN knob
         gainKnob.setValue(channelRef.getGainDb(), false);
         gainKnob.formatValue = [](double v)
         {
-            if (v <= -59.5)
-                return juce::String("-inf");
-            return (v > 0 ? "+" : "") + juce::String(v, 1) + " dB";
+            const double rounded = std::abs(v) < 0.05 ? 0.0 : v;
+            return (rounded > 0.0 ? "+" : "") + juce::String(rounded, 1) + " dB";
         };
         gainKnob.onValueChanged = [this](double db)
         {
             channelRef.setGainDb(static_cast<float>(db));
         };
-        gainKnob.setTooltip("GAIN: channel pre-gain (-60 dB to +24 dB)");
+        gainKnob.setTooltip("GAIN: channel pre-gain (-20 dB to +20 dB)");
         addAndMakeVisible(gainKnob);
 
         // 8. PAN knob
@@ -461,7 +461,7 @@ namespace dsd
         const float peakMax = juce::jmax(pL, pR);
         const float hL = mv.peakHoldL.load(std::memory_order_relaxed);
         const float hR = mv.peakHoldR.load(std::memory_order_relaxed);
-        const bool  clip = mv.clipped.load(std::memory_order_relaxed);
+        const bool  clip = channelRef.hasAnyStageClipped();
 
         topMeter.setMeterValues(pL, pR, hL, hR, clip);
 
@@ -469,14 +469,15 @@ namespace dsd
         {
             preGainDbfsReadout.setText("IN: -oo dBFS", juce::dontSendNotification);
             preGainDbfsReadout.setColour(juce::Label::textColourId,
-                                         DSDLookAndFeel::getTextSecondary());
+                                         clip ? DSDLookAndFeel::getMeterRed()
+                                              : DSDLookAndFeel::getTextSecondary());
         }
         else
         {
             const float db = GainProcessor::linearToDb(peakMax);
             preGainDbfsReadout.setText("IN: " + juce::String(db, 1) + " dBFS",
                                        juce::dontSendNotification);
-            if (db >= -0.5f)
+            if (clip || db >= -0.5f)
                 preGainDbfsReadout.setColour(juce::Label::textColourId,
                                              DSDLookAndFeel::getMeterRed());
             else if (db >= -6.0f)

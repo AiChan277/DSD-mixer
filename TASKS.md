@@ -80,7 +80,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M1-10 Remove dead buses** (D1). Remove `MasterBus`, `BusManager`, `MasterStrip`; keep the
   output limiter and loudness where they run today. Accept: build, tests and v1.2 session fixture render
   unchanged.
-- [ ] **M1-11 Gain range and clip visibility** (H3, H4, BCAST 4.2, 4.3, UI 2). Trim range -20 to +20 dB
+- [x] **M1-11 Gain range and clip visibility** (H3, H4, BCAST 4.2, 4.3, UI 2). Trim range -20 to +20 dB
   matching the knob, migration clamp with log; the strip's existing clip indication lights for a clip at
   stages A to D. Accept: tests; before/after strip snapshots attached; owner approves the visual change.
 
