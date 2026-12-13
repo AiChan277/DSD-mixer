@@ -1556,6 +1556,7 @@ void testControlServerRestrictionOnSessionOperations()
     CHECK(serverStarted);
 
     ix::WebSocket client;
+    client.disableAutomaticReconnection();
     client.setUrl("ws://127.0.0.1:9190");
 
     std::mutex clientMutex;
@@ -1593,18 +1594,27 @@ void testControlServerRestrictionOnSessionOperations()
     // Try session.load
     client.sendText("{\"type\":\"command\",\"id\":\"s_load_1\",\"method\":\"session.load\",\"params\":{\"path\":\"foo.dsd\"}}");
 
-    std::string respStr;
-    for (int i = 0; i < 200; ++i) {
+    auto waitForResponseId = [&](const char* expectedId) -> std::string
+    {
+        for (int i = 0; i < 200; ++i)
         {
-            std::lock_guard<std::mutex> lock(clientMutex);
-            if (!receivedMessages.empty()) {
-                respStr = receivedMessages.back();
-                receivedMessages.clear();
-                break;
+            {
+                std::lock_guard<std::mutex> lock(clientMutex);
+                for (const auto& m : receivedMessages)
+                {
+                    auto p = juce::JSON::parse(juce::String(m));
+                    if (p["type"].toString() == "response" && p["id"].toString() == expectedId)
+                    {
+                        return m;
+                    }
+                }
             }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+        return {};
+    };
+
+    const std::string respStr = waitForResponseId("s_load_1");
     CHECK(!respStr.empty());
     auto pResp = juce::JSON::parse(juce::String(respStr));
     CHECK(static_cast<bool>(pResp["success"]) == false);
@@ -1612,20 +1622,9 @@ void testControlServerRestrictionOnSessionOperations()
 
     // Try session.save
     client.sendText("{\"type\":\"command\",\"id\":\"s_save_1\",\"method\":\"session.save\",\"params\":{\"path\":\"foo.dsd\"}}");
-    respStr.clear();
-    for (int i = 0; i < 200; ++i) {
-        {
-            std::lock_guard<std::mutex> lock(clientMutex);
-            if (!receivedMessages.empty()) {
-                respStr = receivedMessages.back();
-                receivedMessages.clear();
-                break;
-            }
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    CHECK(!respStr.empty());
-    auto pSaveResp = juce::JSON::parse(juce::String(respStr));
+    const std::string saveRespStr = waitForResponseId("s_save_1");
+    CHECK(!saveRespStr.empty());
+    auto pSaveResp = juce::JSON::parse(juce::String(saveRespStr));
     CHECK(static_cast<bool>(pSaveResp["success"]) == false);
     CHECK(static_cast<int>(pSaveResp["error"]["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
 
@@ -4472,6 +4471,77 @@ void testLatencyBreakdownTelemetryM403()
 // Entry point
 // ===========================================================================
 
+void testControlServerShutdownChurnRaceFix()
+{
+    std::cout << "[TEST] ControlServer WebSocket shutdown churn race fix (20 cycles)..." << std::endl;
+    auto engine = makeTestEngine();
+    for (int i = 0; i < 20; ++i)
+    {
+        const int port = 9210 + (i % 5);
+        ControlServer server(*engine, port);
+        CHECK(server.setPin("395821"));
+        CHECK(server.start(port));
+
+        ix::WebSocket ws;
+        ws.disableAutomaticReconnection();
+        ws.setUrl("ws://127.0.0.1:" + std::to_string(port));
+        std::atomic<bool> open{false};
+        ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+        {
+            if (m->type == ix::WebSocketMessageType::Open)
+                open = true;
+        });
+        ws.start();
+        for (int t = 0; t < 100 && !open.load(); ++t)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+        if ((i % 2) == 0)
+        {
+            ws.stop();
+            server.stop();
+        }
+        else
+        {
+            // Reverse teardown order: server stops while client is still open
+            server.stop();
+            ws.stop();
+        }
+    }
+    std::cout << "[PASS] ControlServer WebSocket shutdown churn race fix (20 cycles)." << std::endl;
+}
+
+template <typename Fn>
+static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
+{
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool done = false;
+
+    std::thread watchdog([&]()
+    {
+        std::unique_lock<std::mutex> lock(mtx);
+        if (!cv.wait_for(lock, std::chrono::seconds(timeoutSeconds), [&]() { return done; }))
+        {
+            std::cerr << "\n[TIMEOUT] ControlProtocolTests hung in '" << name
+                      << "' after " << timeoutSeconds << "s; aborting." << std::endl;
+            std::cout << "\n[TIMEOUT] ControlProtocolTests hung in '" << name
+                      << "' after " << timeoutSeconds << "s; aborting." << std::endl;
+            std::cerr.flush();
+            std::cout.flush();
+            std::_Exit(2);
+        }
+    });
+
+    fn();
+
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        done = true;
+    }
+    cv.notify_one();
+    watchdog.join();
+}
+
 int main()
 {
     ix::initNetSystem();
@@ -4482,74 +4552,75 @@ int main()
     std::cout << "=========================================================" << std::endl;
 
     // --- DSDCPTypes ---
-    testMessageTypeRoundTrip();
-    testCommandMethodRoundTrip();
-    testDSDCPResponseHelpers();
-    testParameterValidationHelpers();
+    runTestWithTimeout("testMessageTypeRoundTrip", 20, testMessageTypeRoundTrip);
+    runTestWithTimeout("testCommandMethodRoundTrip", 20, testCommandMethodRoundTrip);
+    runTestWithTimeout("testDSDCPResponseHelpers", 20, testDSDCPResponseHelpers);
+    runTestWithTimeout("testParameterValidationHelpers", 20, testParameterValidationHelpers);
 
     // --- DSDCPSerializer ---
-    testSerialiserParseFrame();
-    testSerialiserExtractCommand();
-    testSerialiserResponseRoundTrip();
+    runTestWithTimeout("testSerialiserParseFrame", 20, testSerialiserParseFrame);
+    runTestWithTimeout("testSerialiserExtractCommand", 20, testSerialiserExtractCommand);
+    runTestWithTimeout("testSerialiserResponseRoundTrip", 20, testSerialiserResponseRoundTrip);
 
     // --- CommandDispatcher (Stage A) ---
-    testDispatcherChannelMute();
-    testDispatcherInvalidChannelIndex();
-    testDispatcherInvalidOutputIndex();
-    testDispatcherMissingParameter();
-    testDispatcherInvalidParameterType();
-    testDispatcherUnknownCommand();
-    testDispatcherGainRange();
-    testDispatcherFaderRange();
-    testDispatcherPanRange();
-    testDispatcherPflClearsDm();
-    testDispatcherDmClearsPfl();
-    testDispatcherOutputCommands();
-    testDispatcherRouteCommands();
-    testDispatcherSyncRequest();
-    testDispatcherAllChannelBoolCommands();
-    testFullJsonRoundTrip();
+    runTestWithTimeout("testDispatcherChannelMute", 20, testDispatcherChannelMute);
+    runTestWithTimeout("testDispatcherInvalidChannelIndex", 20, testDispatcherInvalidChannelIndex);
+    runTestWithTimeout("testDispatcherInvalidOutputIndex", 20, testDispatcherInvalidOutputIndex);
+    runTestWithTimeout("testDispatcherMissingParameter", 20, testDispatcherMissingParameter);
+    runTestWithTimeout("testDispatcherInvalidParameterType", 20, testDispatcherInvalidParameterType);
+    runTestWithTimeout("testDispatcherUnknownCommand", 20, testDispatcherUnknownCommand);
+    runTestWithTimeout("testDispatcherGainRange", 20, testDispatcherGainRange);
+    runTestWithTimeout("testDispatcherFaderRange", 20, testDispatcherFaderRange);
+    runTestWithTimeout("testDispatcherPanRange", 20, testDispatcherPanRange);
+    runTestWithTimeout("testDispatcherPflClearsDm", 20, testDispatcherPflClearsDm);
+    runTestWithTimeout("testDispatcherDmClearsPfl", 20, testDispatcherDmClearsPfl);
+    runTestWithTimeout("testDispatcherOutputCommands", 20, testDispatcherOutputCommands);
+    runTestWithTimeout("testDispatcherRouteCommands", 20, testDispatcherRouteCommands);
+    runTestWithTimeout("testDispatcherSyncRequest", 20, testDispatcherSyncRequest);
+    runTestWithTimeout("testDispatcherAllChannelBoolCommands", 20, testDispatcherAllChannelBoolCommands);
+    runTestWithTimeout("testFullJsonRoundTrip", 20, testFullJsonRoundTrip);
 
     // --- StateObserver & MixerStateSnapshot (Stage B) ---
-    testSnapshotCaptureAndEquality();
-    testSnapshotDiffing();
-    testSyncMessageGeneration();
-    testStateObserverDirtyCheckingAndEvents();
-    testStateObserverSyncAndMeters();
-    testEndToEndBidirectionalSync();
+    runTestWithTimeout("testSnapshotCaptureAndEquality", 20, testSnapshotCaptureAndEquality);
+    runTestWithTimeout("testSnapshotDiffing", 20, testSnapshotDiffing);
+    runTestWithTimeout("testSyncMessageGeneration", 20, testSyncMessageGeneration);
+    runTestWithTimeout("testStateObserverDirtyCheckingAndEvents", 20, testStateObserverDirtyCheckingAndEvents);
+    runTestWithTimeout("testStateObserverSyncAndMeters", 20, testStateObserverSyncAndMeters);
+    runTestWithTimeout("testEndToEndBidirectionalSync", 20, testEndToEndBidirectionalSync);
 
     // --- ClientManager & ControlServer (Stage C) ---
-    testClientManagerRegistrationAndAuth();
-    testControlServerLifecycleAndPort();
-    testControlServerClientConnectAndHandshake();
-    testControlServerCommandExecutionOverWebSocket();
-    testControlServerRestrictionOnSessionOperations();
-    testControlServerMeteringSubscription();
+    runTestWithTimeout("testClientManagerRegistrationAndAuth", 20, testClientManagerRegistrationAndAuth);
+    runTestWithTimeout("testControlServerLifecycleAndPort", 20, testControlServerLifecycleAndPort);
+    runTestWithTimeout("testControlServerClientConnectAndHandshake", 20, testControlServerClientConnectAndHandshake);
+    runTestWithTimeout("testControlServerCommandExecutionOverWebSocket", 20, testControlServerCommandExecutionOverWebSocket);
+    runTestWithTimeout("testControlServerRestrictionOnSessionOperations", 20, testControlServerRestrictionOnSessionOperations);
+    runTestWithTimeout("testControlServerShutdownChurnRaceFix", 20, testControlServerShutdownChurnRaceFix);
+    runTestWithTimeout("testControlServerMeteringSubscription", 20, testControlServerMeteringSubscription);
 
     // --- Desktop Integration (Stage D) ---
-    testControlServerDesktopIntegration();
+    runTestWithTimeout("testControlServerDesktopIntegration", 20, testControlServerDesktopIntegration);
 
     // --- USB / ADB Transport (Stage U) ---
-    testControlServerUsbAdbTransportEndpoint();
+    runTestWithTimeout("testControlServerUsbAdbTransportEndpoint", 20, testControlServerUsbAdbTransportEndpoint);
 
     // --- Authentication Hardening (M1-07) ---
-    testAuthHardeningPinRulesAndConstantTime();
-    testAuthHardeningLockoutAndLog();
-    testControlServerBindInterfaceIsolation();
-    testEveryV1CommandMapsAndWritesToParamStore();
-    testRoutePanProtocolDrivesAudioOutput();
-    testCommandPathOffMessageThreadDuringModalBlockM303();
-    testDscpV2CoexistenceAndEnvelopeM304();
-    testDscpV2EveryMethodM304();
-    testDscpV2EventsAndTelemetryM304();
-    testOscCodecAndServerRoundTripM305();
-    testWssMbedTlsPinnedFingerprintAndStorageM306();
-    testQrContentAndOneTimePairingDeviceTokenM307();
-    testClientRolesControlOperatorViewM307();
-    testParserFuzzing1MillionM308();
-    testRecallAndCommandTimingM309();
-    testRemoteOnlyEngineProcessM311();
-    testLatencyBreakdownTelemetryM403();
+    runTestWithTimeout("testAuthHardeningPinRulesAndConstantTime", 20, testAuthHardeningPinRulesAndConstantTime);
+    runTestWithTimeout("testAuthHardeningLockoutAndLog", 20, testAuthHardeningLockoutAndLog);
+    runTestWithTimeout("testControlServerBindInterfaceIsolation", 20, testControlServerBindInterfaceIsolation);
+    runTestWithTimeout("testEveryV1CommandMapsAndWritesToParamStore", 20, testEveryV1CommandMapsAndWritesToParamStore);
+    runTestWithTimeout("testRoutePanProtocolDrivesAudioOutput", 20, testRoutePanProtocolDrivesAudioOutput);
+    runTestWithTimeout("testCommandPathOffMessageThreadDuringModalBlockM303", 20, testCommandPathOffMessageThreadDuringModalBlockM303);
+    runTestWithTimeout("testDscpV2CoexistenceAndEnvelopeM304", 20, testDscpV2CoexistenceAndEnvelopeM304);
+    runTestWithTimeout("testDscpV2EveryMethodM304", 20, testDscpV2EveryMethodM304);
+    runTestWithTimeout("testDscpV2EventsAndTelemetryM304", 20, testDscpV2EventsAndTelemetryM304);
+    runTestWithTimeout("testOscCodecAndServerRoundTripM305", 20, testOscCodecAndServerRoundTripM305);
+    runTestWithTimeout("testWssMbedTlsPinnedFingerprintAndStorageM306", 20, testWssMbedTlsPinnedFingerprintAndStorageM306);
+    runTestWithTimeout("testQrContentAndOneTimePairingDeviceTokenM307", 20, testQrContentAndOneTimePairingDeviceTokenM307);
+    runTestWithTimeout("testClientRolesControlOperatorViewM307", 20, testClientRolesControlOperatorViewM307);
+    runTestWithTimeout("testParserFuzzing1MillionM308", 60, testParserFuzzing1MillionM308);
+    runTestWithTimeout("testRecallAndCommandTimingM309", 60, testRecallAndCommandTimingM309);
+    runTestWithTimeout("testRemoteOnlyEngineProcessM311", 60, testRemoteOnlyEngineProcessM311);
+    runTestWithTimeout("testLatencyBreakdownTelemetryM403", 20, testLatencyBreakdownTelemetryM403);
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

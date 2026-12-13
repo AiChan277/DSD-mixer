@@ -30,7 +30,14 @@ namespace dsd::control
 
         port_ = port;
         host_ = host.empty() ? "127.0.0.1" : host;
-        server_ = std::make_unique<ix::WebSocketServer>(port_, host_);
+        server_ = std::make_unique<ix::WebSocketServer>(
+            port_,
+            host_,
+            ix::SocketServer::kDefaultTcpBacklog,
+            ix::SocketServer::kDefaultMaxConnections,
+            ix::WebSocketServer::kDefaultHandShakeTimeoutSecs,
+            AF_INET,
+            5); // Keepalive ping prevents indefinite WSA_INFINITE blocking on orphaned peer closes
         server_->disablePerMessageDeflate();
 
         if (tlsEnabled_.load())
@@ -71,6 +78,11 @@ namespace dsd::control
     {
         if (server_)
         {
+            for (const auto& c : server_->getClients())
+            {
+                if (c)
+                    c->close(1001, "Server shutting down");
+            }
             server_->stop();
             server_.reset();
         }
