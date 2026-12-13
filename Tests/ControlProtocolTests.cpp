@@ -6439,6 +6439,183 @@ void testUndoAbSurfaceLockAndLiveTrayM608()
     std::cout << "[PASS] M6-08 history.undo/redo, channel.ab, plugin.ab, surface.lock 4230 allowlist, and OSC lock passed." << std::endl;
 }
 
+void testDuckingV2NamedTargetsVadTelemetryM609()
+{
+    std::cout << "[TEST] M6-09 Ducking v2 duck.rule.set named targets/trigger, VAD triggerMode, SHM GR, system.info, and preset recall..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->initializeV2Defaults();
+    engine->prepare(48000.0, 128, 2);
+
+    auto& chMgr = engine->getChannelManager();
+    chMgr.getChannel(0)->setName("Lead Mic");
+    chMgr.getChannel(0)->setMute(false);
+    chMgr.getChannel(0)->setDisableOutput(false);
+    chMgr.getChannel(2)->setName("GameAudio");
+    chMgr.getChannel(2)->setMute(false);
+    chMgr.getChannel(2)->setDisableOutput(false);
+    chMgr.getChannel(3)->setName("StreamMusic");
+    chMgr.getChannel(3)->setMute(false);
+    chMgr.getChannel(3)->setDisableOutput(false);
+
+    const std::string shmName = buildCanonicalTelemetryShmNameUtf8("m609-duck");
+    TelemetryShmWriter shmWriter(*engine, shmName, 60);
+    CHECK(shmWriter.start());
+
+    const int port = 9209;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port, "127.0.0.1", false));
+
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9209");
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> wsOpen{false};
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            wsOpen = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    ws.start();
+    for (int i = 0; i < 200 && !wsOpen; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(wsOpen);
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"m609-ctl\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    for (int i = 0; i < 200; ++i)
+    {
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (msgs.size() >= 2) { msgs.clear(); ready = true; }
+        }
+        if (ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    auto sendV2 = [&](int seq, const std::string& method, const std::string& paramsJson)
+    {
+        const std::string id = "d-" + std::to_string(seq);
+        const std::string payload = "{\"type\":\"command\",\"id\":\"" + id + "\",\"seq\":" + std::to_string(seq)
+            + ",\"method\":\"" + method + "\",\"params\":" + paramsJson + "}";
+        ws.sendText(payload);
+        for (int i = 0; i < 100; ++i)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (const auto& s : msgs)
+                {
+                    const auto v = juce::JSON::parse(juce::String(s));
+                    if ((v["type"].toString() == "response" || v["type"].toString() == "error")
+                        && v["id"].toString() == juce::String(id))
+                        return v;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return juce::var();
+    };
+
+    // 1. Configure duck rule with named trigger & targets + triggerMode "vad"
+    const auto rSet = sendV2(
+        1,
+        "duck.rule.set",
+        "{\"rule\":1,\"enabled\":true,\"trigger\":\"Lead Mic\",\"triggerMode\":\"vad\","
+        "\"targets\":[\"GameAudio\",\"StreamMusic\"],\"thresholdDb\":-28.0,\"depthDb\":-12.0,"
+        "\"attackMs\":2.0,\"holdMs\":40.0,\"releaseMs\":80.0}");
+    CHECK(static_cast<bool>(rSet["ok"]));
+
+    const auto& r0 = engine->getAutoDucker().getRule(0);
+    CHECK(r0.enabled.load());
+    CHECK(r0.triggerChannel.load() == 0);
+    CHECK(r0.useVadTrigger.load());
+    CHECK(r0.targetMask.load() == ((1u << 2) | (1u << 3)));
+    CHECK(std::abs(r0.depthDb.load() - (-12.0f)) < 0.05f);
+
+    // 2. Unknown target name returns ErrorCode::NotFound
+    const auto rMissing = sendV2(2, "duck.rule.set", "{\"rule\":1,\"targets\":[\"NonexistentDeck\"]}");
+    CHECK(rMissing["type"].toString() == "error");
+    CHECK(static_cast<int>(rMissing["code"]) == static_cast<int>(ErrorCode::NotFound));
+
+    // 3. Drive speech-band 1 kHz trigger -> verify live SHM gainReductionDb + system.info ducking payload
+    auto micSrc = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    micSrc->setEnabled(true);
+    chMgr.getChannel(0)->setInputSource(std::move(micSrc));
+
+    auto musicSrc = std::make_unique<dsd::SineGeneratorSource>(500.0f, 0.20f);
+    musicSrc->setEnabled(true);
+    chMgr.getChannel(3)->setInputSource(std::move(musicSrc));
+
+    juce::AudioBuffer<float> hwOut(8, 128);
+    juce::AudioIODeviceCallbackContext ctx{};
+    for (int b = 0; b < 40; ++b)
+    {
+        hwOut.clear();
+        float* ptrs[8]{};
+        for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+        engine->audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, 128, ctx);
+    }
+    shmWriter.writeFrameNow();
+
+    {
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, shmName.c_str(), static_cast<int>(shmName.size()), nullptr, 0);
+        std::wstring wideShm(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, shmName.c_str(), static_cast<int>(shmName.size()), wideShm.data(), wlen);
+        HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, wideShm.c_str());
+        CHECK(hMap != nullptr);
+        const auto* blockPtr = static_cast<const TelemetryShmBlock*>(
+            MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(TelemetryShmBlock)));
+        CHECK(blockPtr != nullptr);
+        CHECK(blockPtr->channels[3].gainReductionDb < -6.0f);
+        CHECK(blockPtr->channels[2].gainReductionDb < -6.0f);
+        CHECK(blockPtr->channels[0].gainReductionDb == 0.0f);
+        UnmapViewOfFile(blockPtr);
+        CloseHandle(hMap);
+    }
+
+    const auto rSys = sendV2(3, "system.info", "{}");
+    CHECK(static_cast<bool>(rSys["ok"]));
+    const auto duckArr = rSys["result"]["ducking"];
+    CHECK(duckArr.isArray() && duckArr.getArray()->size() == AutoDucker::kMaxRules);
+    const auto d0 = (*duckArr.getArray())[0];
+    CHECK(static_cast<int>(d0["rule"]) == 1);
+    CHECK(static_cast<bool>(d0["enabled"]));
+    CHECK(static_cast<bool>(d0["useVad"]));
+    CHECK(d0["triggerChannelName"].toString().contains("Lead Mic"));
+    CHECK(d0["targets"].isArray() && d0["targets"].getArray()->size() == 2);
+    CHECK((*d0["targets"].getArray())[1]["name"].toString() == "StreamMusic");
+    CHECK(static_cast<double>((*d0["targets"].getArray())[1]["gainReductionDb"]) < -6.0);
+
+    // 4. Preset store/recall via DSDCP v2 preserves duck rule settings
+    CHECK(static_cast<bool>(sendV2(4, "preset.store", "{\"id\":\"user.duckv2_proto\",\"name\":\"DuckV2Proto\"}")["ok"]));
+    const auto savedRec = engine->getPresetManager().findPresetByName("DuckV2Proto");
+    CHECK(savedRec.has_value());
+
+    CHECK(static_cast<bool>(sendV2(5, "duck.rule.set", "{\"rule\":1,\"enabled\":false,\"useVad\":false,\"depthDb\":-3.0}")["ok"]));
+    CHECK(!r0.enabled.load() && !r0.useVadTrigger.load());
+
+    if (savedRec.has_value())
+    {
+        CHECK(static_cast<bool>(sendV2(6, "preset.recall", "{\"id\":\"" + savedRec->id + "\",\"transitionMs\":0}")["ok"]));
+        CHECK(r0.enabled.load());
+        CHECK(r0.useVadTrigger.load());
+        CHECK(std::abs(r0.depthDb.load() - (-12.0f)) < 0.05f);
+
+        engine->getPresetManager().deleteUserPreset(savedRec->id);
+    }
+    engine->audioDeviceStopped();
+    ws.stop();
+    server.stop();
+    shmWriter.stop();
+
+    std::cout << "[PASS] M6-09 Ducking v2 duck.rule.set, SHM GR telemetry, system.info, and preset recall passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -6560,6 +6737,7 @@ static void runTests(const std::string& filter)
     maybeRun("testAlarmsRemoteTopicIntrusionAndSystemInfoM606", 30, testAlarmsRemoteTopicIntrusionAndSystemInfoM606);
     maybeRun("testRecordingDscpV2ReplayAndEventsM607", 30, testRecordingDscpV2ReplayAndEventsM607);
     maybeRun("testUndoAbSurfaceLockAndLiveTrayM608", 30, testUndoAbSurfaceLockAndLiveTrayM608);
+    maybeRun("testDuckingV2NamedTargetsVadTelemetryM609", 30, testDuckingV2NamedTargetsVadTelemetryM609);
 }
 
 int main(int argc, char* argv[])

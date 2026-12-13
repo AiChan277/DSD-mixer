@@ -11,6 +11,7 @@ namespace dsd
 
     void registerEngineParameters(ParamStore& store, AudioEngine& engine);
     void syncParamStoreFromEngine(ParamStore& store, const AudioEngine& engine);
+    juce::var serializeDuckingStatusVar(const AudioEngine& engine);
 
     std::optional<std::string> paramIdForV1Command(dsd::control::CommandMethod method,
                                                    int channelIdx0,

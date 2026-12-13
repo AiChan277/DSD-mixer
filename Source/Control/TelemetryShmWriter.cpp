@@ -216,7 +216,8 @@ namespace dsd::control
             {
                 const auto& postMv = ch->getMeterValues();
                 const auto& inMv   = ch->getMeterInput();
-                copyMeterValues(postMv, scratch.channels[i], 0.0f, false);
+                const float duckGr = engine_.getAutoDucker().getChannelDuckDb(static_cast<int>(i));
+                copyMeterValues(postMv, scratch.channels[i], duckGr, false);
                 copyMeterValues(inMv, scratch.channelInputs[i], 0.0f, false);
                 if (ch->hasAnyStageClipped())
                 {

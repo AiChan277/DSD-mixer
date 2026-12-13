@@ -228,7 +228,7 @@ the UI killed every 5 minutes: zero xruns caused by UI restarts; owner review of
 - [x] **M6-07 Recording and replay buffer** (BCAST 9). Accept: recorded file bit-identical to the engine
   bus output.
 - [x] **M6-08 Undo, A/B, surface lock, LIVE state** (BCAST 10).
-- [ ] **M6-09 Ducking v2** (BCAST 12).
+- [x] **M6-09 Ducking v2** (BCAST 12).
 
 **M6 Verification Gate**: `.\tools\ci.ps1`; 60-minute soak at 128 samples with zero xruns; report.
 

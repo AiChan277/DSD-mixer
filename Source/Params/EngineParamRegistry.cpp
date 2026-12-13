@@ -96,6 +96,7 @@ namespace dsd
 
         void applyDuckEn(void* p, float v) noexcept { static_cast<AutoDucker::Rule*>(p)->enabled.store(v >= 0.5f, std::memory_order_relaxed); }
         void applyDuckTrig(void* p, float v) noexcept { static_cast<AutoDucker::Rule*>(p)->triggerChannel.store(static_cast<int>(std::llround(v)), std::memory_order_relaxed); }
+        void applyDuckUseVad(void* p, float v) noexcept { static_cast<AutoDucker::Rule*>(p)->useVadTrigger.store(v >= 0.5f, std::memory_order_relaxed); }
         void applyDuckMask(void* p, float v) noexcept { static_cast<AutoDucker::Rule*>(p)->targetMask.store(static_cast<uint32_t>(std::max(0.0f, std::round(v))), std::memory_order_relaxed); }
         void applyDuckThresh(void* p, float v) noexcept { static_cast<AutoDucker::Rule*>(p)->thresholdDb.store(v, std::memory_order_relaxed); }
         void applyDuckDepth(void* p, float v) noexcept { static_cast<AutoDucker::Rule*>(p)->depthDb.store(v, std::memory_order_relaxed); }
@@ -456,6 +457,7 @@ namespace dsd
 
             store.registerParam(makeDesc(dPrefix + "enabled",     ParamType::Bool,  0.0f,    1.0f,      0.0f,   "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, rule, &applyDuckEn));
             store.registerParam(makeDesc(dPrefix + "trigger",     ParamType::Int,  -1.0f,    31.0f,    -1.0f,   "",     ParamTaper::Linear, 0.0f, RecallClass::Processing, rule, &applyDuckTrig));
+            store.registerParam(makeDesc(dPrefix + "use_vad",     ParamType::Bool,  0.0f,    1.0f,      0.0f,   "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, rule, &applyDuckUseVad));
             store.registerParam(makeDesc(dPrefix + "target_mask", ParamType::Int,   0.0f,    65535.0f,  0.0f,   "",     ParamTaper::Linear, 0.0f, RecallClass::Processing, rule, &applyDuckMask));
             store.registerParam(makeDesc(dPrefix + "threshold",   ParamType::Float, -60.0f,  0.0f,     -35.0f,  "dB",   ParamTaper::Linear, 5.0f, RecallClass::Processing, rule, &applyDuckThresh));
             store.registerParam(makeDesc(dPrefix + "depth",       ParamType::Float, -40.0f,  0.0f,     -12.0f,  "dB",   ParamTaper::Linear, 5.0f, RecallClass::Processing, rule, &applyDuckDepth));
@@ -660,6 +662,7 @@ namespace dsd
             const std::string dPrefix = "sys.duck." + std::to_string(r + 1) + ".";
             syncNum(dPrefix + "enabled",     rule.enabled.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
             syncNum(dPrefix + "trigger",     static_cast<float>(rule.triggerChannel.load(std::memory_order_relaxed)));
+            syncNum(dPrefix + "use_vad",     rule.useVadTrigger.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
             syncNum(dPrefix + "target_mask", static_cast<float>(rule.targetMask.load(std::memory_order_relaxed)));
             syncNum(dPrefix + "threshold",   rule.thresholdDb.load(std::memory_order_relaxed));
             syncNum(dPrefix + "depth",       rule.depthDb.load(std::memory_order_relaxed));
@@ -737,5 +740,61 @@ namespace dsd
             default:
                 return std::nullopt;
         }
+    }
+
+    juce::var serializeDuckingStatusVar(const AudioEngine& engine)
+    {
+        const auto& ducker = engine.getAutoDucker();
+        const auto& chMgr = engine.getChannelManager();
+        const int numCh = chMgr.getNumChannels();
+
+        juce::Array<juce::var> rulesArr;
+        for (int r = 0; r < AutoDucker::kMaxRules; ++r)
+        {
+            const auto& rule = ducker.getRule(r);
+            const int trigIdx0 = rule.triggerChannel.load(std::memory_order_relaxed);
+            const uint32_t mask = rule.targetMask.load(std::memory_order_relaxed);
+
+            std::string trigName = "Unassigned";
+            if (trigIdx0 >= 0 && trigIdx0 < numCh)
+            {
+                if (const auto* tch = chMgr.getChannel(trigIdx0))
+                    trigName = "CH " + std::to_string(trigIdx0 + 1) + " " + tch->getName();
+            }
+
+            auto rObj = std::make_unique<juce::DynamicObject>();
+            rObj->setProperty("rule", r + 1);
+            rObj->setProperty("enabled", rule.enabled.load(std::memory_order_relaxed));
+            rObj->setProperty("triggerChannel", trigIdx0);
+            rObj->setProperty("triggerChannelName", juce::String(trigName));
+            rObj->setProperty("useVad", rule.useVadTrigger.load(std::memory_order_relaxed));
+            rObj->setProperty("triggered", rule.triggered.load(std::memory_order_relaxed));
+            rObj->setProperty("currentGainDb", static_cast<double>(rule.currentGainDb.load(std::memory_order_relaxed)));
+            rObj->setProperty("targetMask", static_cast<juce::int64>(mask));
+            rObj->setProperty("thresholdDb", static_cast<double>(rule.thresholdDb.load(std::memory_order_relaxed)));
+            rObj->setProperty("depthDb", static_cast<double>(rule.depthDb.load(std::memory_order_relaxed)));
+            rObj->setProperty("attackMs", static_cast<double>(rule.attackMs.load(std::memory_order_relaxed)));
+            rObj->setProperty("holdMs", static_cast<double>(rule.holdMs.load(std::memory_order_relaxed)));
+            rObj->setProperty("releaseMs", static_cast<double>(rule.releaseMs.load(std::memory_order_relaxed)));
+
+            juce::Array<juce::var> tgtsArr;
+            for (int c = 0; c < numCh && c < 32; ++c)
+            {
+                if (((mask >> c) & 1u) != 0u && c != trigIdx0)
+                {
+                    if (const auto* ch = chMgr.getChannel(c))
+                    {
+                        auto tObj = std::make_unique<juce::DynamicObject>();
+                        tObj->setProperty("ch", c + 1);
+                        tObj->setProperty("name", juce::String(ch->getName()));
+                        tObj->setProperty("gainReductionDb", static_cast<double>(ducker.getChannelDuckDb(c)));
+                        tgtsArr.add(juce::var(tObj.release()));
+                    }
+                }
+            }
+            rObj->setProperty("targets", juce::var(tgtsArr));
+            rulesArr.add(juce::var(rObj.release()));
+        }
+        return juce::var(rulesArr);
     }
 } // namespace dsd

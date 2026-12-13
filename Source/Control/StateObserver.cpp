@@ -1,6 +1,7 @@
 #include "Control/StateObserver.h"
 #include "Control/DSDCPSerializer.h"
 #include "Audio/AudioEngine.h"
+#include "Params/EngineParamRegistry.h"
 #include "Session/PresetManager.h"
 #include "Output/OutputManager.h"
 #include "Output/OutputBus.h"
@@ -342,6 +343,7 @@ namespace dsd::control
                     }
                 }
                 sysObj->setProperty("broadcastDelay", juce::var(delayArr));
+                sysObj->setProperty("ducking", serializeDuckingStatusVar(engine_));
 
                 juce::Array<juce::var> activeAlarmsArr;
                 for (const auto& id : AlarmMonitor::maskToIds(engine_.getAlarmMonitor().getActiveMask()))

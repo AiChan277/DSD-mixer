@@ -192,10 +192,11 @@ sound on the monitor only (`sys.alarm.beep_enabled`). Configurable thresholds: `
 ## 12. Ducking
 
 v1 auto-ducking (4 rules, trigger channel, targets, threshold, depth, attack, hold, release) becomes
-graph-native with these additions: targets are chosen by channel name; a trigger can be
-voice-activity based (the main mic speaking, from the noise-suppression model's VAD) instead of
-level based; since the strip layout is frozen (AGENTS R-07), the Ducking panel shows live gain
-reduction per target; rules are part of presets.
+graph-native with these additions:
+- Targets (`targets`) and trigger (`trigger`) can be specified by channel name (matched case-insensitively across active channel names) in addition to 1-based channel indices or `ch.<N>` descriptors.
+- Triggers support Voice-Activity Detection (`sys.duck.<R>.use_vad`, `useVad` / `triggerMode: "vad"`): consumes external noise-suppression VAD state on the trigger channel (`AudioChannel::setExternalVadActive`) when active, or an embedded real-time 300 Hz–3.4 kHz Butterworth voice-band envelope detector (lock-free, preallocated per `ARCHITECTURE 3`) when no NS plugin VAD override is present.
+- Since the strip layout is frozen (`AGENTS R-07`), the Ducking panel (`SidePanelId::Ducking`) displays live per-target gain reduction (`dB`) fed via `TelemetryShmWriter::channels[c].gainReductionDb` and `system` / `system.info` `"ducking"` telemetry.
+- All `sys.duck.<R>.*` parameters (`enabled`, `trigger`, `use_vad`, `target_mask`, `threshold`, `depth`, `attack`, `hold`, `release`) carry `RecallClass::Processing` and are saved/recalled inside presets.
 
 ## 13. Tests
 

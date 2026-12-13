@@ -25,6 +25,7 @@ namespace dsd
         {
             std::atomic<bool> enabled{false};
             std::atomic<int> triggerChannel{-1};
+            std::atomic<bool> useVadTrigger{false};
             std::atomic<uint32_t> targetMask{0};   // bit n = channel n is ducked
             std::atomic<float> thresholdDb{-35.0f};
             std::atomic<float> depthDb{-12.0f};
@@ -36,9 +37,12 @@ namespace dsd
             std::atomic<float> currentGainDb{0.0f};
             std::atomic<bool> triggered{false};
 
-            // Audio-thread state
+            // Audio-thread state (preallocated 300Hz-3.4kHz speech-band envelope state; zero alloc)
             float gainDb{0.0f};
             int holdRemaining{0};
+            float hpPrevIn{0.0f};
+            float hpPrevOut{0.0f};
+            float lpPrevOut{0.0f};
         };
 
         void prepare(double sampleRate) noexcept;
@@ -55,6 +59,8 @@ namespace dsd
         static constexpr int kMaxChannels = 32;
 
         double sampleRate{48000.0};
+        float vadHpAlpha{0.96f};
+        float vadLpAlpha{0.35f};
         std::array<Rule, kMaxRules> rules;
         std::array<float, kMaxChannels> lastChannelDb{};          // audio thread
         std::array<std::atomic<float>, kMaxChannels> channelDbUi{}; // UI readout

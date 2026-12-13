@@ -8311,6 +8311,150 @@ void testM608UndoRecall200GestureChannelPluginAbAndSurfaceLock()
     std::cout << "[PASS] M6-08 200-step gesture Undo/Redo, recall undo, and Ch/Plugin A-B passed." << std::endl;
 }
 
+void testM609DuckingV2NamedTargetsVadAndPresetInclusion()
+{
+    std::cout << "[TEST] M6-09 Graph-native Ducking v2 (VAD trigger, 60 Hz rejection, presets, live GR)..." << std::endl;
+
+    constexpr double kSr = 48000.0;
+    constexpr int kBs = 128;
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    engine.prepare(kSr, kBs, 2);
+
+    auto& chMgr = engine.getChannelManager();
+    auto& ducker = engine.getAutoDucker();
+    auto& pm = engine.getPresetManager();
+    auto& store = engine.getParamStore();
+
+    auto* mic = chMgr.getChannel(0);
+    auto* game = chMgr.getChannel(2);
+    auto* bgm = chMgr.getChannel(3);
+    CHECK(mic != nullptr && game != nullptr && bgm != nullptr);
+
+    mic->setMute(false);
+    mic->setDisableOutput(false);
+    mic->setGainDb(0.0f);
+    mic->setFaderDb(0.0f);
+
+    game->setMute(false);
+    game->setDisableOutput(false);
+    game->setFaderDb(0.0f);
+
+    bgm->setMute(false);
+    bgm->setDisableOutput(false);
+    bgm->setFaderDb(0.0f);
+
+    auto bgmSrc = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    bgmSrc->setEnabled(true);
+    bgm->setInputSource(std::move(bgmSrc));
+
+    auto gameSrc = std::make_unique<dsd::SineGeneratorSource>(500.0f, 0.20f);
+    gameSrc->setEnabled(true);
+    game->setInputSource(std::move(gameSrc));
+
+    auto setParam = [&](const std::string& id, float v) {
+        const auto idx = store.findIndex(id);
+        CHECK(idx.has_value());
+        store.setFloat(*idx, v, dsd::ParamWriteSource::UI);
+    };
+
+    setParam("sys.duck.1.enabled", 1.0f);
+    setParam("sys.duck.1.trigger", 0.0f);
+    setParam("sys.duck.1.use_vad", 1.0f);
+    setParam("sys.duck.1.target_mask", static_cast<float>((1u << 2) | (1u << 3)));
+    setParam("sys.duck.1.threshold", -28.0f);
+    setParam("sys.duck.1.depth", -12.0f);
+    setParam("sys.duck.1.attack", 2.0f);
+    setParam("sys.duck.1.hold", 40.0f);
+    setParam("sys.duck.1.release", 35.0f);
+
+    juce::AudioBuffer<float> hwOut(8, kBs);
+    juce::AudioIODeviceCallbackContext ctx{};
+    auto runBlocks = [&](int count) {
+        for (int b = 0; b < count; ++b)
+        {
+            hwOut.clear();
+            float* ptrs[8]{};
+            for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+        }
+    };
+
+    // 1. External VAD override: silent mic stays unducked until VAD active = 1, then releases on 0
+    mic->setExternalVadState(-1);
+    runBlocks(12);
+    CHECK(ducker.getChannelDuckDb(3) > -0.2f);
+    const float baselineBgmRms = bgm->getOutputBuffer().getRMSLevel(0, 0, kBs);
+    CHECK(baselineBgmRms > 0.12f);
+
+    mic->setExternalVadState(1);
+    runBlocks(32); // ~85 ms > attack (2 ms)
+    CHECK(ducker.getChannelDuckDb(3) < -9.0f);
+    CHECK(ducker.getChannelDuckDb(2) < -9.0f);
+    CHECK(ducker.getChannelDuckDb(0) == 0.0f); // trigger never self-ducks
+    const float duckedBgmRms = bgm->getOutputBuffer().getRMSLevel(0, 0, kBs);
+    CHECK(duckedBgmRms < baselineBgmRms * 0.40f);
+
+    mic->setExternalVadState(0);
+    runBlocks(90); // ~240 ms > hold (40 ms) + release (35 ms)
+    CHECK(ducker.getChannelDuckDb(3) > -0.25f);
+
+    // 2. Voice-band (300 Hz - 3.4 kHz) VAD rejects 60 Hz rumble at -23 dBFS RMS,
+    //    whereas level mode triggers on 60 Hz and VAD mode triggers on 1 kHz speech-band tone.
+    mic->setExternalVadState(-1);
+    auto rumbleSrc = std::make_unique<dsd::SineGeneratorSource>(60.0f, 0.10f);
+    rumbleSrc->setEnabled(true);
+    mic->setInputSource(std::move(rumbleSrc));
+    runBlocks(40);
+    CHECK(ducker.getChannelDuckDb(3) > -0.5f); // 60 Hz rejected by voice-band VAD!
+
+    setParam("sys.duck.1.use_vad", 0.0f); // Switch to level mode -> same 60 Hz signal triggers
+    runBlocks(32);
+    CHECK(ducker.getChannelDuckDb(3) < -9.0f);
+
+    setParam("sys.duck.1.use_vad", 1.0f); // Back to VAD -> Wait for hold+release, confirm 60 Hz releases
+    runBlocks(90);
+    CHECK(ducker.getChannelDuckDb(3) > -0.5f);
+
+    auto speechSrc = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.10f);
+    speechSrc->setEnabled(true);
+    mic->setInputSource(std::move(speechSrc));
+    runBlocks(32);
+    CHECK(ducker.getChannelDuckDb(3) < -9.0f); // 1 kHz voice-band signal triggers VAD cleanly
+
+    // 3. Preset storage & recall persists Ducking v2 rules (RecallClass::Processing)
+    setParam("sys.duck.1.threshold", -26.0f);
+    setParam("sys.duck.1.depth", -11.5f);
+    setParam("sys.duck.1.hold", 150.0f);
+    dsd::PresetScope scope{};
+    scope.includeMix = true;
+    scope.includeProcessing = true;
+    scope.includeRouting = true;
+    CHECK(pm.captureCurrentAsPreset("user.duck_v2_test", "DuckV2", scope, 0.0, false));
+
+    setParam("sys.duck.1.enabled", 0.0f);
+    setParam("sys.duck.1.use_vad", 0.0f);
+    setParam("sys.duck.1.target_mask", 0.0f);
+    setParam("sys.duck.1.depth", -3.0f);
+    setParam("sys.duck.1.hold", 10.0f);
+
+    CHECK(pm.recallPresetById("user.duck_v2_test", 1, 1, dsd::ParamWriteSource::Snapshot, 0.0, nullptr, true));
+    const auto& r0 = ducker.getRule(0);
+    CHECK(r0.enabled.load());
+    CHECK(r0.triggerChannel.load() == 0);
+    CHECK(r0.useVadTrigger.load());
+    CHECK(r0.targetMask.load() == ((1u << 2) | (1u << 3)));
+    CHECK(std::abs(r0.depthDb.load() - (-11.5f)) < 0.05f);
+    CHECK(std::abs(r0.thresholdDb.load() - (-26.0f)) < 0.05f);
+    CHECK(std::abs(r0.holdMs.load() - 150.0f) < 0.5f);
+
+    pm.deleteUserPreset("user.duck_v2_test");
+    engine.audioDeviceStopped();
+
+    std::cout << "[PASS] M6-09 Graph-native Ducking v2 (VAD trigger, 60 Hz rejection, presets, live GR) passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -8410,6 +8554,7 @@ int main(int argc, char* argv[])
     maybeRun("testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep", testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep);
     maybeRun("testM607RecordingBitExactBwfRf64ReplayAndSlowDisk", testM607RecordingBitExactBwfRf64ReplayAndSlowDisk);
     maybeRun("testM608UndoRecall200GestureChannelPluginAbAndSurfaceLock", testM608UndoRecall200GestureChannelPluginAbAndSurfaceLock);
+    maybeRun("testM609DuckingV2NamedTargetsVadAndPresetInclusion", testM609DuckingV2NamedTargetsVadAndPresetInclusion);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

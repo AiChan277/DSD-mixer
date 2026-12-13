@@ -126,6 +126,29 @@ impl LiveBridgeHandle {
                         changed = true;
                     }
                 }
+                for rule in &mut state.ducking_panel.rules {
+                    if !rule.active {
+                        continue;
+                    }
+                    for (tname, gr_db) in &mut rule.targets {
+                        let ch_idx = (0..n_ch).find(|&i| {
+                            let prefix = format!("CH {:02} ", i + 1);
+                            tname.starts_with(&prefix)
+                                || tname.eq_ignore_ascii_case(&state.strips[i].name)
+                        });
+                        if let Some(i) = ch_idx {
+                            let live_gr = if snap.block.channels[i].gainReductionDb.is_finite() {
+                                snap.block.channels[i].gainReductionDb.min(0.0)
+                            } else {
+                                0.0
+                            };
+                            if (*gr_db - live_gr).abs() > 0.05 {
+                                *gr_db = live_gr;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
 
                 // Outputs [0..n_out] meters + limiter GR
                 let n_out = (hdr.activeOutputs as usize).min(state.outputs.len());
@@ -523,7 +546,11 @@ fn handle_outgoing_command(
             let _ = client.send_command("surface.lock", json!({ "locked": locked }), timeout);
         }
         ShellCommand::SetLiveState(live) => {
-            let _ = client.send_command("param.set", json!({ "id": "sys.live", "value": live }), timeout);
+            let _ = client.send_command(
+                "param.set",
+                json!({ "id": "sys.live", "value": live }),
+                timeout,
+            );
         }
         ShellCommand::ChannelAb { ch_1_based, bank_b } => {
             let _ = client.send_command(
@@ -532,12 +559,31 @@ fn handle_outgoing_command(
                 timeout,
             );
         }
-        ShellCommand::PluginAb { ch_1_based, slot_1_based, bank_b } => {
+        ShellCommand::PluginAb {
+            ch_1_based,
+            slot_1_based,
+            bank_b,
+        } => {
             let _ = client.send_command(
                 "plugin.ab",
                 json!({ "ch": ch_1_based, "slot": slot_1_based, "bank": if bank_b { "b" } else { "a" } }),
                 timeout,
             );
+        }
+        ShellCommand::DuckRuleSet {
+            rule,
+            enabled,
+            use_vad,
+        } => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("rule".to_string(), json!(rule));
+            if let Some(en) = enabled {
+                obj.insert("enabled".to_string(), json!(en));
+            }
+            if let Some(uv) = use_vad {
+                obj.insert("useVad".to_string(), json!(uv));
+            }
+            let _ = client.send_command("duck.rule.set", Value::Object(obj), timeout);
         }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
@@ -780,6 +826,67 @@ pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
     if let Some(rec) = payload.get("recording") {
         apply_recording_status_json(state, rec);
     }
+    if let Some(duck_arr) = payload.get("ducking").and_then(|v| v.as_array()) {
+        for rval in duck_arr {
+            let Some(rule_id) = rval
+                .get("rule")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+            else {
+                continue;
+            };
+            if let Some(rule) = state
+                .ducking_panel
+                .rules
+                .iter_mut()
+                .find(|r| r.id == rule_id)
+            {
+                if let Some(en) = rval.get("enabled").and_then(|v| v.as_bool()) {
+                    rule.active = en;
+                }
+                if let Some(tn) = rval.get("triggerChannelName").and_then(|v| v.as_str()) {
+                    rule.trigger_ch_name = tn.to_string();
+                }
+                if let Some(uv) = rval.get("useVad").and_then(|v| v.as_bool()) {
+                    rule.use_vad_trigger = uv;
+                }
+                if let Some(th) = rval.get("thresholdDb").and_then(|v| v.as_f64()) {
+                    rule.threshold_db = th as f32;
+                }
+                if let Some(dp) = rval.get("depthDb").and_then(|v| v.as_f64()) {
+                    rule.depth_db = dp as f32;
+                }
+                if let Some(at) = rval.get("attackMs").and_then(|v| v.as_f64()) {
+                    rule.attack_ms = at as f32;
+                }
+                if let Some(hd) = rval.get("holdMs").and_then(|v| v.as_f64()) {
+                    rule.hold_ms = hd as f32;
+                }
+                if let Some(rl) = rval.get("releaseMs").and_then(|v| v.as_f64()) {
+                    rule.release_ms = rl as f32;
+                }
+                if let Some(tarr) = rval.get("targets").and_then(|v| v.as_array()) {
+                    rule.targets = tarr
+                        .iter()
+                        .filter_map(|tv| {
+                            let ch = tv.get("ch").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let name = tv.get("name").and_then(|v| v.as_str())?;
+                            let gr = tv
+                                .get("gainReductionDb")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0) as f32;
+                            let label = if ch > 0 {
+                                format!("CH {:02} {}", ch, name)
+                            } else {
+                                name.to_string()
+                            };
+                            Some((label, gr))
+                        })
+                        .collect();
+                }
+            }
+        }
+    }
 }
 
 fn apply_recording_status_json(state: &mut DesktopShellState, rec: &Value) {
@@ -998,7 +1105,24 @@ mod tests {
                 "undoCount": 4,
                 "redoCount": 1,
                 "undoLabel": "Recall Chat",
-                "redoLabel": "ch.1.fader"
+                "redoLabel": "ch.1.fader",
+                "ducking": [
+                    {
+                        "rule": 1,
+                        "enabled": true,
+                        "triggerChannel": 0,
+                        "triggerChannelName": "CH 1 Main Vocal",
+                        "useVad": true,
+                        "thresholdDb": -26.0,
+                        "depthDb": -12.0,
+                        "attackMs": 5.0,
+                        "holdMs": 120.0,
+                        "releaseMs": 280.0,
+                        "targets": [
+                            { "ch": 4, "name": "MusicDeck", "gainReductionDb": -6.5 }
+                        ]
+                    }
+                ]
             }
         });
         apply_system_info_json(&mut st, &sys);
@@ -1012,6 +1136,13 @@ mod tests {
         assert_eq!(st.redo_count, 1);
         assert_eq!(st.undo_label, "Recall Chat");
         assert!(st.device_healthy);
+        assert!(st.ducking_panel.rules[0].active);
+        assert!(st.ducking_panel.rules[0].use_vad_trigger);
+        assert_eq!(st.ducking_panel.rules[0].trigger_ch_name, "CH 1 Main Vocal");
+        assert!((st.ducking_panel.rules[0].depth_db - (-12.0)).abs() < 1e-4);
+        assert_eq!(st.ducking_panel.rules[0].targets.len(), 1);
+        assert_eq!(st.ducking_panel.rules[0].targets[0].0, "CH 04 MusicDeck");
+        assert!((st.ducking_panel.rules[0].targets[0].1 - (-6.5)).abs() < 1e-4);
 
         let alarm_ev = json!({
             "type": "event",
@@ -1025,7 +1156,10 @@ mod tests {
         assert_eq!(st.active_alarms, vec!["device_lost"]);
         assert!(!st.device_healthy);
         assert!(!st.alarm_beep_enabled);
-        assert!(st.event_log.iter().any(|e| e.message == "Device Lost ACTIVE"));
+        assert!(st
+            .event_log
+            .iter()
+            .any(|e| e.message == "Device Lost ACTIVE"));
 
         let rec_ev = json!({
             "type": "event",

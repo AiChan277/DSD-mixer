@@ -8,6 +8,12 @@ namespace dsd
     void AutoDucker::prepare(double sr) noexcept
     {
         sampleRate = sr > 1000.0 ? sr : 48000.0;
+        const double pi = 3.14159265358979323846;
+        const double rcHp = 1.0 / (2.0 * pi * 300.0);
+        const double dt = 1.0 / sampleRate;
+        vadHpAlpha = static_cast<float>(rcHp / (rcHp + dt));
+        const double rcLp = 1.0 / (2.0 * pi * 3400.0);
+        vadLpAlpha = static_cast<float>(dt / (rcLp + dt));
         reset();
     }
 
@@ -17,6 +23,9 @@ namespace dsd
         {
             r.gainDb = 0.0f;
             r.holdRemaining = 0;
+            r.hpPrevIn = 0.0f;
+            r.hpPrevOut = 0.0f;
+            r.lpPrevOut = 0.0f;
             r.currentGainDb.store(0.0f, std::memory_order_relaxed);
             r.triggered.store(false, std::memory_order_relaxed);
         }
@@ -53,20 +62,49 @@ namespace dsd
             float wantedDb = 0.0f;
             if (usable)
             {
-                float keyPeak = 0.0f;
+                const float threshold = std::pow(10.0f, rule.thresholdDb.load(std::memory_order_relaxed) / 20.0f);
+                const int holdSamples = static_cast<int>(rule.holdMs.load(std::memory_order_relaxed) * 0.001 * sampleRate);
+                bool trigHigh = false;
+
                 if (const auto* ch = channels.getChannel(trig))
                 {
                     if (!ch->getMute() && !ch->getDisableOutput())
                     {
-                        const auto& buf = ch->getOutputBuffer(); // post-fader key
-                        keyPeak = std::max(buf.getMagnitude(0, 0, numSamples), buf.getMagnitude(1, 0, numSamples));
+                        if (rule.useVadTrigger.load(std::memory_order_relaxed))
+                        {
+                            if (ch->hasExternalVadOverride())
+                            {
+                                trigHigh = ch->isExternalVadActive();
+                            }
+                            else
+                            {
+                                const auto& buf = ch->getOutputBuffer();
+                                const float* L = buf.getReadPointer(0);
+                                const float* R = (buf.getNumChannels() > 1) ? buf.getReadPointer(1) : L;
+                                float voiceBandPeak = 0.0f;
+                                for (int s = 0; s < numSamples; ++s)
+                                {
+                                    const float mono = 0.5f * (L[s] + R[s]);
+                                    const float hp = vadHpAlpha * (rule.hpPrevOut + mono - rule.hpPrevIn);
+                                    rule.hpPrevIn = mono;
+                                    rule.hpPrevOut = hp;
+                                    const float lp = rule.lpPrevOut + vadLpAlpha * (hp - rule.lpPrevOut);
+                                    rule.lpPrevOut = lp;
+                                    voiceBandPeak = std::max(voiceBandPeak, std::abs(lp));
+                                }
+                                trigHigh = (voiceBandPeak >= threshold);
+                            }
+                        }
+                        else
+                        {
+                            const auto& buf = ch->getOutputBuffer(); // post-fader key
+                            const float keyPeak = std::max(buf.getMagnitude(0, 0, numSamples), buf.getMagnitude(1, 0, numSamples));
+                            trigHigh = (keyPeak >= threshold);
+                        }
                     }
                 }
 
-                const float threshold = std::pow(10.0f, rule.thresholdDb.load(std::memory_order_relaxed) / 20.0f);
-                const int holdSamples = static_cast<int>(rule.holdMs.load(std::memory_order_relaxed) * 0.001 * sampleRate);
-
-                if (keyPeak >= threshold)
+                if (trigHigh)
                     rule.holdRemaining = holdSamples + numSamples;
 
                 const bool active = rule.holdRemaining > 0;

@@ -2427,16 +2427,87 @@ namespace dsd::control
         };
 
         if (cmd.params.hasProperty("enabled"))     if (auto e = addDuckField("enabled", cmd.params["enabled"])) return *e;
-        if (cmd.params.hasProperty("trigger"))     if (auto e = addDuckField("trigger", cmd.params["trigger"])) return *e;
+        if (cmd.params.hasProperty("trigger"))
+        {
+            const auto& tv = cmd.params["trigger"];
+            if (tv.isString())
+            {
+                const std::string raw = toLowerTrimmed(tv.toString().toStdString());
+                int resolved0 = -1;
+                int ch1 = 0;
+                if (parseOneBasedTargetIndex(tv, "ch", ch1) && ch1 >= 1 && ch1 <= engine_.getChannelManager().getNumChannels())
+                    resolved0 = ch1 - 1;
+                else
+                {
+                    const int numCh = engine_.getChannelManager().getNumChannels();
+                    for (int c = 0; c < numCh; ++c)
+                    {
+                        if (const auto* ch = engine_.getChannelManager().getChannel(c))
+                        {
+                            if (toLowerTrimmed(ch->getName()) == raw)
+                            {
+                                resolved0 = c;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (resolved0 < 0)
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown trigger channel name: " + tv.toString());
+                if (auto e = addDuckField("trigger", juce::var(resolved0))) return *e;
+            }
+            else if (auto e = addDuckField("trigger", tv)) return *e;
+        }
+        if (cmd.params.hasProperty("useVad"))
+            if (auto e = addDuckField("use_vad", cmd.params["useVad"])) return *e;
+        if (cmd.params.hasProperty("triggerMode"))
+        {
+            if (!cmd.params["triggerMode"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'triggerMode' expects 'vad' or 'level'");
+            const std::string tm = toLowerTrimmed(cmd.params["triggerMode"].toString().toStdString());
+            if (tm != "vad" && tm != "level")
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Parameter 'triggerMode' must be 'vad' or 'level'");
+            if (auto e = addDuckField("use_vad", juce::var(tm == "vad"))) return *e;
+        }
         if (cmd.params.hasProperty("targetMask"))  if (auto e = addDuckField("target_mask", cmd.params["targetMask"])) return *e;
         if (cmd.params.hasProperty("targets") && cmd.params["targets"].isArray() && cmd.params["targets"].getArray() != nullptr)
         {
             juce::int64 mask = 0;
+            const int numCh = engine_.getChannelManager().getNumChannels();
             for (const auto& t : *cmd.params["targets"].getArray())
             {
-                const int c1 = static_cast<int>(t);
-                if (c1 >= 1 && c1 <= 16)
+                if (t.isString())
+                {
+                    const std::string raw = toLowerTrimmed(t.toString().toStdString());
+                    int matched1 = 0;
+                    int ch1 = 0;
+                    if (parseOneBasedTargetIndex(t, "ch", ch1) && ch1 >= 1 && ch1 <= std::min(16, numCh))
+                        matched1 = ch1;
+                    else
+                    {
+                        for (int c = 0; c < std::min(16, numCh); ++c)
+                        {
+                            if (const auto* ch = engine_.getChannelManager().getChannel(c))
+                            {
+                                if (toLowerTrimmed(ch->getName()) == raw)
+                                {
+                                    matched1 = c + 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (matched1 <= 0)
+                        return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown target channel name: " + t.toString());
+                    mask |= (1ll << (matched1 - 1));
+                }
+                else
+                {
+                    const int c1 = static_cast<int>(t);
+                    if (c1 < 1 || c1 > 16)
+                        return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Target channel index out of range [1..16]");
                     mask |= (1ll << (c1 - 1));
+                }
             }
             if (auto e = addDuckField("target_mask", juce::var(mask))) return *e;
         }
@@ -2825,6 +2896,7 @@ namespace dsd::control
         }
         infoObj->setProperty("alarmLog", alarmLogArr);
         infoObj->setProperty("recording", makeRecordingStatusVar(engine_.getRecorder().getStatusSnapshot()));
+        infoObj->setProperty("ducking", serializeDuckingStatusVar(engine_));
 
         const auto undoSt = engine_.getUndoManager().getStatus();
         infoObj->setProperty("surfaceLocked", engine_.isSurfaceLocked());

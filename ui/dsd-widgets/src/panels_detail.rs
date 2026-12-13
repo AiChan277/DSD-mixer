@@ -226,7 +226,21 @@ pub fn handle_detail_panel_click(
                 let hdr_r = Rect::from_xywh(x, y, w, 24.0 * scale);
                 if hdr_r.contains(pt) {
                     if rule.active && rule.expanded {
+                        if st.surface_locked {
+                            st.log_event(
+                                crate::shell_state::EventCategory::System,
+                                "Blocked by Surface Lock (Ctrl+L)",
+                            );
+                            return true;
+                        }
                         rule.use_vad_trigger = !rule.use_vad_trigger;
+                        if let Some(cb) = on_cmd {
+                            cb(ShellCommand::DuckRuleSet {
+                                rule: rule.id,
+                                enabled: None,
+                                use_vad: Some(rule.use_vad_trigger),
+                            });
+                        }
                     } else {
                         rule.expanded = !rule.expanded;
                     }
@@ -407,7 +421,9 @@ pub fn handle_detail_panel_click(
                 if r.contains(pt) {
                     if st.on_air {
                         st.pending_live_confirm = Some(crate::shell_state::LiveConfirmState {
-                            action: crate::shell_state::LiveConfirmAction::SwitchBackend((*bname).to_string()),
+                            action: crate::shell_state::LiveConfirmAction::SwitchBackend(
+                                (*bname).to_string(),
+                            ),
                             message: format!("LIVE is active. Switch audio backend to {}?", bname),
                         });
                         return true;
@@ -426,7 +442,10 @@ pub fn handle_detail_panel_click(
                     if st.on_air {
                         st.pending_live_confirm = Some(crate::shell_state::LiveConfirmState {
                             action: crate::shell_state::LiveConfirmAction::SwitchBlockSize(bs),
-                            message: format!("LIVE is active. Switch buffer size to {} samples?", bs),
+                            message: format!(
+                                "LIVE is active. Switch buffer size to {} samples?",
+                                bs
+                            ),
                         });
                         return true;
                     }
@@ -949,9 +968,17 @@ pub fn draw_detail_panel_body(
                 if !rule.expanded {
                     let row = Rect::from_xywh(x, y, w, 24.0 * scale);
                     draw_card(canvas, row, scale, shell::LINE);
-                    tp.set_color(to_skia_color(shell::TEXT_DISABLED));
+                    tp.set_color(to_skia_color(if rule.active {
+                        shell::TEXT_PRIMARY
+                    } else {
+                        shell::TEXT_DISABLED
+                    }));
                     canvas.draw_str(
-                        format!("Rule {} (Empty - collapsed)", rule.id),
+                        if rule.active {
+                            format!("Rule {} | {} (collapsed)", rule.id, rule.trigger_ch_name)
+                        } else {
+                            format!("Rule {} (Empty - collapsed)", rule.id)
+                        },
                         Point::new(row.left + 8.0 * scale, row.center_y() + 3.5 * scale),
                         &font_reg,
                         &tp,
@@ -1768,8 +1795,7 @@ pub fn draw_detail_panel_body(
             tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
             let sub_txt = format!(
                 "{} smp | Replay {} smp",
-                st.recording_panel.frames_written,
-                st.recording_panel.replay_buffered_frames
+                st.recording_panel.frames_written, st.recording_panel.replay_buffered_frames
             );
             canvas.draw_str(
                 &sub_txt,
@@ -1799,26 +1825,15 @@ pub fn draw_detail_panel_body(
                     None
                 },
             );
-            draw_btn(
-                canvas,
-                mrk_r,
-                "DROP MARKER",
-                false,
-                scale,
-                &font_sm,
-                None,
-            );
+            draw_btn(canvas, mrk_r, "DROP MARKER", false, scale, &font_sm, None);
             let rep_r = Rect::from_xywh(x, y + 32.0 * scale, btn_w, 26.0 * scale);
-            let fmt_r = Rect::from_xywh(x + btn_w + 8.0 * scale, y + 32.0 * scale, btn_w, 26.0 * scale);
-            draw_btn(
-                canvas,
-                rep_r,
-                "SAVE REPLAY",
-                false,
-                scale,
-                &font_sm,
-                None,
+            let fmt_r = Rect::from_xywh(
+                x + btn_w + 8.0 * scale,
+                y + 32.0 * scale,
+                btn_w,
+                26.0 * scale,
             );
+            draw_btn(canvas, rep_r, "SAVE REPLAY", false, scale, &font_sm, None);
             draw_btn(
                 canvas,
                 fmt_r,
@@ -2029,6 +2044,60 @@ mod tests {
                     slot_1_based: 4,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn ducking_panel_header_toggles_vad_mode_and_emits_duck_rule_set() {
+        let mut st = DesktopShellState::default();
+        let emitted: Rc<RefCell<Vec<ShellCommand>>> = Rc::new(RefCell::new(Vec::new()));
+        let emitted_c = Rc::clone(&emitted);
+        let cb: ShellCommandCallback = Rc::new(move |cmd| {
+            emitted_c.borrow_mut().push(cmd);
+        });
+        let b = BoundingBox {
+            x: 0.0,
+            y: 0.0,
+            w: 480.0,
+            h: 720.0,
+        };
+
+        // Rule 1 is active and expanded at y=38..62; header click flips VAD -> Level and emits DuckRuleSet
+        assert!(st.ducking_panel.rules[0].active);
+        assert!(st.ducking_panel.rules[0].expanded);
+        assert!(st.ducking_panel.rules[0].use_vad_trigger);
+
+        let r1_hdr = Point::new(80.0, 48.0);
+        assert!(handle_detail_panel_click(
+            SidePanelId::Ducking,
+            &mut st,
+            b,
+            r1_hdr,
+            1.0,
+            Some(&cb),
+        ));
+        assert!(!st.ducking_panel.rules[0].use_vad_trigger);
+
+        // Locking the surface blocks further VAD flips on rule 1
+        st.surface_locked = true;
+        assert!(handle_detail_panel_click(
+            SidePanelId::Ducking,
+            &mut st,
+            b,
+            r1_hdr,
+            1.0,
+            Some(&cb),
+        ));
+        assert!(!st.ducking_panel.rules[0].use_vad_trigger);
+
+        let cmds = emitted.borrow();
+        assert_eq!(
+            *cmds,
+            vec![ShellCommand::DuckRuleSet {
+                rule: 1,
+                enabled: None,
+                use_vad: Some(false),
+            }]
         );
     }
 }

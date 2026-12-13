@@ -294,6 +294,11 @@ pub enum ShellCommand {
     SetLoudnessTarget {
         target_lufs: f32,
     },
+    DuckRuleSet {
+        rule: usize,
+        enabled: Option<bool>,
+        use_vad: Option<bool>,
+    },
     ResolveErrorAction {
         kind: ErrorKind,
     },
@@ -2876,9 +2881,8 @@ impl DesktopShellState {
             }
             PaletteActionId::TriggerDelayDump => {
                 let bus = self.audio_panel.delay_bus.clone();
-                self.audio_panel.delay_current_sec = (self.audio_panel.delay_current_sec
-                    - self.audio_panel.delay_dump_sec)
-                    .max(0.0);
+                self.audio_panel.delay_current_sec =
+                    (self.audio_panel.delay_current_sec - self.audio_panel.delay_dump_sec).max(0.0);
                 self.audio_panel.delay_catching_up =
                     self.audio_panel.delay_target_sec > self.audio_panel.delay_current_sec + 0.05;
                 self.log_event(
@@ -3494,7 +3498,10 @@ mod tests {
     fn broadcast_meter_mode_enum_covers_all_9_modes_m602() {
         assert_eq!(BroadcastMeterMode::ALL.len(), 9);
         for &m in &BroadcastMeterMode::ALL {
-            assert_eq!(BroadcastMeterMode::from_engine_mode_id(m.as_engine_mode_id()), m);
+            assert_eq!(
+                BroadcastMeterMode::from_engine_mode_id(m.as_engine_mode_id()),
+                m
+            );
             assert!(!m.short_tag().is_empty());
             assert!(!m.label().is_empty());
             assert!(!m.as_engine_method_name().is_empty());
@@ -3519,7 +3526,10 @@ mod tests {
         assert!(st.plugin_panel.channel_bank_b[0]);
         assert!(matches!(
             exec_ab.commands.first(),
-            Some(ShellCommand::ChannelAb { ch_1_based: 1, bank_b: true })
+            Some(ShellCommand::ChannelAb {
+                ch_1_based: 1,
+                bank_b: true
+            })
         ));
         st.on_air = false;
         let exec_live = st.execute_palette_action(&PaletteActionId::ToggleLiveState);

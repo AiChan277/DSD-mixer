@@ -155,6 +155,15 @@ namespace dsd
         bool toggleProcessingAb(std::optional<bool> setBankB = std::nullopt);
         bool isProcessingBankB() const noexcept { return processingBankB.load(std::memory_order_relaxed); }
 
+        // RT voice-activity state pushed by M7-02 noise suppression / VAD (BCAST 12, M6-09).
+        // -1 = no external NS VAD active (fallback to band-limited detector), 0 = silent, 1 = speech active.
+        void setExternalVadState(int state) noexcept
+        {
+            externalVadState.store((state < 0) ? -1 : ((state > 0) ? 1 : 0), std::memory_order_relaxed);
+        }
+        bool hasExternalVadOverride() const noexcept { return externalVadState.load(std::memory_order_relaxed) >= 0; }
+        bool isExternalVadActive() const noexcept { return externalVadState.load(std::memory_order_relaxed) > 0; }
+
         // Stage-by-Stage Metering
         // Stage A: Raw Input Pre-Gain (Mandatory for channel input meter)
         MeterValues& getMeterPreGain() noexcept { return meterInputValues; }
@@ -344,6 +353,7 @@ namespace dsd
             std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>> pluginStates;
         };
         std::atomic<bool> processingBankB{false};
+        std::atomic<int> externalVadState{-1};
         std::mutex processingAbMutex;
         ChannelProcessingBankState abBankA;
         ChannelProcessingBankState abBankB;

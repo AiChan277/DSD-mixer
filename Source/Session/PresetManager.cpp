@@ -415,6 +415,7 @@ namespace dsd
             params["aux.1.fader"] = -14.0f;
             params["aux.1.mute"] = 0.0f;
             params["sys.duck.1.enabled"] = 0.0f;
+            params["sys.duck.1.use_vad"] = 0.0f;
             params[streamPrefix + "limiter.enabled"] = 1.0f;
             params[streamPrefix + "limiter.ceiling"] = -1.0f;
             params["master.limiter.ceiling"] = -1.0f;
@@ -448,6 +449,7 @@ namespace dsd
             params["aux.1.mute"] = 1.0f;
             params["sys.duck.1.enabled"] = 1.0f;
             params["sys.duck.1.trigger"] = static_cast<float>(triggerCh);
+            params["sys.duck.1.use_vad"] = 0.0f;
             params["sys.duck.1.target_mask"] = static_cast<float>(musicMask);
             params["sys.duck.1.threshold"] = -35.0f;
             params["sys.duck.1.depth"] = -12.0f;
@@ -488,6 +490,7 @@ namespace dsd
             params["aux.1.mute"] = 0.0f;
             params["sys.duck.1.enabled"] = 1.0f;
             params["sys.duck.1.trigger"] = static_cast<float>(triggerCh);
+            params["sys.duck.1.use_vad"] = 0.0f;
             params["sys.duck.1.target_mask"] = static_cast<float>(musicMask);
             params["sys.duck.1.threshold"] = -35.0f;
             params["sys.duck.1.depth"] = -15.0f;
@@ -528,6 +531,7 @@ namespace dsd
             params["aux.1.mute"] = 1.0f;
             params["sys.duck.1.enabled"] = 1.0f;
             params["sys.duck.1.trigger"] = static_cast<float>(triggerCh);
+            params["sys.duck.1.use_vad"] = 0.0f;
             params["sys.duck.1.target_mask"] = static_cast<float>(musicMask);
             params["sys.duck.1.threshold"] = -35.0f;
             params["sys.duck.1.depth"] = -10.0f;
