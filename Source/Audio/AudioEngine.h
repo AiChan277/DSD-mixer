@@ -3,14 +3,19 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
+#include "Audio/EpochReclaimer.h"
 #include "Channel/ChannelManager.h"
 #include "Scheduler/DSPScheduler.h"
 #include "Routing/RoutingEngine.h"
 #include "Routing/AutoDucker.h"
 #include "Output/OutputManager.h"
+#include "Graph/GraphCompiler.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace dsd
@@ -62,9 +67,22 @@ namespace dsd
 
         // Plugin delay compensation across all channels (off by default: it
         // adds the largest plugin latency to every channel).
-        void setPluginDelayCompensationEnabled(bool enabled) noexcept { pdcEnabled.store(enabled, std::memory_order_relaxed); }
+        void setPluginDelayCompensationEnabled(bool enabled);
         bool isPluginDelayCompensationEnabled() const noexcept { return pdcEnabled.load(std::memory_order_relaxed); }
         int getCompensatedLatencySamples() const noexcept { return pdcLatencySamples.load(std::memory_order_relaxed); }
+
+        // Signal graph compilation & RCU plan publishing (ARCH 5.2, RT-2)
+        GraphCompileResult publishSignalGraph(const SignalGraph& graph);
+        bool rebuildAndPublishMixerGraph();
+        uint64_t getActivePlanVersion() const noexcept { return activePlanVersion.load(std::memory_order_acquire); }
+        size_t getRetiredPlanCount() const { return planReclaimer.getRetiredCount(); }
+
+        template <typename Fn>
+        void withActiveExecutionPlan(Fn&& fn) const
+        {
+            EpochReclaimer::ReaderGuard guard(planReclaimer);
+            fn(activePlan.load(std::memory_order_acquire));
+        }
 
         void setCaptureLatencyMode(CaptureLatencyMode mode);
         CaptureLatencyMode getCaptureLatencyMode() const noexcept;
@@ -83,6 +101,7 @@ namespace dsd
         {
             outputManager.reclaimRetiredSinks();
             channelManager.reclaimRetiredSources();
+            planReclaimer.reclaimReady();
             pollAppCaptureRebindIfDue(500);
         }
 
@@ -91,6 +110,12 @@ namespace dsd
         int pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs = 500);
 
     private:
+        mutable EpochReclaimer planReclaimer;
+        std::atomic<ExecutionPlan*> activePlan{nullptr};
+        std::mutex graphControlMutex;
+        std::atomic<uint64_t> nextPlanVersion{1};
+        std::atomic<uint64_t> activePlanVersion{0};
+
         ChannelManager channelManager;
         DSPScheduler   dspScheduler;
         RoutingEngine  routingEngine;
@@ -101,7 +126,7 @@ namespace dsd
         std::atomic<bool> pdcEnabled{false};
         std::atomic<int> pdcLatencySamples{0};
 
-        void updateDelayCompensation() noexcept;
+        void updateDelayCompensation(const ExecutionPlan* plan) noexcept;
         BlockTimingHistogram blockTimingHistogram;
         std::atomic<juce::uint32> lastRebindPollMs{0};
 

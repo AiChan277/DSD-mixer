@@ -90,7 +90,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 
 ## M2 Engine graph and parameter store (ADR-0002, ADR-0003)
 
-- [ ] **M2-01 Graph core** (ARCH 5.1, 5.2). Node types Source, Channel, Output first; `GraphCompiler`,
+- [x] **M2-01 Graph core** (ARCH 5.1, 5.2). Node types Source, Channel, Output first; `GraphCompiler`,
   `ExecutionPlan`, epoch reclaimer, DSP worker stages. Accept: the v1.2 fixture session rendered through
   the graph equals the v1.2 engine output within 1e-6 after ramps.
 - [ ] **M2-02 Parameter store** (ARCH 6, CTRL 3). Ids, ranges, tapers, ramps, recall classes; UI writes

@@ -204,6 +204,12 @@ namespace dsd
 
     void AudioChannel::processBlock(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
     {
+        acquireSourceStage(deviceInputBuffer, numSamples);
+        processChannelStage(numSamples);
+    }
+
+    void AudioChannel::acquireSourceStage(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
+    {
         if (numSamples <= 0)
             return;
 
@@ -256,6 +262,16 @@ namespace dsd
                                     channelBuffer.getReadPointer(1),
                                     numSamples,
                                     meterInputValues);
+    }
+
+    void AudioChannel::processChannelStage(int numSamples)
+    {
+        if (numSamples <= 0)
+            return;
+
+        const int preparedBlockCap = currentBlockSize.load(std::memory_order_relaxed);
+        if (channelBuffer.getNumSamples() < numSamples)
+            channelBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
 
         // 2. PAD Attenuation (-20 dB = 0.1x linear), crossfaded over 3 ms (ARCH RT-3)
         padRamp.setTarget(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);

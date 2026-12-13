@@ -59,6 +59,10 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioEngine.cpp
     Source/Scheduler/DSPScheduler.h
     Source/Scheduler/DSPScheduler.cpp
+    Source/Graph/GraphTypes.h
+    Source/Graph/ExecutionPlan.h
+    Source/Graph/GraphCompiler.h
+    Source/Graph/GraphCompiler.cpp
     Source/DSP/FaderTaper.h
     Source/DSP/GainProcessor.h
     Source/DSP/LinearSwitchRamp.h
@@ -207,6 +211,7 @@ add_executable(AudioEngineTests
     Source/Channel/AudioChannel.cpp
     Source/Channel/ChannelManager.cpp
     Source/Scheduler/DSPScheduler.cpp
+    Source/Graph/GraphCompiler.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
     Source/Output/OutputBus.cpp
@@ -266,6 +271,7 @@ add_executable(ControlProtocolTests
     Source/Channel/AudioChannel.cpp
     Source/Channel/ChannelManager.cpp
     Source/Scheduler/DSPScheduler.cpp
+    Source/Graph/GraphCompiler.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
     Source/Output/OutputBus.cpp

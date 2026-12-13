@@ -21,6 +21,7 @@
 #include "Plugin/PluginRack.h"
 #include <thread>
 #include "Audio/AudioEngine.h"
+#include "Graph/GraphCompiler.h"
 #include "Audio/BlockTimingHistogram.h"
 #include "Audio/AdaptiveResamplingFifo.h"
 #include "Plugin/BuiltInPlugins.h"
@@ -3934,6 +3935,285 @@ void testGainRangeClampMigrationAndStageADClip()
     std::cout << "[PASS] M1-11 Gain range clamp, migration log, and stage A-D clip visibility verified." << std::endl;
 }
 
+void testGraphCompilerValidationAndPdc()
+{
+    std::cout << "[TEST] M2-01 GraphCompiler validation, topological staging, and path PDC..." << std::endl;
+
+    // 1. Empty graph rejected
+    {
+        dsd::SignalGraph g;
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+        CHECK(!r.errorMessage.empty());
+    }
+
+    // 2. Duplicate node ID rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 1, dsd::NodeType::Channel, 0, 2, 0, "C1" });
+        g.addNode({ 2, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addEdge(1, 2);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 3. Self-loop and cycle rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 2, dsd::NodeType::Channel, 0, 2, 0, "C1" });
+        g.addNode({ 3, dsd::NodeType::Channel, 1, 2, 0, "C2" });
+        g.addNode({ 4, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addEdge(1, 2);
+        g.addEdge(2, 3);
+        g.addEdge(3, 2); // cycle
+        g.addEdge(3, 4);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 4. Channel count mismatch rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 2, dsd::NodeType::Channel, 0, 4, 0, "C1" });
+        g.addNode({ 3, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addEdge(1, 2);
+        g.addEdge(2, 3);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 5. Unreachable orphan node rejected
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S1" });
+        g.addNode({ 2, dsd::NodeType::Channel, 0, 2, 0, "C1" });
+        g.addNode({ 3, dsd::NodeType::Output, 0, 2, 0, "O1" });
+        g.addNode({ 99, dsd::NodeType::Channel, 1, 2, 0, "Orphan" });
+        g.addEdge(1, 2);
+        g.addEdge(2, 3);
+        auto r = dsd::GraphCompiler::compile(g, true, 1);
+        CHECK(!r.success);
+    }
+
+    // 6. Valid DAG: 2 Sources -> 2 Channels (120 smp & 30 smp) -> 1 Output
+    {
+        dsd::SignalGraph g;
+        g.addNode({ 1, dsd::NodeType::Source, 0, 2, 0, "S0" });
+        g.addNode({ 2, dsd::NodeType::Source, 1, 2, 0, "S1" });
+        g.addNode({ 10, dsd::NodeType::Channel, 0, 2, 120, "C0" });
+        g.addNode({ 11, dsd::NodeType::Channel, 1, 2, 30, "C1" });
+        g.addNode({ 20, dsd::NodeType::Output, 0, 2, 0, "O0" });
+        g.addEdge(1, 10);
+        g.addEdge(2, 11);
+        g.addEdge(10, 20);
+        g.addEdge(11, 20);
+
+        auto rOn = dsd::GraphCompiler::compile(g, true, 7);
+        CHECK(rOn.success && rOn.plan != nullptr);
+        const auto& p = *rOn.plan;
+        CHECK(p.planVersion == 7);
+        CHECK(p.stages.size() == 3);
+        CHECK(p.stages[0].plannedNodeIndices.size() == 2); // Sources
+        CHECK(p.stages[1].plannedNodeIndices.size() == 2); // Channels
+        CHECK(p.stages[2].plannedNodeIndices.size() == 1); // Output
+        CHECK(p.topologicalOrder.size() == 5);
+        CHECK(p.maxPathLatencySamples == 120);
+        CHECK(p.channelPdcDelaySamples.size() == 2);
+        CHECK(p.channelPdcDelaySamples[0] == 0);
+        CHECK(p.channelPdcDelaySamples[1] == 90);
+
+        // Verify topological order obeys every edge u -> v
+        for (const auto& edge : g.edges)
+        {
+            const int ui = p.findNodeIndex(edge.fromNode);
+            const int vi = p.findNodeIndex(edge.toNode);
+            CHECK(ui >= 0 && vi >= 0);
+            CHECK(p.nodes[static_cast<size_t>(ui)].topologicalRank
+                  < p.nodes[static_cast<size_t>(vi)].topologicalRank);
+        }
+
+        // With PDC disabled, all channel PDC delays must be 0
+        auto rOff = dsd::GraphCompiler::compile(g, false, 8);
+        CHECK(rOff.success && rOff.plan != nullptr);
+        CHECK(rOff.plan->maxPathLatencySamples == 0);
+        CHECK(rOff.plan->channelPdcDelaySamples[0] == 0);
+        CHECK(rOff.plan->channelPdcDelaySamples[1] == 0);
+    }
+
+    std::cout << "[PASS] M2-01 GraphCompiler validation, parallel stages, and path PDC verified." << std::endl;
+}
+
+void testGraphRcuSwapAndParallelExecution()
+{
+    std::cout << "[TEST] M2-01 Graph RCU plan swaps (1000+ recompiles) while rendering..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+
+    juce::AudioBuffer<float> inBuf(2, 128);
+    inBuf.clear();
+    float outL[128]{};
+    float outR[128]{};
+    float* outPtrs[2] = { outL, outR };
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    // Settle initial ramps before stress test
+    for (int b = 0; b < 30; ++b)
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+
+    std::atomic<bool> stopWriter{false};
+    std::atomic<int> publishCount{0};
+    std::thread writer([&]()
+    {
+        for (int i = 0; i < 1100; ++i)
+        {
+            if (engine.rebuildAndPublishMixerGraph())
+                publishCount.fetch_add(1, std::memory_order_relaxed);
+            engine.reclaimRetiredResources();
+            if ((i & 31) == 0)
+                std::this_thread::yield();
+        }
+        stopWriter.store(true, std::memory_order_release);
+    });
+
+    int silentBlocks = 0;
+    int renderedBlocks = 0;
+    while (!stopWriter.load(std::memory_order_acquire))
+    {
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+        float peak = 0.0f;
+        for (int s = 0; s < 128; ++s)
+            peak = std::max(peak, std::abs(outL[s]));
+        if (peak < 0.01f)
+            ++silentBlocks;
+        ++renderedBlocks;
+    }
+
+    writer.join();
+    engine.reclaimRetiredResources();
+
+    CHECK(publishCount.load() == 1100);
+    CHECK(engine.getActivePlanVersion() > 1100);
+    CHECK(silentBlocks == 0);
+    CHECK(engine.getRetiredPlanCount() == 0);
+
+    std::cout << "[PASS] M2-01 " << publishCount.load() << " RCU graph plan swaps, "
+              << renderedBlocks << " parallel blocks, 0 dropouts, 0 leaks." << std::endl;
+}
+
+void testM201V12FixtureRenderThroughGraphMatchesWithin1e6()
+{
+    std::cout << "[TEST] M2-01 Render v1.2 fixture through compiled ExecutionPlan vs reference (< 1e-6)..." << std::endl;
+
+    auto findFixtureFile = [](const juce::String& rel) -> juce::File
+    {
+        juce::File cwd = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+        if (cwd.existsAsFile()) return cwd;
+        juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int up = 0; up < 5; ++up)
+        {
+            juce::File cand = dir.getChildFile(rel);
+            if (cand.existsAsFile()) return cand;
+            dir = dir.getParentDirectory();
+        }
+        return cwd;
+    };
+
+    const juce::File sessFile = findFixtureFile("Tests/fixtures/v1_2_session.dsd");
+    const juce::File refFile  = sessFile.getSiblingFile("v1_2_session_ref.f32");
+    CHECK(sessFile.existsAsFile());
+    CHECK(refFile.existsAsFile());
+    if (!sessFile.existsAsFile() || !refFile.existsAsFile())
+        return;
+
+    dsd::AudioDeviceManager devMgr;
+    dsd::AudioEngine engine;
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 128;
+    constexpr int kBlocks = 160;
+    engine.prepare(kSampleRate, kBlockSize, 2);
+
+    CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, engine, devMgr));
+    auto* out0 = engine.getOutputManager().getOutput(0);
+    CHECK(out0 != nullptr);
+    out0->getLimiter().prepare(kSampleRate);
+    out0->getLoudnessMeter().prepare(kSampleRate);
+    CHECK(engine.rebuildAndPublishMixerGraph());
+
+    // Verify graph shape & parallel stages (Source -> Channel -> Output)
+    engine.withActiveExecutionPlan([&](const dsd::ExecutionPlan* plan)
+    {
+        CHECK(plan != nullptr);
+        if (plan != nullptr)
+        {
+            CHECK(plan->stages.size() == 3);
+            CHECK(plan->nodes.size() == 16 + 16 + 4);
+            CHECK(plan->stages[0].plannedNodeIndices.size() == 16);
+            CHECK(plan->stages[1].plannedNodeIndices.size() == 16);
+            CHECK(plan->stages[2].plannedNodeIndices.size() == 4);
+        }
+    });
+
+    juce::MemoryBlock refData;
+    CHECK(refFile.loadFileAsData(refData));
+    constexpr int kTotalFloats = kBlocks * kBlockSize * 2;
+    CHECK(refData.getSize() == static_cast<size_t>(kTotalFloats) * sizeof(float));
+    const float* refFloats = static_cast<const float*>(refData.getData());
+
+    juce::AudioBuffer<float> inBuf(2, kBlockSize);
+    juce::AudioBuffer<float> outBuf(2, kBlockSize);
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    double phaseL = 0.0;
+    double phaseR = 0.0;
+    const double incL = 2.0 * 3.14159265358979323846 * 440.0 / kSampleRate;
+    const double incR = 2.0 * 3.14159265358979323846 * 660.0 / kSampleRate;
+
+    float maxDiffAll = 0.0f;
+    float maxDiffAfterRamps = 0.0f;
+    for (int b = 0; b < kBlocks; ++b)
+    {
+        float* inL = inBuf.getWritePointer(0);
+        float* inR = inBuf.getWritePointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            inL[i] = 0.31622777f * static_cast<float>(std::sin(phaseL));
+            inR[i] = 0.25118864f * static_cast<float>(std::sin(phaseR));
+            phaseL += incL;
+            phaseR += incR;
+        }
+        outBuf.clear();
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2,
+                                                outBuf.getArrayOfWritePointers(), 2,
+                                                kBlockSize, ctx);
+        const float* outL = outBuf.getReadPointer(0);
+        const float* outR = outBuf.getReadPointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            const int idx = (b * kBlockSize + i) * 2;
+            const float dL = std::abs(outL[i] - refFloats[idx]);
+            const float dR = std::abs(outR[i] - refFloats[idx + 1]);
+            maxDiffAll = std::max(maxDiffAll, std::max(dL, dR));
+            if (b >= 8)
+                maxDiffAfterRamps = std::max(maxDiffAfterRamps, std::max(dL, dR));
+        }
+    }
+
+    CHECK(maxDiffAfterRamps < 1.0e-6f);
+    CHECK(maxDiffAll < 1.0e-6f);
+    std::cout << "[PASS] M2-01 Graph render matched v1.2 reference within maxDiff="
+              << maxDiffAll << " (afterRamps=" << maxDiffAfterRamps << " < 1e-6)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -3989,6 +4269,9 @@ int main()
     testAppCaptureRebindAfterSessionLoad();
     testV12SessionFixtureRenderMatchesBaseline();
     testGainRangeClampMigrationAndStageADClip();
+    testGraphCompilerValidationAndPdc();
+    testGraphRcuSwapAndParallelExecution();
+    testM201V12FixtureRenderThroughGraphMatchesWithin1e6();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

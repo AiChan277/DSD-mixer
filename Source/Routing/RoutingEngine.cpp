@@ -128,36 +128,44 @@ namespace dsd
             return;
 
         const int numOutputs = outputManager.getNumOutputs();
-
-        // 1. Clear all output bus buffers
-        for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
-        {
-            if (auto* outBus = outputManager.getOutput(outIdx))
-                outBus->getBuffer().clear(0, numSamples);
-        }
-
         const bool anySolo = channelManager.hasAnySoloChannel();
         const bool anyPfl = channelManager.hasAnyPflChannel();
         const bool anyDirectMonitor = channelManager.hasAnyDirectMonitorChannel();
+
+        for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
+        {
+            routeChannelsToSingleOutput(channelManager, outputManager, outIdx,
+                                        anySolo, anyPfl, anyDirectMonitor, numSamples);
+        }
+    }
+
+    void RoutingEngine::routeChannelsToSingleOutput(const ChannelManager& channelManager,
+                                                    OutputManager& outputManager,
+                                                    int outIdx,
+                                                    bool anySolo,
+                                                    bool anyPfl,
+                                                    bool anyDirectMonitor,
+                                                    int numSamples)
+    {
+        if (numSamples <= 0 || outIdx < 0 || outIdx >= NUM_OUTPUT_BUSES_LEVEL1)
+            return;
+
+        auto* outBus = outputManager.getOutput(outIdx);
+        if (outBus == nullptr)
+            return;
+
+        outBus->getBuffer().clear(0, numSamples);
+        const bool isMonitorBus = outBus->getMonitor();
         const int numChannels = channelManager.getNumChannels();
 
-        // 2. Sum channels to appropriate outputs
         for (int chIdx = 0; chIdx < numChannels; ++chIdx)
         {
             const auto* ch = channelManager.getChannel(chIdx);
             if (ch == nullptr)
                 continue;
 
-            for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
+            if (chIdx < NUM_CHANNELS_LEVEL1)
             {
-                if (chIdx < NUM_CHANNELS_LEVEL1 && outIdx < NUM_OUTPUT_BUSES_LEVEL1)
-                {
-                    auto* outBus = outputManager.getOutput(outIdx);
-                    if (outBus == nullptr)
-                        continue;
-
-                    const bool isMonitorBus = outBus->getMonitor();
-
                     // Monitoring path:
                     // If any channel has PFL or DM active, and this output is a designated MONITOR output:
                     if ((anyPfl || anyDirectMonitor) && isMonitorBus)
@@ -308,7 +316,6 @@ namespace dsd
                             }
                         }
                     }
-                }
             }
         }
     }

@@ -35,6 +35,8 @@ namespace dsd
         void prepare(double sampleRate, int maxBlockSize);
         void releaseResources();
 
+        void acquireSourceStage(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples);
+        void processChannelStage(int numSamples);
         void processBlock(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples);
 
         ChannelID getChannelID() const noexcept { return channelID; }

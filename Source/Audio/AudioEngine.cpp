@@ -3,6 +3,59 @@
 
 namespace dsd
 {
+    namespace
+    {
+        struct GraphStageTaskContext
+        {
+            const ExecutionPlan* plan{nullptr};
+            const ExecutionStage* stage{nullptr};
+            ChannelManager* channelManager{nullptr};
+            RoutingEngine* routingEngine{nullptr};
+            OutputManager* outputManager{nullptr};
+            const juce::AudioBuffer<float>* tempInputBuffer{nullptr};
+            int numSamples{0};
+            bool anySolo{false};
+            bool anyPfl{false};
+            bool anyDirectMonitor{false};
+        };
+
+        void executeGraphStageTask(void* rawCtx, int taskIdx) noexcept
+        {
+            const auto* ctx = static_cast<const GraphStageTaskContext*>(rawCtx);
+            const uint32_t nodeIdx = ctx->stage->plannedNodeIndices[static_cast<size_t>(taskIdx)];
+            const auto& node = ctx->plan->nodes[nodeIdx];
+
+            switch (node.type)
+            {
+                case NodeType::Source:
+                    if (auto* ch = ctx->channelManager->getChannel(node.entityIndex))
+                        ch->acquireSourceStage(*ctx->tempInputBuffer, ctx->numSamples);
+                    break;
+
+                case NodeType::Channel:
+                    if (auto* ch = ctx->channelManager->getChannel(node.entityIndex))
+                        ch->processChannelStage(ctx->numSamples);
+                    break;
+
+                case NodeType::Output:
+                    ctx->routingEngine->routeChannelsToSingleOutput(
+                        *ctx->channelManager,
+                        *ctx->outputManager,
+                        node.entityIndex,
+                        ctx->anySolo,
+                        ctx->anyPfl,
+                        ctx->anyDirectMonitor,
+                        ctx->numSamples);
+                    if (auto* outBus = ctx->outputManager->getOutput(node.entityIndex))
+                        outBus->processBlock(ctx->numSamples);
+                    break;
+
+                default:
+                    break;
+            }
+        }
+    } // namespace
+
     AudioEngine::AudioEngine()
     {
         prepare(DEFAULT_SAMPLE_RATE, DEFAULT_BUFFER_SIZE, 2);
@@ -11,6 +64,11 @@ namespace dsd
     AudioEngine::~AudioEngine()
     {
         audioDeviceStopped();
+        dspScheduler.stopWorkers();
+
+        ExecutionPlan* remaining = activePlan.exchange(nullptr, std::memory_order_seq_cst);
+        delete remaining;
+        planReclaimer.drainAll();
     }
 
     void AudioEngine::prepare(double sampleRate, int maxBlockSize, int numInputs)
@@ -28,6 +86,7 @@ namespace dsd
         autoDucker.prepare(currentSampleRate);
         outputManager.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
+        rebuildAndPublishMixerGraph();
 
         const double deadlineMs = (static_cast<double>(currentBlockSize) / currentSampleRate) * 1000.0;
         perfStats.deadlineMs.store(deadlineMs, std::memory_order_relaxed);
@@ -89,26 +148,71 @@ namespace dsd
         for (int ch = numChannelsToCopy; ch < tempInputBuffer.getNumChannels(); ++ch)
             tempInputBuffer.clear(ch, 0, numSamples);
 
-        // Plugin delay compensation targets (from each rack's latency last block)
-        updateDelayCompensation();
+        // ====================================================================
+        // PHASE 2..4: Signal Graph Parallel Execution (Source -> Channel -> Duck -> Output)
+        // ====================================================================
+        {
+            EpochReclaimer::ReaderGuard planGuard(planReclaimer);
+            const ExecutionPlan* plan = activePlan.load(std::memory_order_acquire);
 
-        // ====================================================================
-        // PHASE 2: Channel DSP Processing (Multicore Scheduler Parallel Dispatch)
-        // ====================================================================
-        dspScheduler.processChannelsParallel(channelManager, tempInputBuffer, numSamples);
+            updateDelayCompensation(plan);
 
-        // Auto-ducking: keyed from post-fader channel signals, applied before routing
-        autoDucker.process(channelManager, numSamples);
+            if (plan != nullptr && !plan->stages.empty())
+            {
+                bool autoDuckApplied = false;
+                bool anySolo = false;
+                bool anyPfl = false;
+                bool anyDirectMonitor = false;
 
-        // ====================================================================
-        // PHASE 3: Routing Matrix 16x4 Accumulation
-        // ====================================================================
-        routingEngine.routeChannelsToOutputs(channelManager, outputManager, numSamples);
+                for (const auto& stage : plan->stages)
+                {
+                    if (stage.plannedNodeIndices.empty())
+                        continue;
 
-        // ====================================================================
-        // PHASE 4: Output Buses DSP Processing (4 Independent Output Strips)
-        // ====================================================================
-        outputManager.processOutputs(numSamples);
+                    const NodeType firstType = plan->nodes[stage.plannedNodeIndices.front()].type;
+                    if (firstType == NodeType::Output && !autoDuckApplied)
+                    {
+                        autoDucker.process(channelManager, numSamples);
+                        anySolo = channelManager.hasAnySoloChannel();
+                        anyPfl = channelManager.hasAnyPflChannel();
+                        anyDirectMonitor = channelManager.hasAnyDirectMonitorChannel();
+                        autoDuckApplied = true;
+                    }
+
+                    GraphStageTaskContext ctx{
+                        plan,
+                        &stage,
+                        &channelManager,
+                        &routingEngine,
+                        &outputManager,
+                        &tempInputBuffer,
+                        numSamples,
+                        anySolo,
+                        anyPfl,
+                        anyDirectMonitor
+                    };
+                    dspScheduler.dispatchStageParallel(
+                        static_cast<int>(stage.plannedNodeIndices.size()),
+                        numSamples,
+                        &executeGraphStageTask,
+                        &ctx);
+                }
+
+                if (!autoDuckApplied)
+                {
+                    autoDucker.process(channelManager, numSamples);
+                    routingEngine.routeChannelsToOutputs(channelManager, outputManager, numSamples);
+                    outputManager.processOutputs(numSamples);
+                }
+            }
+            else
+            {
+                dspScheduler.processChannelsParallel(channelManager, tempInputBuffer, numSamples);
+                autoDucker.process(channelManager, numSamples);
+                routingEngine.routeChannelsToOutputs(channelManager, outputManager, numSamples);
+                outputManager.processOutputs(numSamples);
+            }
+        }
 
         // ====================================================================
         // PHASE 5: Output Hardware Copy
@@ -178,30 +282,94 @@ namespace dsd
         dspScheduler.updateAdaptiveWorkerCount(elapsedSec, deadlineSec, channelManager.getNumChannels());
     }
 
-    void AudioEngine::updateDelayCompensation() noexcept
+    void AudioEngine::setPluginDelayCompensationEnabled(bool enabled)
+    {
+        pdcEnabled.store(enabled, std::memory_order_relaxed);
+        rebuildAndPublishMixerGraph();
+    }
+
+    GraphCompileResult AudioEngine::publishSignalGraph(const SignalGraph& graph)
+    {
+        std::lock_guard<std::mutex> lock(graphControlMutex);
+        const uint64_t nextVer = nextPlanVersion.fetch_add(1, std::memory_order_relaxed);
+        auto res = GraphCompiler::compile(graph, pdcEnabled.load(std::memory_order_relaxed), nextVer);
+        if (!res.success || res.plan == nullptr)
+            return res;
+
+        ExecutionPlan* newRaw = res.plan.release();
+        ExecutionPlan* oldRaw = activePlan.exchange(newRaw, std::memory_order_seq_cst);
+        activePlanVersion.store(nextVer, std::memory_order_release);
+
+        if (oldRaw != nullptr)
+        {
+            planReclaimer.retireRaw(oldRaw, [](void* p)
+            {
+                delete static_cast<ExecutionPlan*>(p);
+            });
+        }
+
+        // Caller takes ownership of returned plan status via getActivePlanVersion()/withActiveExecutionPlan().
+        res.plan.reset();
+        return res;
+    }
+
+    bool AudioEngine::rebuildAndPublishMixerGraph()
+    {
+        const int numCh = channelManager.getNumChannels();
+        const int numOut = outputManager.getNumOutputs();
+        std::vector<int> latencies(static_cast<size_t>(numCh), 0);
+        for (int i = 0; i < numCh; ++i)
+            if (const auto* ch = channelManager.getChannel(i))
+                latencies[static_cast<size_t>(i)] = ch->getPluginRack().getProcessingLatencySamples();
+
+        const auto graph = GraphCompiler::buildMixerGraph(numCh, numOut, latencies);
+        return publishSignalGraph(graph).success;
+    }
+
+    void AudioEngine::updateDelayCompensation(const ExecutionPlan* plan) noexcept
     {
         const int numCh = channelManager.getNumChannels();
         const bool enabled = pdcEnabled.load(std::memory_order_relaxed);
 
         int maxLatency = 0;
-        if (enabled)
+        bool matchesPlan = (plan != nullptr) && (plan->pdcEnabled == enabled)
+                        && (static_cast<int>(plan->channelPdcDelaySamples.size()) >= numCh)
+                        && (static_cast<int>(plan->channelIntrinsicLatencySamples.size()) >= numCh);
+
+        for (int i = 0; i < numCh; ++i)
         {
-            for (int i = 0; i < numCh; ++i)
-                if (const auto* ch = channelManager.getChannel(i))
-                    maxLatency = std::max(maxLatency, ch->getPluginRack().getProcessingLatencySamples());
-            maxLatency = std::min(maxLatency, CompensationDelay::kMaxDelaySamples);
+            if (const auto* ch = channelManager.getChannel(i))
+            {
+                const int own = ch->getPluginRack().getProcessingLatencySamples();
+                if (enabled)
+                    maxLatency = std::max(maxLatency, own);
+
+                // If runtime plugin latency changed without an explicit graph recompile,
+                // keep compensation exact without waiting for a non-RT recompile.
+                if (matchesPlan && plan->channelIntrinsicLatencySamples[static_cast<size_t>(i)] != own)
+                    matchesPlan = false;
+            }
         }
+        maxLatency = enabled ? std::min(maxLatency, CompensationDelay::kMaxDelaySamples) : 0;
 
         for (int i = 0; i < numCh; ++i)
         {
             if (auto* ch = channelManager.getChannel(i))
             {
-                const int own = ch->getPluginRack().getProcessingLatencySamples();
-                ch->setCompensationDelaySamples(enabled ? std::max(0, maxLatency - own) : 0);
+                if (matchesPlan)
+                {
+                    ch->setCompensationDelaySamples(plan->channelPdcDelaySamples[static_cast<size_t>(i)]);
+                }
+                else
+                {
+                    const int own = ch->getPluginRack().getProcessingLatencySamples();
+                    ch->setCompensationDelaySamples(enabled ? std::max(0, maxLatency - own) : 0);
+                }
             }
         }
 
-        pdcLatencySamples.store(maxLatency, std::memory_order_relaxed);
+        pdcLatencySamples.store(enabled && matchesPlan ? plan->maxPathLatencySamples : maxLatency,
+                                std::memory_order_relaxed);
     }
 
     std::vector<CaptureDiagnostics> AudioEngine::getActiveCaptureDiagnostics() const

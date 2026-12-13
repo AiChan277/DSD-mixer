@@ -23,6 +23,15 @@ namespace dsd
                                     OutputManager& outputManager,
                                     int numSamples);
 
+        // Thread-safe per-output routing pass (writes exclusively to outputIdx's buffer & sendState).
+        void routeChannelsToSingleOutput(const ChannelManager& channelManager,
+                                         OutputManager& outputManager,
+                                         int outputIdx,
+                                         bool anySolo,
+                                         bool anyPfl,
+                                         bool anyDirectMonitor,
+                                         int numSamples);
+
         // Matrix Cell access
         bool isRouteEnabled(int channelIdx, int outputIdx) const noexcept;
         void setRouteEnabled(int channelIdx, int outputIdx, bool enabled) noexcept;
