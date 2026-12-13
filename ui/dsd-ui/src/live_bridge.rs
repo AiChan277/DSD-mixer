@@ -3,7 +3,9 @@ use dsd_link::{
     TelemetryShmReader, DSD_TELEMETRY_CLIP_POST, DSD_TELEMETRY_CLIP_PRE,
 };
 use dsd_widgets::meter::{db_to_meter_norm, MeterState};
-use dsd_widgets::shell_state::{DesktopShellState, PresetButtonState, ShellCommand};
+use dsd_widgets::shell_state::{
+    DesktopShellState, OutputStripState, PresetButtonState, ShellCommand,
+};
 use serde_json::{json, Value};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -116,6 +118,38 @@ impl LiveBridgeHandle {
                         };
                         strip.pre_gain_dbfs = peak_db;
                         strip.clipped = clipped;
+                        changed = true;
+                    }
+                }
+
+                // Outputs [0..n_out] meters + limiter GR
+                let n_out = (hdr.activeOutputs as usize).min(state.outputs.len());
+                for (i, out) in state.outputs.iter_mut().take(n_out).enumerate() {
+                    let oslot = snap.block.outputs[i];
+                    let pk_l = linear_amp_to_db(oslot.peakL);
+                    let pk_r = linear_amp_to_db(oslot.peakR);
+                    let peak_db = pk_l.max(pk_r);
+                    let nl = db_to_meter_norm(pk_l);
+                    let nr = db_to_meter_norm(pk_r);
+                    let hl = db_to_meter_norm(linear_amp_to_db(oslot.peakHoldL)).max(nl);
+                    let hr = db_to_meter_norm(linear_amp_to_db(oslot.peakHoldR)).max(nr);
+                    let gr = oslot.gainReductionDb.abs();
+                    if (out.meter.peak_l - nl).abs() > 0.004
+                        || (out.meter.peak_r - nr).abs() > 0.004
+                        || (out.limiter_gr_db - gr).abs() > 0.05
+                    {
+                        out.meter = MeterState {
+                            peak_l: nl,
+                            peak_r: nr,
+                            hold_l: hl,
+                            hold_r: hr,
+                            peak_db: peak_db.clamp(-60.0, 0.0),
+                            clip: (oslot.clipFlags
+                                & (DSD_TELEMETRY_CLIP_PRE | DSD_TELEMETRY_CLIP_POST))
+                                != 0,
+                        };
+                        out.peak_dbfs = peak_db;
+                        out.limiter_gr_db = gr;
                         changed = true;
                     }
                 }
@@ -311,6 +345,13 @@ fn handle_outgoing_command(
                 let _ = update_tx.send(BridgeUpdate::SystemInfo(resp));
             }
         }
+        ShellCommand::SetOutputDevice { output_idx, device } => {
+            let _ = client.send_command(
+                "param.set",
+                json!({ "id": format!("out.{}.device", output_idx + 1), "value": device }),
+                timeout,
+            );
+        }
         ShellCommand::TogglePanel(_)
         | ShellCommand::SetMixFocus(_)
         | ShellCommand::SetMeterMode(_) => {}
@@ -400,6 +441,35 @@ pub fn apply_sync_json(state: &mut DesktopShellState, val: &Value) {
             }
         }
     }
+    if let Some(out_arr) = payload.get("outputs").and_then(|v| v.as_array()) {
+        for out_val in out_arr {
+            let Some(idx) = out_val.get("index").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if let Some(out) = state.outputs.get_mut(idx as usize) {
+                if let Some(name) = out_val.get("name").and_then(|v| v.as_str()) {
+                    out.name = name.to_string();
+                }
+                if let Some(dev) = out_val.get("deviceName").and_then(|v| v.as_str()) {
+                    if !dev.is_empty() {
+                        out.device_name = dev.to_string();
+                        out.is_primary_direct = dev.eq_ignore_ascii_case("Default Master Out");
+                    }
+                }
+                if let Some(f) = out_val.get("fader").and_then(|v| v.as_f64()) {
+                    out.fader_db = f as f32;
+                }
+                if let Some(m) = out_val.get("mute").and_then(|v| v.as_bool()) {
+                    out.muted = m;
+                }
+                if let Some(mon) = out_val.get("monitor").and_then(|v| v.as_bool()) {
+                    out.monitor = mon;
+                }
+                out.role_label =
+                    OutputStripState::canonical_role_label(&out.name, out.monitor, idx as usize);
+            }
+        }
+    }
     state.refresh_live_flags();
 }
 
@@ -446,7 +516,11 @@ pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
     let payload = val.get("result").unwrap_or(val);
     if let Some(sr) = payload.get("sampleRate").and_then(|v| v.as_f64()) {
         if sr > 0.0 {
-            state.sample_rate_hz = sr.round() as u32;
+            let rounded = sr.round() as u32;
+            state.sample_rate_hz = rounded;
+            for out in &mut state.outputs {
+                out.sample_rate_hz = rounded;
+            }
         }
     }
     if let Some(bs) = payload.get("blockSize").and_then(|v| v.as_u64()) {
@@ -470,6 +544,34 @@ fn apply_event_json(state: &mut DesktopShellState, val: &Value) {
     } else if ty == "presetRecalled" {
         if let Some(id) = val.pointer("/data/id").and_then(|v| v.as_str()) {
             state.activate_preset_by_id(id);
+        }
+    } else if val.get("event").and_then(|v| v.as_str()) == Some("output.state") {
+        if let (Some(idx), Some(obj)) = (
+            val.get("output").and_then(|v| v.as_u64()),
+            val.get("state").and_then(|v| v.as_object()),
+        ) {
+            if let Some(out) = state.outputs.get_mut(idx as usize) {
+                if let Some(name) = obj.get("name").and_then(|v| v.as_str()) {
+                    out.name = name.to_string();
+                }
+                if let Some(dev) = obj.get("deviceName").and_then(|v| v.as_str()) {
+                    if !dev.is_empty() {
+                        out.device_name = dev.to_string();
+                        out.is_primary_direct = dev.eq_ignore_ascii_case("Default Master Out");
+                    }
+                }
+                if let Some(f) = obj.get("fader").and_then(|v| v.as_f64()) {
+                    out.fader_db = f as f32;
+                }
+                if let Some(m) = obj.get("mute").and_then(|v| v.as_bool()) {
+                    out.muted = m;
+                }
+                if let Some(mon) = obj.get("monitor").and_then(|v| v.as_bool()) {
+                    out.monitor = mon;
+                }
+                out.role_label =
+                    OutputStripState::canonical_role_label(&out.name, out.monitor, idx as usize);
+            }
         }
     }
 }
@@ -548,12 +650,19 @@ mod tests {
             "type": "sync",
             "channels": [
                 { "index": 0, "name": "Main Vocal", "gain": 6.5, "fader": -1.5, "mute": false, "on": true, "hpf": true }
+            ],
+            "outputs": [
+                { "index": 1, "name": "Studio HP", "deviceName": "Focusrite USB [Exclusive]", "fader": -3.5, "mute": false, "monitor": true }
             ]
         });
         apply_sync_json(&mut st, &sync);
         assert_eq!(st.strips[0].name, "Main Vocal");
         assert!((st.strips[0].gain_db - 6.5).abs() < 1e-4);
         assert!(st.strips[0].hpf);
+        assert_eq!(st.outputs[1].name, "Studio HP");
+        assert_eq!(st.outputs[1].device_name, "Focusrite USB [Exclusive]");
+        assert_eq!(st.outputs[1].role_label, "MONITOR DEST");
+        assert!(!st.outputs[1].role_label.contains("MASTER BUS"));
 
         let sys = json!({
             "result": { "sampleRate": 48000.0, "blockSize": 64, "dspLoadPercent": 3.4, "xrunCount": 0 }

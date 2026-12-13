@@ -2,11 +2,13 @@ use crate::fonts::{embedded_typefaces, make_font};
 use crate::meter::draw_stereo_meter;
 use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
-    ActiveSurfaceView, DesktopShellState, MeterDisplayMode, MixFocus, ShellCommand,
-    ShellCommandCallback,
+    calc_snapped_strip_bay_layout, find_first_overlap, ActiveSurfaceView, BankTab,
+    DesktopShellState, LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback,
 };
 use crate::snapshot::{render_offscreen_snapshot_png, SnapshotResult};
 use crate::strip::{ConsoleStripView, StripInteractionEvent};
+use crate::strip_geom::strip_geometry;
+use crate::strip_output::{BusBankView, OutputBayStripView};
 use crate::topbar::{topbar_overflow_menu_ids, topbar_total_height, DhdTopBarView};
 use crate::{to_skia_color, to_vizia_color};
 use dsd_tokens::shell;
@@ -526,6 +528,42 @@ impl View for ShellOverlayPopover {
         let bounds = cx.bounds();
         let scale = cx.scale_factor().max(1.0);
         let st = self.state.borrow();
+        if let Some((is_preset_list, rect)) = Self::panel_rect(bounds, scale, &st) {
+            // Draw popover below; otherwise check output tooltip overlay.
+            let _ = (is_preset_list, rect);
+        } else if let Some(out_idx) = st.hovered_output_tooltip {
+            if let Some(out) = st.outputs.get(out_idx) {
+                let tip = out.format_tooltip();
+                let tf = embedded_typefaces();
+                let font_mono = make_font(&tf.mono_medium, 10.5 * scale);
+                let mut tp = Paint::default();
+                tp.set_anti_alias(true);
+                let (_, tb) = font_mono.measure_str(&tip, Some(&tp));
+                let w = (tb.width() + 20.0 * scale).min(bounds.w - 24.0 * scale);
+                let h = 28.0 * scale;
+                let rx = (bounds.x + bounds.w - w - 12.0 * scale).max(bounds.x + 8.0 * scale);
+                let ry = bounds.y + (topbar_total_height(st.mic_live) + 40.0) * scale;
+                let r = Rect::from_xywh(rx, ry, w, h);
+                let mut fill = Paint::default();
+                fill.set_anti_alias(true);
+                fill.set_color(to_skia_color(shell::BG_PANEL));
+                canvas.draw_rrect(RRect::new_rect_xy(r, 3.0 * scale, 3.0 * scale), &fill);
+                let mut stroke = Paint::default();
+                stroke.set_anti_alias(true);
+                stroke.set_style(PaintStyle::Stroke);
+                stroke.set_stroke_width(1.0 * scale);
+                stroke.set_color(to_skia_color(shell::ACCENT));
+                canvas.draw_rrect(RRect::new_rect_xy(r, 3.0 * scale, 3.0 * scale), &stroke);
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    &tip,
+                    Point::new(r.left + 10.0 * scale, r.center_y() + 4.0 * scale),
+                    &font_mono,
+                    &tp,
+                );
+            }
+            return;
+        }
         let Some((is_preset_list, rect)) = Self::panel_rect(bounds, scale, &st) else {
             return;
         };
@@ -673,6 +711,560 @@ pub fn build_desktop_shell_scene_for_width(
 
 pub type StripHandleList = Rc<RefCell<Vec<Rc<RefCell<crate::strip::StripWidgetState>>>>>;
 
+/// Syncs visible channel strip widget handles cleanly from `state.strips[offset..]` (M5-07).
+pub fn sync_strip_handles(state: &DesktopShellState, handles: &StripHandleList) {
+    let start = state.strip_scroll_offset.min(state.strips.len());
+    let borrowed = handles.borrow();
+    for (slot_idx, handle) in borrowed.iter().enumerate() {
+        if let Some(updated) = state.strips.get(start + slot_idx) {
+            *handle.borrow_mut() = updated.clone();
+        }
+    }
+}
+
+#[derive(Default)]
+struct BankDeckTargets {
+    channels: Option<Entity>,
+    bus_bank: Option<Entity>,
+    outputs: Option<Entity>,
+}
+
+fn apply_bank_deck_visibility(cx: &mut EventContext, targets: &BankDeckTargets, bank: BankTab) {
+    let show_ch = if bank.is_channel_bank() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    let show_bus = if !bank.is_channel_bank() && bank != BankTab::Outputs {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    let show_out = if bank == BankTab::Outputs {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if let Some(e) = targets.channels {
+        cx.with_current(e, |cx| cx.set_display(show_ch));
+    }
+    if let Some(e) = targets.bus_bank {
+        cx.with_current(e, |cx| cx.set_display(show_bus));
+    }
+    if let Some(e) = targets.outputs {
+        cx.with_current(e, |cx| cx.set_display(show_out));
+    }
+    cx.needs_relayout();
+}
+
+struct BankSelectorBarView {
+    state: Rc<RefCell<DesktopShellState>>,
+    strip_handles: Option<StripHandleList>,
+    deck_targets: Rc<RefCell<BankDeckTargets>>,
+}
+
+impl BankSelectorBarView {
+    fn new(
+        cx: &mut Context,
+        state: Rc<RefCell<DesktopShellState>>,
+        strip_handles: Option<StripHandleList>,
+        deck_targets: Rc<RefCell<BankDeckTargets>>,
+    ) -> Handle<'_, Self> {
+        Self {
+            state,
+            strip_handles,
+            deck_targets,
+        }
+        .build(cx, |_| {})
+        .background_color(to_vizia_color(shell::BG_PANEL))
+    }
+
+    fn compute_tab_rects(bounds: BoundingBox, scale: f32) -> Vec<(BankTab, Rect)> {
+        let tf = embedded_typefaces();
+        let font = make_font(&tf.inter_semibold, 10.5 * scale);
+        let tp = Paint::default();
+        let mut x = bounds.x + 8.0 * scale;
+        let gap = 4.0 * scale;
+        let btn_h = (bounds.h - 6.0 * scale).max(16.0 * scale);
+        let btn_y = bounds.y + (bounds.h - btn_h) * 0.5;
+        let mut out = Vec::with_capacity(BankTab::ALL.len());
+        for tab in BankTab::ALL {
+            let lbl = tab.label();
+            let (_, mb) = font.measure_str(lbl, Some(&tp));
+            let w = (mb.width() + 14.0 * scale)
+                .min((bounds.w - (x - bounds.x) - 6.0 * scale).max(20.0 * scale));
+            out.push((tab, Rect::from_xywh(x, btn_y, w, btn_h)));
+            x += w + gap;
+        }
+        out
+    }
+}
+
+impl View for BankSelectorBarView {
+    fn element(&self) -> Option<&'static str> {
+        Some("dsd-bank-selector-bar")
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|win_ev, _| {
+            if let WindowEvent::MouseDown(MouseButton::Left) = win_ev {
+                let b = cx.bounds();
+                let scale = cx.scale_factor().max(1.0);
+                let pt = Point::new(cx.mouse().cursor_x, cx.mouse().cursor_y);
+                for (tab, rect) in Self::compute_tab_rects(b, scale) {
+                    if rect.contains(pt) {
+                        {
+                            let mut st = self.state.borrow_mut();
+                            st.select_bank(tab);
+                            if let Some(ref handles) = self.strip_handles {
+                                sync_strip_handles(&st, handles);
+                            }
+                        }
+                        apply_bank_deck_visibility(cx, &self.deck_targets.borrow(), tab);
+                        cx.needs_redraw();
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    fn draw(&self, cx: &mut DrawContext, canvas: &Canvas) {
+        let b = cx.bounds();
+        let scale = cx.scale_factor().max(1.0);
+        let st = self.state.borrow();
+        let tf = embedded_typefaces();
+        let font = make_font(&tf.inter_semibold, 10.5 * scale);
+        let r_px = (dsd_tokens::layout::CORNER_RADIUS_PX as f32) * scale;
+
+        let mut fill = Paint::default();
+        fill.set_anti_alias(true);
+        fill.set_color(to_skia_color(shell::BG_PANEL));
+        canvas.draw_rect(Rect::from_xywh(b.x, b.y, b.w, b.h), &fill);
+
+        let mut stroke = Paint::default();
+        stroke.set_anti_alias(true);
+        stroke.set_style(PaintStyle::Stroke);
+        stroke.set_stroke_width(1.0 * scale);
+        stroke.set_color(to_skia_color(shell::LINE));
+        canvas.draw_rrect(
+            RRect::new_rect_xy(Rect::from_xywh(b.x, b.y, b.w, b.h), r_px, r_px),
+            &stroke,
+        );
+
+        let tabs = Self::compute_tab_rects(b, scale);
+        let mut tp = Paint::default();
+        tp.set_anti_alias(true);
+        for (tab, rect) in tabs {
+            let active = st.selected_bank == tab;
+            let dimmed = matches!(tab, BankTab::Ch17_24 | BankTab::Ch25_32)
+                && tab.channel_start_idx() >= st.strips.len();
+            fill.set_color(to_skia_color(if active {
+                shell::ACCENT
+            } else if dimmed {
+                shell::BG_BASE
+            } else {
+                shell::SURFACE_KEY
+            }));
+            canvas.draw_rrect(RRect::new_rect_xy(rect, r_px, r_px), &fill);
+
+            tp.set_color(to_skia_color(if active {
+                shell::TEXT_ON_ACCENT
+            } else if dimmed {
+                shell::TEXT_DISABLED
+            } else {
+                shell::TEXT_PRIMARY
+            }));
+            let (_, mb) = font.measure_str(tab.label(), Some(&tp));
+            canvas.draw_str(
+                tab.label(),
+                Point::new(
+                    rect.center_x() - mb.width() * 0.5,
+                    rect.center_y() + 3.5 * scale,
+                ),
+                &font,
+                &tp,
+            );
+        }
+    }
+}
+
+/// Snapping horizontal strip scrollbar + discrete step arrows (UI 4.2: wheel over scrollbar scrolls strips).
+struct StripScrollBarView {
+    state: Rc<RefCell<DesktopShellState>>,
+    strip_handles: Option<StripHandleList>,
+    deck_targets: Rc<RefCell<BankDeckTargets>>,
+    visible_slots: usize,
+}
+
+impl StripScrollBarView {
+    fn new(
+        cx: &mut Context,
+        state: Rc<RefCell<DesktopShellState>>,
+        strip_handles: Option<StripHandleList>,
+        deck_targets: Rc<RefCell<BankDeckTargets>>,
+        visible_slots: usize,
+    ) -> Handle<'_, Self> {
+        Self {
+            state,
+            strip_handles,
+            deck_targets,
+            visible_slots,
+        }
+        .build(cx, |_| {})
+        .background_color(to_vizia_color(shell::BG_PANEL))
+    }
+
+    fn apply_scroll_delta(&self, cx: &mut EventContext, delta: isize) {
+        let next_bank = {
+            let mut st = self.state.borrow_mut();
+            let bay_w = cx.bounds().w / cx.scale_factor().max(1.0);
+            if st.scroll_strips_by(delta, bay_w.max(118.0)) {
+                if let Some(ref h) = self.strip_handles {
+                    sync_strip_handles(&st, h);
+                }
+                Some(st.selected_bank)
+            } else {
+                None
+            }
+        };
+        if let Some(bank) = next_bank {
+            apply_bank_deck_visibility(cx, &self.deck_targets.borrow(), bank);
+            cx.needs_redraw();
+        }
+    }
+}
+
+impl View for StripScrollBarView {
+    fn element(&self) -> Option<&'static str> {
+        Some("dsd-strip-scrollbar")
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|win_ev, _| {
+            let b = cx.bounds();
+            let scale = cx.scale_factor().max(1.0);
+            let pt = Point::new(cx.mouse().cursor_x, cx.mouse().cursor_y);
+            let btn_w = 24.0 * scale;
+            let left_r = Rect::from_xywh(b.x, b.y, btn_w, b.h);
+            let right_r = Rect::from_xywh(b.x + b.w - btn_w, b.y, btn_w, b.h);
+            match win_ev {
+                WindowEvent::MouseScroll(_, dy) => {
+                    let delta = if *dy < 0.0 { 1 } else { -1 };
+                    self.apply_scroll_delta(cx, delta);
+                }
+                WindowEvent::MouseDown(MouseButton::Left) => {
+                    if left_r.contains(pt) {
+                        self.apply_scroll_delta(cx, -1);
+                    } else if right_r.contains(pt) {
+                        self.apply_scroll_delta(cx, 1);
+                    } else if pt.x > left_r.right && pt.x < right_r.left {
+                        let st = self.state.borrow();
+                        let lay = calc_snapped_strip_bay_layout(
+                            (b.w / scale).max(118.0),
+                            strip_geometry().width,
+                            4.0,
+                            st.strips.len(),
+                            st.strip_scroll_offset,
+                        );
+                        let frac = ((pt.x - left_r.right) / (right_r.left - left_r.right).max(1.0))
+                            .clamp(0.0, 1.0);
+                        let target =
+                            ((frac * lay.max_offset as f32).round() as usize).min(lay.max_offset);
+                        let delta = target as isize - lay.first_visible as isize;
+                        drop(st);
+                        self.apply_scroll_delta(cx, delta);
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn draw(&self, cx: &mut DrawContext, canvas: &Canvas) {
+        let b = cx.bounds();
+        let scale = cx.scale_factor().max(1.0);
+        let st = self.state.borrow();
+        let tf = embedded_typefaces();
+        let font_mono = make_font(&tf.mono_medium, 9.5 * scale);
+        let r_px = 3.0 * scale;
+
+        let mut fill = Paint::default();
+        fill.set_anti_alias(true);
+        fill.set_color(to_skia_color(shell::BG_PANEL));
+        canvas.draw_rrect(
+            RRect::new_rect_xy(Rect::from_xywh(b.x, b.y, b.w, b.h), r_px, r_px),
+            &fill,
+        );
+
+        let btn_w = 24.0 * scale;
+        let left_r = Rect::from_xywh(
+            b.x + 2.0 * scale,
+            b.y + 2.0 * scale,
+            btn_w - 4.0 * scale,
+            b.h - 4.0 * scale,
+        );
+        let right_r = Rect::from_xywh(
+            b.x + b.w - btn_w + 2.0 * scale,
+            b.y + 2.0 * scale,
+            btn_w - 4.0 * scale,
+            b.h - 4.0 * scale,
+        );
+
+        fill.set_color(to_skia_color(shell::SURFACE_KEY));
+        canvas.draw_rrect(RRect::new_rect_xy(left_r, 2.0 * scale, 2.0 * scale), &fill);
+        canvas.draw_rrect(RRect::new_rect_xy(right_r, 2.0 * scale, 2.0 * scale), &fill);
+
+        let mut tp = Paint::default();
+        tp.set_anti_alias(true);
+        tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+        canvas.draw_str(
+            "<",
+            Point::new(
+                left_r.center_x() - 3.0 * scale,
+                left_r.center_y() + 3.5 * scale,
+            ),
+            &font_mono,
+            &tp,
+        );
+        canvas.draw_str(
+            ">",
+            Point::new(
+                right_r.center_x() - 3.0 * scale,
+                right_r.center_y() + 3.5 * scale,
+            ),
+            &font_mono,
+            &tp,
+        );
+
+        let track = Rect::from_xywh(
+            b.x + btn_w + 4.0 * scale,
+            b.y + 3.0 * scale,
+            (b.w - btn_w * 2.0 - 94.0 * scale).max(40.0 * scale),
+            b.h - 6.0 * scale,
+        );
+        fill.set_color(to_skia_color(shell::BG_BASE));
+        canvas.draw_rrect(RRect::new_rect_xy(track, 2.0 * scale, 2.0 * scale), &fill);
+
+        let total = st.strips.len().max(1);
+        let vis = self.visible_slots.min(total);
+        let first = st.strip_scroll_offset.min(total.saturating_sub(vis));
+        let thumb_w = (track.width() * (vis as f32 / total as f32)).max(24.0 * scale);
+        let thumb_x = track.left
+            + (track.width() - thumb_w)
+                * if total > vis {
+                    first as f32 / (total - vis) as f32
+                } else {
+                    0.0
+                };
+        let thumb = Rect::from_xywh(
+            thumb_x,
+            track.top + 1.0 * scale,
+            thumb_w,
+            (track.height() - 2.0 * scale).max(4.0),
+        );
+        fill.set_color(to_skia_color(shell::ACCENT));
+        canvas.draw_rrect(RRect::new_rect_xy(thumb, 2.0 * scale, 2.0 * scale), &fill);
+
+        let range_lbl = format!("CH {:02}-{:02} / {:02}", first + 1, first + vis, total);
+        let (_, rb) = font_mono.measure_str(&range_lbl, Some(&tp));
+        tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+        canvas.draw_str(
+            &range_lbl,
+            Point::new(
+                right_r.left - 8.0 * scale - rb.width(),
+                b.y + b.h * 0.5 + 3.5 * scale,
+            ),
+            &font_mono,
+            &tp,
+        );
+    }
+}
+
+/// Captures Shift+Wheel events over the channel strip bay (ignoring unmodified wheel per UI 4.2).
+struct ShiftWheelScrollCatcher {
+    state: Rc<RefCell<DesktopShellState>>,
+    strip_handles: Option<StripHandleList>,
+    deck_targets: Rc<RefCell<BankDeckTargets>>,
+}
+
+impl ShiftWheelScrollCatcher {
+    fn new<F>(
+        cx: &mut Context,
+        state: Rc<RefCell<DesktopShellState>>,
+        strip_handles: Option<StripHandleList>,
+        deck_targets: Rc<RefCell<BankDeckTargets>>,
+        content: F,
+    ) -> Handle<'_, Self>
+    where
+        F: FnOnce(&mut Context),
+    {
+        Self {
+            state,
+            strip_handles,
+            deck_targets,
+        }
+        .build(cx, content)
+    }
+}
+
+impl View for ShiftWheelScrollCatcher {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|win_ev, _| {
+            if let WindowEvent::MouseScroll(_, dy) = win_ev {
+                if cx.modifiers().shift() {
+                    let delta = if *dy < 0.0 { 1 } else { -1 };
+                    let bay_w = (cx.bounds().w / cx.scale_factor().max(1.0)).max(118.0);
+                    let next_bank = {
+                        let mut st = self.state.borrow_mut();
+                        if st.scroll_strips_by(delta, bay_w) {
+                            if let Some(ref h) = self.strip_handles {
+                                sync_strip_handles(&st, h);
+                            }
+                            Some(st.selected_bank)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(bank) = next_bank {
+                        apply_bank_deck_visibility(cx, &self.deck_targets.borrow(), bank);
+                        cx.needs_redraw();
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Compact header above the right Output Bay allowing compact-width paging between OUT 1-2 and OUT 3-4.
+struct OutputBayHeaderView {
+    state: Rc<RefCell<DesktopShellState>>,
+    visible_outs: usize,
+}
+
+impl OutputBayHeaderView {
+    fn new(
+        cx: &mut Context,
+        state: Rc<RefCell<DesktopShellState>>,
+        visible_outs: usize,
+    ) -> Handle<'_, Self> {
+        Self {
+            state,
+            visible_outs,
+        }
+        .build(cx, |_| {})
+        .background_color(to_vizia_color(shell::BG_PANEL))
+    }
+}
+
+impl View for OutputBayHeaderView {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|win_ev, _| {
+            if let WindowEvent::MouseDown(MouseButton::Left) = win_ev {
+                let st_len = self.state.borrow().outputs.len();
+                if st_len > self.visible_outs {
+                    let mut st = self.state.borrow_mut();
+                    let next = if st.output_scroll_offset + self.visible_outs >= st_len {
+                        0
+                    } else {
+                        st.output_scroll_offset + self.visible_outs
+                    };
+                    st.output_scroll_offset = next;
+                    cx.needs_redraw();
+                }
+            }
+        });
+    }
+
+    fn draw(&self, cx: &mut DrawContext, canvas: &Canvas) {
+        let b = cx.bounds();
+        let scale = cx.scale_factor().max(1.0);
+        let st = self.state.borrow();
+        let tf = embedded_typefaces();
+        let font = make_font(&tf.inter_semibold, 10.0 * scale);
+        let mut fill = Paint::default();
+        fill.set_color(to_skia_color(shell::BG_PANEL));
+        canvas.draw_rrect(
+            RRect::new_rect_xy(
+                Rect::from_xywh(b.x, b.y, b.w, b.h),
+                3.0 * scale,
+                3.0 * scale,
+            ),
+            &fill,
+        );
+
+        let total = st.outputs.len().max(1);
+        let first = st
+            .output_scroll_offset
+            .min(total.saturating_sub(self.visible_outs));
+        let last = (first + self.visible_outs).min(total);
+        let title = if total > self.visible_outs {
+            format!("OUTPUTS ({}-{} / {}) <PAGE>", first + 1, last, total)
+        } else {
+            format!("OUTPUTS (1-{total})")
+        };
+        let mut tp = Paint::default();
+        tp.set_anti_alias(true);
+        tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+        canvas.draw_str(
+            &title,
+            Point::new(b.x + 8.0 * scale, b.y + b.h * 0.5 + 3.5 * scale),
+            &font,
+            &tp,
+        );
+    }
+}
+
+pub fn verify_channel_area_text_bounds(
+    phys_w: f32,
+    scale: f32,
+    state: &DesktopShellState,
+) -> Option<String> {
+    let logical_w = phys_w / scale.max(1.0);
+    let out_count: usize = if logical_w >= 1760.0 { 4 } else { 2 };
+    let out_bay_w = (out_count as f32) * 102.0 + ((out_count.saturating_sub(1)) as f32) * 4.0 + 8.0;
+    let master_w = if logical_w >= 1760.0 { 132.0 } else { 124.0 };
+    let bay_avail_w = (logical_w - 16.0 - out_bay_w - 8.0 - master_w - 8.0).max(118.0);
+
+    let lay = calc_snapped_strip_bay_layout(
+        bay_avail_w,
+        strip_geometry().width,
+        4.0,
+        state.strips.len(),
+        state.strip_scroll_offset,
+    );
+    if lay.row_w > bay_avail_w + 0.01 {
+        return Some(format!(
+            "Channel strip bay overflow at {logical_w}px: row_w={} > bay_avail_w={bay_avail_w}",
+            lay.row_w
+        ));
+    }
+
+    let bank_rects: Vec<LabeledRect> = BankSelectorBarView::compute_tab_rects(
+        BoundingBox {
+            x: 0.0,
+            y: 0.0,
+            w: bay_avail_w * scale,
+            h: 26.0 * scale,
+        },
+        scale,
+    )
+    .into_iter()
+    .map(|(t, r)| LabeledRect {
+        name: format!("bank:{}", t.label()),
+        x: r.left,
+        y: r.top,
+        w: r.width(),
+        h: r.height(),
+    })
+    .collect();
+
+    if let Some((a, b)) = find_first_overlap(&bank_rects) {
+        return Some(format!("{} overlaps {} at {logical_w}px", a.name, b.name));
+    }
+    None
+}
+
 pub fn build_live_desktop_shell(
     cx: &mut Context,
     state: Rc<RefCell<DesktopShellState>>,
@@ -692,11 +1284,24 @@ pub fn build_live_desktop_shell_with_handles(
     strip_handles: Option<StripHandleList>,
 ) -> Entity {
     let mic_live = state.borrow().mic_live;
-    let strip_slot_w = 120.0_f32;
-    let max_fit = (((logical_w as f32 - 160.0) / (strip_slot_w + 4.0))
-        .floor()
-        .max(4.0)) as usize;
-    let strip_count = state.borrow().strips.len().min(max_fit);
+    let init_bank = state.borrow().selected_bank;
+
+    let strip_slot_w = strip_geometry().width;
+    let visible_out_count: usize = if logical_w >= 1760 { 4 } else { 2 };
+    let out_bay_w =
+        (visible_out_count as f32) * 102.0 + ((visible_out_count.saturating_sub(1)) as f32) * 4.0;
+    let master_w = if logical_w >= 1760 { 132.0 } else { 124.0 };
+    let bay_avail_w =
+        ((logical_w as f32) - 16.0 - out_bay_w - 8.0 - master_w - 8.0).max(strip_slot_w);
+    let snapped = calc_snapped_strip_bay_layout(
+        bay_avail_w,
+        strip_slot_w,
+        4.0,
+        state.borrow().strips.len(),
+        state.borrow().strip_scroll_offset,
+    );
+    let strip_count = snapped.visible_count;
+    let first_strip = snapped.first_visible;
     let top_h = topbar_total_height(mic_live);
 
     let root_state = state.clone();
@@ -758,7 +1363,7 @@ pub fn build_live_desktop_shell_with_handles(
 
             SurroundMixBarView::new(cx, state.clone())
                 .width(Percentage(100.0))
-                .height(Pixels(36.0));
+                .height(Pixels(34.0));
 
             match surface {
                 ActiveSurfaceView::MainConsole => {
@@ -766,91 +1371,222 @@ pub fn build_live_desktop_shell_with_handles(
                         .borrow()
                         .strips
                         .iter()
+                        .skip(first_strip)
                         .take(strip_count)
                         .cloned()
                         .collect();
+                    let total_outs = state.borrow().outputs.len();
                     let master_state = state.clone();
+                    let out_state = state.clone();
                     let strip_cmd = on_cmd.clone();
                     let strip_shell_state = state.clone();
                     let handles_target = strip_handles.clone();
+                    let bank_handles = strip_handles.clone();
+                    let scroll_handles = strip_handles.clone();
+                    let wheel_handles = strip_handles.clone();
+                    let bus_state = state.clone();
+                    let bus_cmd = on_cmd.clone();
+                    let out_full_state = state.clone();
+                    let out_full_cmd = on_cmd.clone();
+                    let out_right_cmd = on_cmd.clone();
                     if let Some(ref hlist) = handles_target {
                         hlist.borrow_mut().clear();
                     }
+                    let deck_targets = Rc::new(RefCell::new(BankDeckTargets::default()));
+                    let dt_bank = deck_targets.clone();
+                    let dt_wheel = deck_targets.clone();
+                    let dt_scroll = deck_targets.clone();
+                    let dt_views = deck_targets.clone();
+                    let bank_state = state.clone();
+                    let scroll_state = state.clone();
                     HStack::new(cx, move |cx| {
-                        HStack::new(cx, move |cx| {
-                            for strip in strips_data {
-                                let st_rc = Rc::new(RefCell::new(strip));
-                                if let Some(ref hlist) = handles_target {
-                                    hlist.borrow_mut().push(st_rc.clone());
-                                }
-                                let st_watch = st_rc.clone();
-                                let shell_watch = strip_shell_state.clone();
-                                let cmd_watch = strip_cmd.clone();
-                                let strip_cb: crate::strip::StripEventCallback =
-                                    Rc::new(RefCell::new(Box::new(move |ch, ev| {
-                                        if let StripInteractionEvent::StateChanged = ev {
-                                            let s = st_watch.borrow().clone();
-                                            {
-                                                let mut parent = shell_watch.borrow_mut();
-                                                if let Some(slot) =
-                                                    parent.strips.get_mut(ch.saturating_sub(1))
-                                                {
-                                                    *slot = s.clone();
-                                                }
-                                                parent.mark_active_preset_modified();
-                                                parent.refresh_live_flags();
+                        // Left: Channel / Bus Bank Selector + Snapping Strip Bay + Scrollbar
+                        VStack::new(cx, move |cx| {
+                            BankSelectorBarView::new(cx, bank_state, bank_handles, dt_bank)
+                                .width(Percentage(100.0))
+                                .height(Pixels(26.0));
+
+                            ShiftWheelScrollCatcher::new(
+                                cx,
+                                strip_shell_state.clone(),
+                                wheel_handles,
+                                dt_wheel,
+                                move |cx| {
+                                    let ch_e = HStack::new(cx, move |cx| {
+                                        for strip in strips_data {
+                                            let st_rc = Rc::new(RefCell::new(strip));
+                                            if let Some(ref hlist) = handles_target {
+                                                hlist.borrow_mut().push(st_rc.clone());
                                             }
-                                            if let Some(ref cb) = cmd_watch {
-                                                cb(ShellCommand::SetParamFloat {
-                                                    id: format!("ch.{ch}.fader"),
-                                                    value: s.fader_db,
-                                                });
-                                                cb(ShellCommand::SetParamFloat {
-                                                    id: format!("ch.{ch}.gain"),
-                                                    value: s.gain_db,
-                                                });
-                                                cb(ShellCommand::SetParamFloat {
-                                                    id: format!("ch.{ch}.pan"),
-                                                    value: s.pan,
-                                                });
-                                                cb(ShellCommand::SetParamBool {
-                                                    id: format!("ch.{ch}.mute"),
-                                                    value: s.muted,
-                                                });
-                                                cb(ShellCommand::SetParamBool {
-                                                    id: format!("ch.{ch}.pfl"),
-                                                    value: s.solo,
-                                                });
-                                                cb(ShellCommand::SetParamBool {
-                                                    id: format!("ch.{ch}.on"),
-                                                    value: s.on,
-                                                });
-                                                cb(ShellCommand::SetParamBool {
-                                                    id: format!("ch.{ch}.hpf"),
-                                                    value: s.hpf,
-                                                });
-                                                cb(ShellCommand::SetParamBool {
-                                                    id: format!("ch.{ch}.pad"),
-                                                    value: s.pad,
-                                                });
-                                            }
+                                            let st_watch = st_rc.clone();
+                                            let shell_watch = strip_shell_state.clone();
+                                            let cmd_watch = strip_cmd.clone();
+                                            let strip_cb: crate::strip::StripEventCallback =
+                                                Rc::new(RefCell::new(Box::new(move |ch, ev| {
+                                                    if let StripInteractionEvent::StateChanged = ev
+                                                    {
+                                                        let s = st_watch.borrow().clone();
+                                                        {
+                                                            let mut parent =
+                                                                shell_watch.borrow_mut();
+                                                            if let Some(slot) = parent
+                                                                .strips
+                                                                .get_mut(ch.saturating_sub(1))
+                                                            {
+                                                                *slot = s.clone();
+                                                            }
+                                                            parent.mark_active_preset_modified();
+                                                            parent.refresh_live_flags();
+                                                        }
+                                                        if let Some(ref cb) = cmd_watch {
+                                                            cb(ShellCommand::SetParamFloat {
+                                                                id: format!("ch.{ch}.fader"),
+                                                                value: s.fader_db,
+                                                            });
+                                                            cb(ShellCommand::SetParamFloat {
+                                                                id: format!("ch.{ch}.gain"),
+                                                                value: s.gain_db,
+                                                            });
+                                                            cb(ShellCommand::SetParamFloat {
+                                                                id: format!("ch.{ch}.pan"),
+                                                                value: s.pan,
+                                                            });
+                                                            cb(ShellCommand::SetParamBool {
+                                                                id: format!("ch.{ch}.mute"),
+                                                                value: s.muted,
+                                                            });
+                                                            cb(ShellCommand::SetParamBool {
+                                                                id: format!("ch.{ch}.pfl"),
+                                                                value: s.solo,
+                                                            });
+                                                            cb(ShellCommand::SetParamBool {
+                                                                id: format!("ch.{ch}.on"),
+                                                                value: s.on,
+                                                            });
+                                                            cb(ShellCommand::SetParamBool {
+                                                                id: format!("ch.{ch}.hpf"),
+                                                                value: s.hpf,
+                                                            });
+                                                            cb(ShellCommand::SetParamBool {
+                                                                id: format!("ch.{ch}.pad"),
+                                                                value: s.pad,
+                                                            });
+                                                        }
+                                                    }
+                                                })));
+                                            ConsoleStripView::new_with_callback(
+                                                cx,
+                                                st_rc,
+                                                Some(strip_cb),
+                                            )
+                                            .width(Pixels(strip_slot_w))
+                                            .height(Stretch(1.0));
                                         }
-                                    })));
-                                ConsoleStripView::new_with_callback(cx, st_rc, Some(strip_cb))
-                                    .width(Pixels(strip_slot_w))
-                                    .height(Stretch(1.0));
-                            }
+                                    })
+                                    .gap(Pixels(4.0))
+                                    .width(Pixels(snapped.row_w))
+                                    .height(Stretch(1.0))
+                                    .display(if init_bank.is_channel_bank() {
+                                        Display::Flex
+                                    } else {
+                                        Display::None
+                                    })
+                                    .entity();
+
+                                    let bus_e = BusBankView::new(cx, bus_state, bus_cmd)
+                                        .width(Percentage(100.0))
+                                        .height(Stretch(1.0))
+                                        .display(
+                                            if !init_bank.is_channel_bank()
+                                                && init_bank != BankTab::Outputs
+                                            {
+                                                Display::Flex
+                                            } else {
+                                                Display::None
+                                            },
+                                        )
+                                        .entity();
+
+                                    let out_e = HStack::new(cx, move |cx| {
+                                        for idx in 0..total_outs {
+                                            OutputBayStripView::new(
+                                                cx,
+                                                out_full_state.clone(),
+                                                idx,
+                                                out_full_cmd.clone(),
+                                            )
+                                            .width(Pixels(118.0))
+                                            .height(Stretch(1.0));
+                                        }
+                                    })
+                                    .gap(Pixels(4.0))
+                                    .width(Percentage(100.0))
+                                    .height(Stretch(1.0))
+                                    .display(if init_bank == BankTab::Outputs {
+                                        Display::Flex
+                                    } else {
+                                        Display::None
+                                    })
+                                    .entity();
+
+                                    {
+                                        let mut dt = dt_views.borrow_mut();
+                                        dt.channels = Some(ch_e);
+                                        dt.bus_bank = Some(bus_e);
+                                        dt.outputs = Some(out_e);
+                                    }
+                                },
+                            )
+                            .width(Percentage(100.0))
+                            .height(Stretch(1.0));
+
+                            StripScrollBarView::new(
+                                cx,
+                                scroll_state,
+                                scroll_handles,
+                                dt_scroll,
+                                strip_count,
+                            )
+                            .width(Percentage(100.0))
+                            .height(Pixels(18.0));
                         })
                         .gap(Pixels(4.0))
                         .width(Stretch(1.0))
                         .height(Stretch(1.0));
 
+                        // Right: Dedicated Output Strips (console-metal + GR + dB scale + tooltip)
+                        VStack::new(cx, move |cx| {
+                            OutputBayHeaderView::new(cx, out_state.clone(), visible_out_count)
+                                .width(Percentage(100.0))
+                                .height(Pixels(22.0));
+
+                            HStack::new(cx, move |cx| {
+                                for out_slot in 0..visible_out_count {
+                                    OutputBayStripView::new_paged(
+                                        cx,
+                                        out_state.clone(),
+                                        out_slot,
+                                        visible_out_count < total_outs,
+                                        out_right_cmd.clone(),
+                                    )
+                                    .width(Pixels(102.0))
+                                    .height(Stretch(1.0));
+                                }
+                            })
+                            .gap(Pixels(4.0))
+                            .width(Percentage(100.0))
+                            .height(Stretch(1.0));
+                        })
+                        .gap(Pixels(4.0))
+                        .width(Pixels(out_bay_w))
+                        .height(Stretch(1.0));
+
                         MasterBayView::new(cx, master_state)
-                            .width(Pixels(132.0))
+                            .width(Pixels(master_w))
                             .height(Stretch(1.0));
                     })
                     .gap(Pixels(8.0))
-                    .padding(Pixels(8.0))
+                    .padding(Pixels(6.0))
                     .width(Percentage(100.0))
                     .height(Stretch(1.0));
                 }

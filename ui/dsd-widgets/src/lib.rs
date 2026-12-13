@@ -10,6 +10,7 @@ pub mod spike;
 pub mod strip;
 pub mod strip_assets;
 pub mod strip_geom;
+pub mod strip_output;
 pub mod topbar;
 pub mod win32_shell;
 
@@ -95,6 +96,18 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn channel_area_bank_tabs_and_snapped_strips_fit_without_overlap() {
+        let st = shell_state::DesktopShellState::default();
+        for &scale in &[1.0_f32, 1.5, 2.0] {
+            for &logical_w in &[1280.0_f32, 1440.0, 1920.0, 2560.0] {
+                let err =
+                    shell_view::verify_channel_area_text_bounds(logical_w * scale, scale, &st);
+                assert!(err.is_none(), "M5-07 layout check failed: {err:?}");
             }
         }
     }

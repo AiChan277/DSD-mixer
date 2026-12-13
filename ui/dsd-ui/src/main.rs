@@ -282,12 +282,7 @@ fn main() -> Result<(), ApplicationError> {
                     {
                         let mut st = st_t.borrow_mut();
                         if br_t.borrow_mut().poll_updates(&mut st) {
-                            let handles = sh_t.borrow();
-                            for (i, h) in handles.iter().enumerate() {
-                                if let Some(updated) = st.strips.get(i) {
-                                    *h.borrow_mut() = updated.clone();
-                                }
-                            }
+                            dsd_widgets::shell_view::sync_strip_handles(&st, &sh_t);
                             need_draw = true;
                         }
                         let (hms_now, sec_now) = live_bridge::format_local_hms_now();

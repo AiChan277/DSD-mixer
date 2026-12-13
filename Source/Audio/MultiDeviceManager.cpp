@@ -689,6 +689,48 @@ namespace dsd
         outMode = defaultMode;
     }
 
+    juce::StringArray MultiDeviceManager::deduplicateDeviceNames(const juce::StringArray& rawNames,
+                                                                   const juce::String& primaryDeviceName)
+    {
+        auto canonicalKey = [](const juce::String& s) -> juce::String
+        {
+            juce::String devName;
+            WasapiBackendMode ignoredMode = WasapiBackendMode::Shared;
+            parseDeviceSelection(s, WasapiBackendMode::Shared, devName, ignoredMode);
+            if (devName.endsWithIgnoreCase(" [Clean Direct]"))
+                devName = devName.dropLastCharacters(15).trim();
+            return devName.trim().toLowerCase();
+        };
+
+        juce::StringArray out;
+        juce::StringArray seenKeys;
+        const juce::String primaryKey = primaryDeviceName.trim().isNotEmpty()
+                                            ? canonicalKey(primaryDeviceName)
+                                            : juce::String();
+
+        for (const auto& item : rawNames)
+        {
+            const juce::String trimmed = item.trim();
+            if (trimmed.isEmpty())
+                continue;
+
+            const juce::String key = canonicalKey(trimmed);
+            if (key.isEmpty())
+                continue;
+            if (primaryKey.isNotEmpty() && key == primaryKey)
+                continue;
+            if (seenKeys.contains(key))
+                continue;
+
+            seenKeys.add(key);
+            juce::String cleanDisplay;
+            WasapiBackendMode ignoredMode = WasapiBackendMode::Shared;
+            parseDeviceSelection(trimmed, WasapiBackendMode::Shared, cleanDisplay, ignoredMode);
+            out.add(cleanDisplay);
+        }
+        return out;
+    }
+
     juce::StringArray MultiDeviceManager::getAvailableInputDevices(WasapiBackendMode mode)
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -696,7 +738,7 @@ namespace dsd
         if (type != nullptr)
         {
             type->scanForDevices();
-            return type->getDeviceNames(true);
+            return deduplicateDeviceNames(type->getDeviceNames(true), getPrimaryInputDeviceName());
         }
         return {};
     }
@@ -708,7 +750,7 @@ namespace dsd
         if (type != nullptr)
         {
             type->scanForDevices();
-            return type->getDeviceNames(false);
+            return deduplicateDeviceNames(type->getDeviceNames(false), getPrimaryOutputDeviceName());
         }
         return {};
     }

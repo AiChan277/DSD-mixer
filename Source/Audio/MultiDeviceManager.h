@@ -234,6 +234,11 @@ namespace dsd
                                          juce::String& outDeviceName,
                                          WasapiBackendMode& outMode);
 
+        /// Canonicalizes and deduplicates physical audio device names so each physical
+        /// endpoint appears at most once in device selectors (UI 4.3 / H12).
+        static juce::StringArray deduplicateDeviceNames(const juce::StringArray& rawNames,
+                                                        const juce::String& primaryDeviceName = {});
+
         // Factory to create an input source for a channel
         std::unique_ptr<AudioInputSource> createInputSourceFor(const juce::String& selectionName);
         std::unique_ptr<AudioInputSource> createInputSourceFor(const juce::String& selectionName,

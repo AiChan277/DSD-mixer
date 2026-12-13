@@ -187,7 +187,7 @@ the UI (AGENTS R-18).
   2.0; side-by-side JUCE/Rust crops approved by the owner.
 - [x] **M5-06 Shell window and top bar** (UI 4.1, 7). Three-zone top bar, dark title bar, per-monitor
   DPI v2, preset bar from M3-10 ported. Accept: G-UI-6 at 1280, 1920, 2560.
-- [ ] **M5-07 Channel area and output section** (UI 4.2, 4.3). Bank selector, snapping scroll, output
+- [x] **M5-07 Channel area and output section** (UI 4.2, 4.3). Bank selector, snapping scroll, output
   strips, de-duplicated device names. Accept: no half strip at rest in the gallery.
 - [ ] **M5-08 Side panel host** (H8, UI 5). Panels instead of modal dialogs, detachable to a second
   window. Accept: faders usable with any panel open.

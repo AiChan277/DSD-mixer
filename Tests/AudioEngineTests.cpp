@@ -6691,6 +6691,34 @@ static void testM404RoundTripMeasurementTool()
     std::cout << "[PASS] M4-04 Round-trip measurement tool verified across backends at 64/128/256 samples." << std::endl;
 }
 
+static void testDeviceDeduplicationH12()
+{
+    std::cout << "[TEST] M5-07 / H12 MultiDeviceManager physical device deduplication ..." << std::endl;
+
+    juce::StringArray raw;
+    raw.add("Primary Mic (Realtek Audio)");
+    raw.add("Primary Mic (Realtek Audio) [Shared]");
+    raw.add("USB Mic (Yeti) [Exclusive]");
+    raw.add("usb mic (yeti)");
+    raw.add("Line In (Focusrite) [Low Latency]");
+    raw.add("  Line In (Focusrite)  ");
+    raw.add("");
+
+    const auto dedupNoPrimary = dsd::MultiDeviceManager::deduplicateDeviceNames(raw);
+    CHECK(dedupNoPrimary.size() == 3);
+    CHECK(dedupNoPrimary[0] == "Primary Mic (Realtek Audio)");
+    CHECK(dedupNoPrimary[1] == "USB Mic (Yeti)");
+    CHECK(dedupNoPrimary[2] == "Line In (Focusrite)");
+
+    const auto dedupWithPrimary =
+        dsd::MultiDeviceManager::deduplicateDeviceNames(raw, "Primary Mic (Realtek Audio)");
+    CHECK(dedupWithPrimary.size() == 2);
+    CHECK(dedupWithPrimary[0] == "USB Mic (Yeti)");
+    CHECK(dedupWithPrimary[1] == "Line In (Focusrite)");
+
+    std::cout << "[PASS] Physical device names deduplicated cleanly across backends (H12)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -6765,6 +6793,7 @@ int main()
     testM401WasapiExclusiveAndIAudioClient3VirtualCable();
     testM403LatencyAccountingAndLoopbackMatch();
     testM404RoundTripMeasurementTool();
+    testDeviceDeduplicationH12();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 
