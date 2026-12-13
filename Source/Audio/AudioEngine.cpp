@@ -214,10 +214,11 @@ namespace dsd
         {
             if (const auto* ch = channelManager.getChannel(i))
             {
-                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(ch->getInputSource()))
+                ch->withInputSource([&](const AudioInputSource* src)
                 {
-                    diags.push_back(wac->getDiagnostics());
-                }
+                    if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                        diags.push_back(wac->getDiagnostics());
+                });
             }
         }
         return diags;
@@ -241,10 +242,11 @@ namespace dsd
         {
             if (auto* ch = channelManager.getChannel(i))
             {
-                if (auto* wac = dynamic_cast<WindowAudioCapture*>(ch->getInputSource()))
+                ch->withInputSource([mode](AudioInputSource* src)
                 {
-                    wac->setLatencyMode(mode);
-                }
+                    if (auto* wac = dynamic_cast<WindowAudioCapture*>(src))
+                        wac->setLatencyMode(mode);
+                });
             }
         }
     }

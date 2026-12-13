@@ -86,6 +86,7 @@ namespace dsd
         void reclaimRetiredResources()
         {
             outputManager.reclaimRetiredSinks();
+            channelManager.reclaimRetiredSources();
         }
 
     private:

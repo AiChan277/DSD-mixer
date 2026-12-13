@@ -448,7 +448,9 @@ namespace dsd
         };
 
         std::vector<ActiveSourceEntry> activeSources;
-        const WindowsDeviceInputSource* firstDeviceBridge = nullptr;
+        bool hasDeviceBridge = false;
+        double firstDeviceFifoMs = 0.0;
+        double firstDeviceDriftPpm = 0.0;
         bool hasHardwareSource = false;
 
         const auto& chMgr = audioEngineRef.getChannelManager();
@@ -459,69 +461,75 @@ namespace dsd
             if (ch == nullptr)
                 continue;
 
-            const auto* src = ch->getInputSource();
-            if (src == nullptr || dynamic_cast<const NullInputSource*>(src) != nullptr)
-                continue;
-
             const juce::String chTag = juce::String::formatted("CH %02d", i + 1);
             const juce::String devName = juce::String(ch->getInputDeviceName()).trim();
 
-            if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+            ch->withInputSource([&](const AudioInputSource* src)
             {
-                const auto d = wac->getDiagnostics();
-                const juce::String appName = d.appName.isNotEmpty() ? d.appName : devName;
-                activeSources.push_back({
-                    chTag + " Loopback (" + appName.substring(0, 18) + ")",
-                    "Capture Path: " + chTag + " Windows Process Loopback (" + appName
-                        + ", PID: " + juce::String(d.processId) + ") | "
-                        + juce::String(d.captureSampleRate, 0) + " Hz, "
-                        + (d.isFloat ? "Float " : "PCM ") + juce::String(d.bitsPerSample) + "-bit "
-                        + (d.captureChannels >= 2 ? "Stereo" : "Mono")
-                });
-            }
-            else if (const auto* wdi = dynamic_cast<const WindowsDeviceInputSource*>(src))
-            {
-                if (firstDeviceBridge == nullptr)
-                    firstDeviceBridge = wdi;
+                if (src == nullptr || dynamic_cast<const NullInputSource*>(src) != nullptr)
+                    return;
 
-                const juce::String bridgeName = wdi->getDeviceName().isNotEmpty() ? wdi->getDeviceName() : devName;
-                activeSources.push_back({
-                    chTag + " Device (" + bridgeName.substring(0, 18) + ")",
-                    "Capture Path: " + chTag + " Windows Device Input (" + bridgeName + ") | "
-                        + juce::String(wdi->isStreaming() ? "Streaming (Async WASAPI FIFO)" : "Reconnecting (Async WASAPI FIFO)")
-                });
-            }
-            else if (dynamic_cast<const HardwareInputSource*>(src) != nullptr)
-            {
-                hasHardwareSource = true;
-                const juce::String hwName = devName.isNotEmpty() ? devName : juce::String("Primary Device");
-                activeSources.push_back({
-                    chTag + " HW (" + hwName.substring(0, 20) + ")",
-                    "Capture Path: " + chTag + " Direct Hardware Input (" + hwName + ", Synchronous ADC / Host Clock)"
-                });
-            }
-            else if (dynamic_cast<const SineGeneratorSource*>(src) != nullptr)
-            {
-                activeSources.push_back({
-                    chTag + " Sine 1 kHz",
-                    "Capture Path: " + chTag + " Sine Wave (1 kHz) Test Generator (Internal Host Clock)"
-                });
-            }
-            else if (dynamic_cast<const NoiseGeneratorSource*>(src) != nullptr)
-            {
-                activeSources.push_back({
-                    chTag + " Pink Noise",
-                    "Capture Path: " + chTag + " Pink Noise Test Generator (Internal Host Clock)"
-                });
-            }
-            else
-            {
-                const juce::String label = devName.isNotEmpty() ? devName : juce::String("Custom Input");
-                activeSources.push_back({
-                    chTag + " " + label.substring(0, 18),
-                    "Capture Path: " + chTag + " " + label
-                });
-            }
+                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                {
+                    const auto d = wac->getDiagnostics();
+                    const juce::String appName = d.appName.isNotEmpty() ? d.appName : devName;
+                    activeSources.push_back({
+                        chTag + " Loopback (" + appName.substring(0, 18) + ")",
+                        "Capture Path: " + chTag + " Windows Process Loopback (" + appName
+                            + ", PID: " + juce::String(d.processId) + ") | "
+                            + juce::String(d.captureSampleRate, 0) + " Hz, "
+                            + (d.isFloat ? "Float " : "PCM ") + juce::String(d.bitsPerSample) + "-bit "
+                            + (d.captureChannels >= 2 ? "Stereo" : "Mono")
+                    });
+                }
+                else if (const auto* wdi = dynamic_cast<const WindowsDeviceInputSource*>(src))
+                {
+                    if (!hasDeviceBridge)
+                    {
+                        hasDeviceBridge = true;
+                        firstDeviceFifoMs = wdi->getFifo().getAverageFillMs();
+                        firstDeviceDriftPpm = wdi->getFifo().getCorrectionPpm();
+                    }
+
+                    const juce::String bridgeName = wdi->getDeviceName().isNotEmpty() ? wdi->getDeviceName() : devName;
+                    activeSources.push_back({
+                        chTag + " Device (" + bridgeName.substring(0, 18) + ")",
+                        "Capture Path: " + chTag + " Windows Device Input (" + bridgeName + ") | "
+                            + juce::String(wdi->isStreaming() ? "Streaming (Async WASAPI FIFO)" : "Reconnecting (Async WASAPI FIFO)")
+                    });
+                }
+                else if (dynamic_cast<const HardwareInputSource*>(src) != nullptr)
+                {
+                    hasHardwareSource = true;
+                    const juce::String hwName = devName.isNotEmpty() ? devName : juce::String("Primary Device");
+                    activeSources.push_back({
+                        chTag + " HW (" + hwName.substring(0, 20) + ")",
+                        "Capture Path: " + chTag + " Direct Hardware Input (" + hwName + ", Synchronous ADC / Host Clock)"
+                    });
+                }
+                else if (dynamic_cast<const SineGeneratorSource*>(src) != nullptr)
+                {
+                    activeSources.push_back({
+                        chTag + " Sine 1 kHz",
+                        "Capture Path: " + chTag + " Sine Wave (1 kHz) Test Generator (Internal Host Clock)"
+                    });
+                }
+                else if (dynamic_cast<const NoiseGeneratorSource*>(src) != nullptr)
+                {
+                    activeSources.push_back({
+                        chTag + " Pink Noise",
+                        "Capture Path: " + chTag + " Pink Noise Test Generator (Internal Host Clock)"
+                    });
+                }
+                else
+                {
+                    const juce::String label = devName.isNotEmpty() ? devName : juce::String("Custom Input");
+                    activeSources.push_back({
+                        chTag + " " + label.substring(0, 18),
+                        "Capture Path: " + chTag + " " + label
+                    });
+                }
+            });
         }
 
         if (activeSources.empty())
@@ -564,22 +572,19 @@ namespace dsd
                                                               totalMeasured, d.clockDriftPpm),
                                       juce::dontSendNotification);
         }
-        else if (firstDeviceBridge != nullptr)
+        else if (hasDeviceBridge)
         {
-            const double fifoMs = firstDeviceBridge->getFifo().getAverageFillMs();
-            const double driftPpm = firstDeviceBridge->getFifo().getCorrectionPpm();
-
             pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: Async WASAPI Device Callback  |  FIFO Cushion: %.1f ms [MEASURED]",
-                                                                fifoMs),
+                                                                firstDeviceFifoMs),
                                         juce::dontSendNotification);
 
             pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED: AudioDeviceManager]",
                                                                 dspExecMs, outBlockFrames, outBufferMs),
                                         juce::dontSendNotification);
 
-            const double totalEst = fifoMs + dspExecMs + outBufferMs;
+            const double totalEst = firstDeviceFifoMs + dspExecMs + outBufferMs;
             totalLatencyLabel.setText(juce::String::formatted("Estimated Path Latency: ~%.2f ms [ESTIMATED: FIFO Cushion + DSP + Output Buffer]  |  Drift: %+.1f PPM [MEASURED]",
-                                                              totalEst, driftPpm),
+                                                              totalEst, firstDeviceDriftPpm),
                                       juce::dontSendNotification);
         }
         else if (hasHardwareSource)

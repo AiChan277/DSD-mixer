@@ -3280,6 +3280,207 @@ void testClickFreeSwitchesAtRandomPhases()
               << "(worst ratio = " << globalWorstRatio << "x)." << std::endl;
 }
 
+void testRcuSourceSwapNoDropoutsAndCrossfades()
+{
+    std::cout << "Testing M1-06: RCU input source swap without try_lock (1000+ swaps, off-RT prepare, 3 ms crossfade)..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 128;
+
+    // 1. Crossfade check: live swap between +0.5f and -0.5f sources must transition smoothly over 3 ms
+    {
+        dsd::AudioChannel ch(0, "Crossfade");
+        ch.prepare(kSampleRate, kBlockSize);
+        ch.setPan(-1.0f);
+        ch.setGainDb(0.0f);
+        ch.setFaderDb(0.0f);
+
+        juce::AudioBuffer<float> devIn(2, kBlockSize);
+        devIn.clear();
+
+        ch.setInputSource(std::make_unique<ConstantInputSource>(0.5f));
+        for (int b = 0; b < 4; ++b)
+            ch.processBlock(devIn, kBlockSize);
+        const float preSwap = ch.getOutputBuffer().getSample(0, kBlockSize - 1);
+        CHECK(std::abs(preSwap - 0.5f) < 1.0e-4f);
+
+        ch.setInputSource(std::make_unique<ConstantInputSource>(-0.5f));
+        float prev = preSwap;
+        float maxStep = 0.0f;
+        std::vector<float> rampSamples(512, 0.0f);
+        for (int b = 0; b < 4; ++b)
+        {
+            ch.processBlock(devIn, kBlockSize);
+            const float* outL = ch.getOutputBuffer().getReadPointer(0);
+            for (int i = 0; i < kBlockSize; ++i)
+            {
+                rampSamples[b * kBlockSize + i] = outL[i];
+                maxStep = std::max(maxStep, std::abs(outL[i] - prev));
+                prev = outL[i];
+            }
+        }
+        // Must crossfade monotonically across 144 samples (3 ms) without a hard 1.0 step
+        CHECK(maxStep < 0.015f);
+        CHECK(std::abs(rampSamples[143] - (-0.5f)) < 1.0e-4f);
+        CHECK(std::abs(rampSamples[511] - (-0.5f)) < 1.0e-4f);
+    }
+
+    // 2. Concurrent RCU swap stress: 1100 swaps on CH 0 with slow/allocating prepare() off-RT
+    // while CH 1..3 render continuously without ANY silent block or dropout.
+    std::atomic<int> liveSources{0};
+    std::atomic<int> invalidPrepareCount{0};
+    std::atomic<int> unpreparedReadCount{0};
+
+    class TrackingSource final : public dsd::AudioInputSource
+    {
+    public:
+        TrackingSource(float val, std::thread::id ownerTid,
+                       std::atomic<int>& live,
+                       std::atomic<int>& badPrepare,
+                       std::atomic<int>& unread)
+            : value(val), expectedPrepareThread(ownerTid), liveCounter(live),
+              badPrepCounter(badPrepare), unreadCounter(unread)
+        {
+            liveCounter.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        ~TrackingSource() override
+        {
+            liveCounter.fetch_sub(1, std::memory_order_relaxed);
+        }
+
+        void prepare(double, int) override
+        {
+            if (std::this_thread::get_id() != expectedPrepareThread)
+                badPrepCounter.fetch_add(1, std::memory_order_relaxed);
+            scratchBuffer.assign(256, value);
+            std::this_thread::yield();
+            prepared.store(true, std::memory_order_release);
+        }
+
+        void releaseResources() override
+        {
+            prepared.store(false, std::memory_order_release);
+        }
+
+        void readBlock(juce::AudioBuffer<float>& outputBuffer,
+                       const juce::AudioBuffer<float>&,
+                       int numSamples) override
+        {
+            if (!prepared.load(std::memory_order_acquire))
+                unreadCounter.fetch_add(1, std::memory_order_relaxed);
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                outputBuffer.setSample(0, i, value);
+                outputBuffer.setSample(1, i, value);
+            }
+        }
+
+    private:
+        float value;
+        std::thread::id expectedPrepareThread;
+        std::atomic<int>& liveCounter;
+        std::atomic<int>& badPrepCounter;
+        std::atomic<int>& unreadCounter;
+        std::atomic<bool> prepared{false};
+        std::vector<float> scratchBuffer;
+    };
+
+    {
+        dsd::AudioEngine engine;
+        engine.prepare(kSampleRate, kBlockSize, 2);
+
+        auto& chMgr = engine.getChannelManager();
+        for (int c = 1; c <= 3; ++c)
+        {
+            auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+            sine->setEnabled(true);
+            chMgr.getChannel(c)->setInputSource(std::move(sine));
+        }
+
+        const std::thread::id mainThreadId = std::this_thread::get_id();
+        chMgr.getChannel(0)->setInputSource(std::make_unique<TrackingSource>(
+            0.5f, mainThreadId, liveSources, invalidPrepareCount, unpreparedReadCount));
+
+        engine.getRoutingEngine().setRouteEnabled(1, 0, true);
+
+        juce::AudioBuffer<float> devIn(2, kBlockSize);
+        juce::AudioBuffer<float> devOut(2, kBlockSize);
+        devIn.clear();
+        devOut.clear();
+        juce::AudioIODeviceCallbackContext dummyCtx;
+
+        for (int b = 0; b < 10; ++b)
+        {
+            engine.audioDeviceIOCallbackWithContext(devIn.getArrayOfReadPointers(), 2,
+                                                    devOut.getArrayOfWritePointers(), 2,
+                                                    kBlockSize, dummyCtx);
+        }
+
+        std::atomic<bool> stopAudio{false};
+        std::atomic<int> audioBlocks{0};
+        std::atomic<int> silentOtherChannelBlocks{0};
+        std::atomic<int> silentCh0Blocks{0};
+
+        std::thread audioThread([&]()
+        {
+            while (!stopAudio.load(std::memory_order_acquire))
+            {
+                engine.audioDeviceIOCallbackWithContext(devIn.getArrayOfReadPointers(), 2,
+                                                        devOut.getArrayOfWritePointers(), 2,
+                                                        kBlockSize, dummyCtx);
+                audioBlocks.fetch_add(1, std::memory_order_relaxed);
+
+                for (int c = 1; c <= 3; ++c)
+                {
+                    if (chMgr.getChannel(c)->getOutputBuffer().getMagnitude(0, 0, kBlockSize) < 0.1f)
+                        silentOtherChannelBlocks.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (chMgr.getChannel(0)->getOutputBuffer().getMagnitude(0, 0, kBlockSize) < 0.1f)
+                    silentCh0Blocks.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        constexpr int kSwaps = 1100;
+        for (int i = 0; i < kSwaps; ++i)
+        {
+            chMgr.getChannel(0)->setInputSource(std::make_unique<TrackingSource>(
+                0.5f, mainThreadId, liveSources, invalidPrepareCount, unpreparedReadCount));
+            if ((i & 31) == 0)
+            {
+                engine.reclaimRetiredResources();
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            if ((i & 7) == 0)
+                std::this_thread::yield();
+        }
+
+        const int blocksBeforeStop = audioBlocks.load(std::memory_order_relaxed);
+        while (audioBlocks.load(std::memory_order_relaxed) < blocksBeforeStop + 16)
+            std::this_thread::yield();
+
+        stopAudio.store(true, std::memory_order_release);
+        audioThread.join();
+        engine.reclaimRetiredResources();
+
+        std::cout << "  Swaps=" << kSwaps << ", audioBlocks=" << audioBlocks.load()
+                  << ", silentOther=" << silentOtherChannelBlocks.load()
+                  << ", silentCh0=" << silentCh0Blocks.load()
+                  << ", unpreparedReads=" << unpreparedReadCount.load() << std::endl;
+
+        CHECK(audioBlocks.load() > 0);
+        CHECK(invalidPrepareCount.load() == 0);
+        CHECK(unpreparedReadCount.load() == 0);
+        CHECK(silentOtherChannelBlocks.load() == 0);
+        CHECK(silentCh0Blocks.load() == 0);
+        CHECK(liveSources.load() == 1);
+    }
+
+    CHECK(liveSources.load() == 0);
+    std::cout << "[PASS] M1-06 1100 concurrent RCU source swaps: 0 silent blocks, 0 audio-thread prepares, 0 leaks." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -3330,6 +3531,7 @@ int main()
     testEpochReclaimerAndOutputSinkSwapRace();
     testMutedOutputFeedsSilenceToSink();
     testClickFreeSwitchesAtRandomPhases();
+    testRcuSourceSwapNoDropoutsAndCrossfades();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

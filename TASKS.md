@@ -67,7 +67,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M1-05 Fader taper and minus infinity** (B7, BCAST 4.2). Extract the strip's printed-scale
   positions into a unit-tested taper table; continuous to minus infinity. Accept: taper test; v1.2
   sessions keep their dB values on load; strip pixels unchanged (G-UI-4).
-- [ ] **M1-06 Source swap without try_lock** (B5). RCU swap of sources, `prepare()` off the audio
+- [x] **M1-06 Source swap without try_lock** (B5). RCU swap of sources, `prepare()` off the audio
   thread, crossfade on change. Accept: 1000 source swaps on one channel produce no silent block on any
   other channel.
 - [ ] **M1-07 Remote authentication hardening** (B3, CTRL SEC-1, SEC-4, SEC-5). Bind to the chosen

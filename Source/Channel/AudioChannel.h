@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
 #include "Audio/AudioInputSource.h"
+#include "Audio/EpochReclaimer.h"
 #include "DSP/GainProcessor.h"
 #include "DSP/LinearSwitchRamp.h"
 #include "DSP/PanProcessor.h"
@@ -11,6 +12,7 @@
 #include "DSP/CompensationDelay.h"
 #include "Plugin/PluginRack.h"
 #include <memory>
+#include <mutex>
 #include <string>
 #include <atomic>
 
@@ -28,7 +30,7 @@ namespace dsd
     {
     public:
         AudioChannel(ChannelID id, const std::string& channelName);
-        ~AudioChannel() = default;
+        ~AudioChannel();
 
         void prepare(double sampleRate, int maxBlockSize);
         void releaseResources();
@@ -83,7 +85,24 @@ namespace dsd
         void setInputChannelIndex(int idx) { inputChannelIndex = idx; }
 
         void setInputSource(std::unique_ptr<AudioInputSource> source);
-        AudioInputSource* getInputSource() const noexcept { return inputSource.get(); }
+        AudioInputSource* getInputSource() const noexcept { return activeSource.load(std::memory_order_acquire); }
+
+        template <typename Fn>
+        void withInputSource(Fn&& fn) const
+        {
+            EpochReclaimer::ReaderGuard guard(sourceReclaimer);
+            fn(activeSource.load(std::memory_order_seq_cst));
+        }
+
+        template <typename Fn>
+        void withInputSource(Fn&& fn)
+        {
+            EpochReclaimer::ReaderGuard guard(sourceReclaimer);
+            fn(activeSource.load(std::memory_order_seq_cst));
+        }
+
+        void reclaimRetiredSources();
+        size_t getRetiredSourceCount() const;
 
         // Plugin delay compensation: extra delay applied right after the plugin
         // rack so this channel lines up with slower (higher-latency) channels.
@@ -177,15 +196,22 @@ namespace dsd
         CompensationDelay compensationDelay;
         std::atomic<int> compensationTarget{0};
 
-        std::unique_ptr<AudioInputSource> inputSource;
-        mutable std::mutex sourceMutex;
+        std::atomic<AudioInputSource*> activeSource{nullptr};
+        mutable EpochReclaimer sourceReclaimer;
+        mutable std::mutex sourceControlMutex;
+        const AudioInputSource* lastRenderedSource{nullptr};
+        LinearSwitchRamp sourceSwapRamp;
+        float lastSourceSampleL{0.0f};
+        float lastSourceSampleR{0.0f};
+        float swapStartSampleL{0.0f};
+        float swapStartSampleR{0.0f};
         juce::AudioBuffer<float> channelBuffer;
         juce::AudioBuffer<float> pflBuffer; // PFL tap: post-VST, pre-fader
         juce::AudioBuffer<float> dmBuffer;  // DM tap: post-fader
         juce::MidiBuffer midiBuffer;
 
-        double currentSampleRate{48000.0};
-        int currentBlockSize{128};
-        bool isPrepared{false};
+        std::atomic<double> currentSampleRate{48000.0};
+        std::atomic<int> currentBlockSize{128};
+        std::atomic<bool> isPrepared{false};
     };
 } // namespace dsd
