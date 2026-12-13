@@ -202,7 +202,8 @@ namespace dsd
                             bool oscToMonitor,
                             bool talkbackDimActive,
                             bool sipEnabled,
-                            int numSamples);
+                            int numSamples,
+                            bool alarmBeepActive = false);
 
         void setSourceKind(SourceKind kind) noexcept { sourceKind.store(static_cast<int>(kind), std::memory_order_relaxed); }
         SourceKind getSourceKind() const noexcept { return static_cast<SourceKind>(sourceKind.load(std::memory_order_relaxed)); }
@@ -287,6 +288,9 @@ namespace dsd
         TruePeakLimiter hpLimiter;
         MeterProcessor meterProcessor;
         MeterValues meterValues;
+        double sampleRateHz{DEFAULT_SAMPLE_RATE};
+        int64_t beepSamplePos{0};
+        double beepPhase{0.0};
         juce::AudioBuffer<float> busBuffer;
         int preparedBlockCap{DEFAULT_BUFFER_SIZE};
     };
@@ -474,7 +478,8 @@ namespace dsd
                                 const ChannelManager& channels,
                                 const juce::AudioBuffer<float>* externalInputBuf,
                                 bool sipEnabled,
-                                int numSamples) noexcept;
+                                int numSamples,
+                                bool alarmBeepActive = false) noexcept;
         void processMixMinusNode(int guestChIdx,
                                  const ChannelManager& channels,
                                  const RoutingEngine* routing,

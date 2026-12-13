@@ -376,8 +376,10 @@ namespace dsd::control
 
         const auto authResult = clientManager_.authenticateCredentials(
             remoteIp, pin, pairingCode, deviceToken, clientName);
+        engine_.getAlarmMonitor().setRemoteIntrusionActive(clientManager_.getLockedOutAddressCount() > 0);
         if (authResult.status == AuthAttemptStatus::LockedOut)
         {
+            stateObserver_.pollV2Events(false);
             webSocketServer_.sendText(ws,
                 serialiseError(ErrorCode::LockedOut,
                                "Too many failed authentication attempts; locked out for "
@@ -386,6 +388,8 @@ namespace dsd::control
         }
         if (authResult.status == AuthAttemptStatus::InvalidPin)
         {
+            if (clientManager_.getLockedOutAddressCount() > 0)
+                stateObserver_.pollV2Events(false);
             webSocketServer_.sendText(ws,
                 serialiseError(ErrorCode::NotAuthenticated, "Invalid credentials (PIN, pairing code, or device token)").toStdString());
             return;

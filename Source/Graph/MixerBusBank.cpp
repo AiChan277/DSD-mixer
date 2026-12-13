@@ -376,7 +376,8 @@ namespace dsd
                                         bool oscToMonitor,
                                         bool talkbackDimActive,
                                         bool sipEnabled,
-                                        int numSamples)
+                                        int numSamples,
+                                        bool alarmBeepActive)
     {
         const int safeSamples = std::min(numSamples, busBuffer.getNumSamples());
         if (safeSamples <= 0 || busBuffer.getNumChannels() < 2)
@@ -532,6 +533,36 @@ namespace dsd
         else if (muteRamp.getCurrent() <= 0.0f)
         {
             busBuffer.clear(0, numSamples);
+        }
+
+        if (alarmBeepActive)
+        {
+            const double safeRate = (sampleRateHz > 1000.0) ? sampleRateHz : DEFAULT_SAMPLE_RATE;
+            const int64_t cycleSamples = static_cast<int64_t>(std::llround(2.0 * safeRate));
+            const int64_t pulseSamples = static_cast<int64_t>(std::llround(0.12 * safeRate));
+            const double twoPi = 6.28318530717958647692;
+            const double inc = twoPi * 880.0 / safeRate;
+            constexpr float kBeepAmp = 0.06309573f; // -24 dBFS Monitor-only alert tone
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const int64_t mod = beepSamplePos % cycleSamples;
+                if (mod < pulseSamples)
+                {
+                    const float env = static_cast<float>(std::sin(3.14159265358979323846 * static_cast<double>(mod) / static_cast<double>(pulseSamples)));
+                    const float tone = kBeepAmp * env * static_cast<float>(std::sin(beepPhase));
+                    dL[s] += tone;
+                    dR[s] += tone;
+                }
+                beepPhase += inc;
+                if (beepPhase >= twoPi)
+                    beepPhase -= twoPi;
+                ++beepSamplePos;
+            }
+        }
+        else
+        {
+            beepSamplePos = 0;
+            beepPhase = 0.0;
         }
 
         hpLimiter.process(dL, dR, numSamples);
@@ -1113,7 +1144,8 @@ namespace dsd
                                           const ChannelManager& channels,
                                           const juce::AudioBuffer<float>* externalInputBuf,
                                           bool sipEnabled,
-                                          int numSamples) noexcept
+                                          int numSamples,
+                                          bool alarmBeepActive) noexcept
     {
         auto* mon = getMonitor(monIdx);
         if (mon == nullptr || numSamples <= 0)
@@ -1140,7 +1172,7 @@ namespace dsd
         const bool oscToMon = (om == static_cast<int>(OscillatorMode::Sine) || om == static_cast<int>(OscillatorMode::PinkNoise))
                            && (od == 0 || od == 2);
         const bool tbDim = talkbackOn.load(std::memory_order_relaxed) || isSlateActive();
-        mon->processMonitor(sel, channels, externalInputBuf, &oscBuffer, oscToMon, tbDim, sipEnabled, numSamples);
+        mon->processMonitor(sel, channels, externalInputBuf, &oscBuffer, oscToMon, tbDim, sipEnabled, numSamples, alarmBeepActive);
     }
 
     void MixerBusBank::processMixMinusNode(int guestChIdx,

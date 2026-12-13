@@ -25,6 +25,7 @@ namespace dsd
             bool anyPfl{false};
             bool anyDirectMonitor{false};
             bool sipEnabled{false};
+            bool alarmBeepActive{false};
         };
 
         void executeGraphStageTask(void* rawCtx, int taskIdx) noexcept
@@ -76,7 +77,8 @@ namespace dsd
                                                          *ctx->channelManager,
                                                          ctx->tempInputBuffer,
                                                          ctx->sipEnabled,
-                                                         ctx->numSamples);
+                                                         ctx->numSamples,
+                                                         ctx->alarmBeepActive);
                     break;
 
                 case NodeType::MixMinus:
@@ -310,6 +312,7 @@ namespace dsd
                         autoDuckApplied = true;
                     }
 
+                    const bool alarmBeepActive = alarmMonitor.isMonitorBeepEnabled() && alarmMonitor.hasAnyAlarm();
                     GraphStageTaskContext ctx{
                         plan,
                         &stage,
@@ -322,7 +325,8 @@ namespace dsd
                         anySolo,
                         anyPfl,
                         anyDirectMonitor,
-                        sipEnabled
+                        sipEnabled,
+                        alarmBeepActive
                     };
                     dspScheduler.dispatchStageParallel(
                         static_cast<int>(stage.plannedNodeIndices.size()),
@@ -452,6 +456,83 @@ namespace dsd
         // PHASE 6: Adaptive Worker Pool Boundary Evaluation
         // ====================================================================
         dspScheduler.updateAdaptiveWorkerCount(elapsedSec, deadlineSec, channelManager.getNumChannels());
+
+        evaluateAudioAlarmsRT(numSamples);
+    }
+
+    void AudioEngine::evaluateAudioAlarmsRT(int numSamples) noexcept
+    {
+        AlarmRtBlockInput in;
+        in.sampleRate = currentSampleRate;
+        in.numSamples = numSamples;
+        in.liveState = isLiveState();
+        in.totalXrunCount = perfStats.deadlineMissCount.load(std::memory_order_relaxed)
+                          + perfStats.xrunCount.load(std::memory_order_relaxed);
+
+        const int numCh = channelManager.getNumChannels();
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (const auto* ch = channelManager.getChannel(c); ch != nullptr && ch->hasAnyStageClipped())
+            {
+                in.anyChannelClipped = true;
+                break;
+            }
+        }
+
+        const int checkN = std::max(1, std::min(numSamples, currentBlockSize));
+        float streamPeak = 0.0f;
+        if (v2GraphActive.load(std::memory_order_relaxed))
+        {
+            if (const auto* mtx0 = busBank.getMatrix(0))
+            {
+                const int nAvail = std::min(checkN, mtx0->getBuffer().getNumSamples());
+                if (nAvail > 0 && mtx0->getBuffer().getNumChannels() >= 2)
+                {
+                    streamPeak = std::max(mtx0->getBuffer().getMagnitude(0, 0, nAvail),
+                                          mtx0->getBuffer().getMagnitude(1, 0, nAvail));
+                }
+            }
+        }
+        else if (const auto* out0 = outputManager.getOutput(0))
+        {
+            const int nAvail = std::min(checkN, out0->getBuffer().getNumSamples());
+            if (nAvail > 0 && out0->getBuffer().getNumChannels() >= 2)
+            {
+                streamPeak = std::max(out0->getBuffer().getMagnitude(0, 0, nAvail),
+                                      out0->getBuffer().getMagnitude(1, 0, nAvail));
+            }
+        }
+        in.streamPeakLinear = streamPeak;
+
+        auto pushLoudBus = [&](const LoudnessMeter& lm, float targetLufs, bool active)
+        {
+            in.maxBusTruePeakDb = std::max(in.maxBusTruePeakDb, lm.getBlockTruePeakDb());
+            if (in.numLoudnessBuses < AlarmRtBlockInput::kMaxLoudnessBuses)
+            {
+                auto& dst = in.loudnessBuses[static_cast<size_t>(in.numLoudnessBuses++)];
+                dst.shortTermLufs = lm.getShortTermLufs();
+                dst.targetLufs = targetLufs;
+                dst.active = active;
+            }
+        };
+
+        if (v2GraphActive.load(std::memory_order_relaxed))
+        {
+            if (const auto* mst = busBank.getMaster(0))
+                pushLoudBus(mst->getLoudnessMeter(), mst->getLoudnessTargetLufs(), true);
+            for (int m = 0; m < busBank.getNumMatrices(); ++m)
+            {
+                if (const auto* mtx = busBank.getMatrix(m))
+                    pushLoudBus(mtx->getLoudnessMeter(), mtx->getLoudnessTargetLufs(), m == 0 || busBank.getMatrixOutputIndex(m) >= 0);
+            }
+        }
+        for (int o = 0; o < outputManager.getNumOutputs(); ++o)
+        {
+            if (const auto* ob = outputManager.getOutput(o))
+                pushLoudBus(ob->getLoudnessMeter(), ob->getLoudnessTargetLufs(), !ob->getMonitor());
+        }
+
+        alarmMonitor.evaluateAudioBlockRT(in);
     }
 
     ExecutionPlan* AudioEngine::swapExecutionPlanFromAudioThread(ExecutionPlan* newPlan) noexcept
@@ -958,5 +1039,42 @@ namespace dsd
             return 0;
         lastRebindPollMs.store(now, std::memory_order_relaxed);
         return pollAppCaptureRebind();
+    }
+
+    void AudioEngine::pollAssignedDeviceHealth()
+    {
+        bool anyLost = false;
+        const int numCh = channelManager.getNumChannels();
+        for (int c = 0; c < numCh && !anyLost; ++c)
+        {
+            if (const auto* ch = channelManager.getChannel(c))
+            {
+                ch->withInputSource([&](const AudioInputSource* src)
+                {
+                    if (const auto* bridge = dynamic_cast<const DeviceBridgeBase*>(src))
+                    {
+                        if (!bridge->isStreaming())
+                            anyLost = true;
+                    }
+                });
+            }
+        }
+
+        const int numOut = outputManager.getNumOutputs();
+        for (int o = 0; o < numOut && !anyLost; ++o)
+        {
+            if (const auto* ob = outputManager.getOutput(o))
+            {
+                ob->withOutputSink([&](const OutputSink* sink)
+                {
+                    if (const auto* bridge = dynamic_cast<const DeviceBridgeBase*>(sink))
+                    {
+                        if (!bridge->isStreaming())
+                            anyLost = true;
+                    }
+                });
+            }
+        }
+        alarmMonitor.setHardwareDeviceLostActive(anyLost);
     }
 } // namespace dsd

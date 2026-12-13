@@ -2541,6 +2541,25 @@ namespace dsd::control
         }
         infoObj->setProperty("broadcastDelay", juce::var(delayArr));
 
+        juce::Array<juce::var> activeAlarmsArr;
+        for (const auto& id : AlarmMonitor::maskToIds(engine_.getAlarmMonitor().getActiveMask()))
+            activeAlarmsArr.add(juce::String(id));
+        infoObj->setProperty("activeAlarms", activeAlarmsArr);
+        infoObj->setProperty("alarmBeepEnabled", engine_.getAlarmMonitor().isMonitorBeepEnabled());
+
+        juce::Array<juce::var> alarmLogArr;
+        for (const auto& ev : engine_.getAlarmMonitor().getEventLog())
+        {
+            auto eObj = std::make_unique<juce::DynamicObject>();
+            eObj->setProperty("kind", juce::String(alarmKindId(ev.kind)));
+            eObj->setProperty("label", juce::String(alarmKindLabel(ev.kind)));
+            eObj->setProperty("active", ev.active);
+            eObj->setProperty("message", juce::String(ev.message));
+            eObj->setProperty("timestampMs", static_cast<juce::int64>(ev.timestampMs));
+            alarmLogArr.add(juce::var(eObj.release()));
+        }
+        infoObj->setProperty("alarmLog", alarmLogArr);
+
         infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
         infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 

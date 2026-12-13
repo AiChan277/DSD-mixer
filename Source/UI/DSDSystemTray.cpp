@@ -140,6 +140,9 @@ namespace dsd
 
         if (audioEngineRef != nullptr)
         {
+            if (audioEngineRef->getAlarmMonitor().hasAnyAlarm())
+                return TrayAlarmState::Alarm;
+
             const auto& stats = audioEngineRef->getPerformanceStats();
             if (stats.isGlitching.load(std::memory_order_relaxed))
                 return TrayAlarmState::Alarm;
@@ -217,6 +220,17 @@ namespace dsd
 
             const float dspPct = audioEngineRef->getPerformanceStats().currentLoadPercent.load(std::memory_order_relaxed);
             tip += " | Preset: " + presetName + " | DSP: " + juce::String(dspPct, 1) + "%";
+            const uint32_t alarmMask = audioEngineRef->getAlarmMonitor().getActiveMask();
+            if (alarmMask != 0u)
+            {
+                juce::String names;
+                for (const auto& id : AlarmMonitor::maskToIds(alarmMask))
+                {
+                    if (!names.isEmpty()) names += ",";
+                    names += juce::String(id);
+                }
+                tip += " | ALARM: " + names;
+            }
         }
 
         if (controlServerRef != nullptr)

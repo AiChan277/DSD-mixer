@@ -85,6 +85,7 @@ namespace dsd
             momentary.store(-200.0f, std::memory_order_relaxed);
             shortTerm.store(-200.0f, std::memory_order_relaxed);
             truePeakMax.store(0.0f, std::memory_order_relaxed);
+            blockTruePeak.store(0.0f, std::memory_order_relaxed);
             tpL.reset();
             tpR.reset();
             gateState.store(paused.load(std::memory_order_relaxed)
@@ -146,9 +147,12 @@ namespace dsd
                 return;
 
             float tpMax = truePeakMax.load(std::memory_order_relaxed);
+            float blkTp = 0.0f;
             for (int i = 0; i < n; ++i)
             {
-                tpMax = std::max(tpMax, std::max(tpL.push(l[i]), tpR.push(r[i])));
+                const float sampleTp = std::max(tpL.push(l[i]), tpR.push(r[i]));
+                blkTp = std::max(blkTp, sampleTp);
+                tpMax = std::max(tpMax, sampleTp);
 
                 const double kl = kWeight(0, l[i]);
                 const double kr = kWeight(1, r[i]);
@@ -157,6 +161,7 @@ namespace dsd
                 if (++segmentCount >= segmentLength)
                     finishSegment();
             }
+            blockTruePeak.store(blkTp, std::memory_order_relaxed);
             truePeakMax.store(tpMax, std::memory_order_relaxed);
         }
 
@@ -166,6 +171,11 @@ namespace dsd
         float getTruePeakMaxDb() const noexcept
         {
             const float tp = truePeakMax.load(std::memory_order_relaxed);
+            return tp > 1.0e-9f ? 20.0f * std::log10(tp) : -200.0f;
+        }
+        float getBlockTruePeakDb() const noexcept
+        {
+            const float tp = blockTruePeak.load(std::memory_order_relaxed);
             return tp > 1.0e-9f ? 20.0f * std::log10(tp) : -200.0f;
         }
 
@@ -442,6 +452,7 @@ namespace dsd
         std::atomic<float> momentary{-200.0f};
         std::atomic<float> shortTerm{-200.0f};
         std::atomic<float> truePeakMax{0.0f};
+        std::atomic<float> blockTruePeak{0.0f};
         std::atomic<bool> paused{false};
         std::atomic<LoudnessGateState> gateState{LoudnessGateState::Running};
         std::atomic<EbuScale> ebuScale{EbuScale::Plus9};

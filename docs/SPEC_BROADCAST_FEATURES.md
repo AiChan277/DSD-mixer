@@ -165,7 +165,7 @@ Monitor, Talkback, Oscillator, and Solo parameters: `ch.<N>.afl`, `mon.source_ki
 | Remote intrusion | lockout triggered (SPEC_CONTROL_PROTOCOLS SEC-5) |
 
 Alarms appear in the status bar, the tray, the remote `alarm` topic and the event log; optional
-sound on the monitor only.
+sound on the monitor only (`sys.alarm.beep_enabled`). Configurable thresholds: `sys.alarm.dead_air_db` (`-50 dBFS`), `sys.alarm.dead_air_sec` (`10 s`), `sys.alarm.loudness_over_lu` (`3 LU`), `sys.alarm.loudness_over_sec` (`10 s`), `sys.alarm.overload_dbtp` (`-1 dBTP`), `sys.alarm.xrun_count` (`3`, firing on `> 3`), and `sys.alarm.xrun_window_sec` (`10 s`).
 
 ## 9. Recording
 

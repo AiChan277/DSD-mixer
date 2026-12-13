@@ -693,16 +693,48 @@ pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
             }
         }
     }
+    if let Some(arr) = payload.get("activeAlarms").and_then(|v| v.as_array()) {
+        state.active_alarms = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+        state.device_healthy = !state.active_alarms.iter().any(|a| a == "device_lost");
+    }
+    if let Some(beep) = payload.get("alarmBeepEnabled").and_then(|v| v.as_bool()) {
+        state.alarm_beep_enabled = beep;
+    }
+}
+
+fn apply_alarm_event_json(state: &mut DesktopShellState, payload: &Value) {
+    use dsd_widgets::shell_state::EventCategory;
+    if let Some(arr) = payload.get("activeAlarms").and_then(|v| v.as_array()) {
+        state.active_alarms = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+        state.device_healthy = !state.active_alarms.iter().any(|a| a == "device_lost");
+    }
+    if let Some(beep) = payload.get("beepEnabled").and_then(|v| v.as_bool()) {
+        state.alarm_beep_enabled = beep;
+    }
+    if let Some(transitions) = payload.get("transitions").and_then(|v| v.as_array()) {
+        for tr in transitions {
+            if let Some(msg) = tr.get("message").and_then(|v| v.as_str()) {
+                state.log_event(EventCategory::Alarm, msg.to_string());
+            }
+        }
+    }
 }
 
 fn apply_event_json(state: &mut DesktopShellState, val: &Value) {
     let ty = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let ev = val.get("event").and_then(|v| v.as_str()).unwrap_or("");
     if ty == "sync" {
         apply_sync_json(state, val);
-    } else if ty == "system" {
-        if let Some(data) = val.get("data") {
-            apply_system_info_json(state, data);
-        }
+    } else if ev == "system" || ty == "system" {
+        apply_system_info_json(state, val.get("data").unwrap_or(val));
+    } else if ev == "alarm" || ty == "alarm" {
+        apply_alarm_event_json(state, val.get("data").unwrap_or(val));
     } else if ty == "presetRecalled" {
         if let Some(id) = val.pointer("/data/id").and_then(|v| v.as_str()) {
             state.activate_preset_by_id(id);
@@ -827,11 +859,27 @@ mod tests {
         assert!(!st.outputs[1].role_label.contains("MASTER BUS"));
 
         let sys = json!({
-            "result": { "sampleRate": 48000.0, "blockSize": 64, "dspLoadPercent": 3.4, "xrunCount": 0 }
+            "result": { "sampleRate": 48000.0, "blockSize": 64, "dspLoadPercent": 3.4, "xrunCount": 0, "activeAlarms": ["dead_air"], "alarmBeepEnabled": true }
         });
         apply_system_info_json(&mut st, &sys);
         assert_eq!(st.block_size, 64);
         assert!((st.dsp_load_pct - 3.4).abs() < 1e-4);
+        assert_eq!(st.active_alarms, vec!["dead_air"]);
+        assert!(st.alarm_beep_enabled);
         assert!(st.device_healthy);
+
+        let alarm_ev = json!({
+            "type": "event",
+            "event": "alarm",
+            "active": true,
+            "activeAlarms": ["device_lost"],
+            "beepEnabled": false,
+            "transitions": [{ "kind": "device_lost", "active": true, "message": "Device Lost ACTIVE" }]
+        });
+        apply_event_json(&mut st, &alarm_ev);
+        assert_eq!(st.active_alarms, vec!["device_lost"]);
+        assert!(!st.device_healthy);
+        assert!(!st.alarm_beep_enabled);
+        assert!(st.event_log.iter().any(|e| e.message == "Device Lost ACTIVE"));
     }
 }

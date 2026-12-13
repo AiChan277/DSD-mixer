@@ -623,14 +623,28 @@ impl View for DhdTopBarView {
             RRect::new_rect_xy(layout.telemetry_rect, r_px, r_px),
             &fill_paint,
         );
-        stroke_paint.set_color(to_skia_color(shell::LINE));
+        stroke_paint.set_color(to_skia_color(if !st.active_alarms.is_empty() {
+            shell::STATE_ALARM
+        } else {
+            shell::LINE
+        }));
         canvas.draw_rrect(
             RRect::new_rect_xy(layout.telemetry_rect, r_px, r_px),
             &stroke_paint,
         );
 
         let sr_khz = st.sample_rate_hz / 1000;
-        let tele_text = if layout.telemetry_rect.width() < 240.0 * scale {
+        let tele_text = if !st.active_alarms.is_empty() {
+            let joined = st.active_alarms.join(",");
+            if layout.telemetry_rect.width() < 240.0 * scale {
+                format!("ALARM: {joined}")
+            } else {
+                format!(
+                    "ALARM [{}] | {}kHz {}smp {:.1}%",
+                    joined, sr_khz, st.block_size, st.dsp_load_pct
+                )
+            }
+        } else if layout.telemetry_rect.width() < 240.0 * scale {
             format!(
                 "{}k {}s {:.1}ms {:.1}%",
                 sr_khz, st.block_size, st.latency_ms, st.dsp_load_pct
@@ -644,7 +658,9 @@ impl View for DhdTopBarView {
         let mut tp = Paint::default();
         tp.set_anti_alias(true);
         tp.set_color(to_skia_color(
-            if st.dsp_load_pct > 35.0 || st.xrun_count > 0 {
+            if !st.active_alarms.is_empty() {
+                shell::STATE_ALARM
+            } else if st.dsp_load_pct > 35.0 || st.xrun_count > 0 {
                 shell::STATE_WARN
             } else {
                 shell::TEXT_SECONDARY
@@ -673,13 +689,15 @@ impl View for DhdTopBarView {
         canvas.draw_rect(layout.dsp_bar_fill, &fill_paint);
 
         // Device state lamp (small circle, green when healthy, red/amber only on fault)
-        fill_paint.set_color(to_skia_color(if !st.device_healthy || st.xrun_count > 0 {
-            shell::STATE_ALARM
-        } else if st.dsp_load_pct > 35.0 {
-            shell::STATE_WARN
-        } else {
-            shell::STATE_OK
-        }));
+        fill_paint.set_color(to_skia_color(
+            if !st.active_alarms.is_empty() || !st.device_healthy || st.xrun_count > 0 {
+                shell::STATE_ALARM
+            } else if st.dsp_load_pct > 35.0 {
+                shell::STATE_WARN
+            } else {
+                shell::STATE_OK
+            },
+        ));
         canvas.draw_circle(layout.lamp_center, layout.lamp_radius, &fill_paint);
 
         for mk in &layout.menu_keys {

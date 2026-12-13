@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
+#include "Audio/AlarmMonitor.h"
 #include "Audio/EpochReclaimer.h"
 #include "Channel/ChannelManager.h"
 #include "Scheduler/DSPScheduler.h"
@@ -121,6 +122,9 @@ namespace dsd
         MixerBusBank& getBusBank() noexcept { return busBank; }
         const MixerBusBank& getBusBank() const noexcept { return busBank; }
 
+        AlarmMonitor& getAlarmMonitor() noexcept { return alarmMonitor; }
+        const AlarmMonitor& getAlarmMonitor() const noexcept { return alarmMonitor; }
+
         ParamStore& getParamStore() noexcept { return paramStore; }
         const ParamStore& getParamStore() const noexcept { return paramStore; }
 
@@ -233,11 +237,13 @@ namespace dsd
             snapshotEngine.reclaimRetiredSnapshots(*this);
             planReclaimer.reclaimReady();
             pollAppCaptureRebindIfDue(500);
+            pollAssignedDeviceHealth();
         }
 
         // Rebind any channel waiting for a delayed/restarted application capture target (M1-09, B10)
         int pollAppCaptureRebind();
         int pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs = 500);
+        void pollAssignedDeviceHealth();
 
         // UI layout state persisted in session for local UI link (CTRL 4.7, M5-03)
         void setUiLayoutJson(const std::string& json)
@@ -264,6 +270,7 @@ namespace dsd
         AutoDucker     autoDucker;
         OutputManager  outputManager;
         MixerBusBank   busBank;
+        AlarmMonitor   alarmMonitor;
         ParamStore     paramStore;
         SnapshotEngine snapshotEngine;
         std::unique_ptr<PresetManager> presetManager;
@@ -307,6 +314,7 @@ namespace dsd
                                int chunkSamples,
                                bool isFirstChunk,
                                int64_t startTicks);
+        void evaluateAudioAlarmsRT(int numSamples) noexcept;
         void startHousekeepingThread();
         void stopHousekeepingThread() noexcept;
 

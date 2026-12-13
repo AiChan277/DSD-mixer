@@ -150,6 +150,15 @@ namespace dsd
         void applyOscLevel(void* p, float v) noexcept         { static_cast<MixerBusBank*>(p)->setOscillatorLevelDb(v); }
         void applyOscDest(void* p, float v) noexcept          { static_cast<MixerBusBank*>(p)->setOscillatorDest(static_cast<int>(std::lround(v))); }
 
+        void applyAlarmDeadAirDb(void* p, float v) noexcept      { static_cast<AlarmMonitor*>(p)->setDeadAirThresholdDb(v); }
+        void applyAlarmDeadAirSec(void* p, float v) noexcept     { static_cast<AlarmMonitor*>(p)->setDeadAirDurationSec(v); }
+        void applyAlarmLoudOverLu(void* p, float v) noexcept     { static_cast<AlarmMonitor*>(p)->setLoudnessOverLu(v); }
+        void applyAlarmLoudOverSec(void* p, float v) noexcept    { static_cast<AlarmMonitor*>(p)->setLoudnessDurationSec(v); }
+        void applyAlarmOverloadDbTp(void* p, float v) noexcept   { static_cast<AlarmMonitor*>(p)->setOverloadMaxDbTp(v); }
+        void applyAlarmXrunCount(void* p, float v) noexcept      { static_cast<AlarmMonitor*>(p)->setXrunBurstThreshold(static_cast<int>(std::lround(v))); }
+        void applyAlarmXrunWinSec(void* p, float v) noexcept     { static_cast<AlarmMonitor*>(p)->setXrunWindowSec(v); }
+        void applyAlarmBeep(void* p, float v) noexcept           { static_cast<AlarmMonitor*>(p)->setMonitorBeepEnabled(v >= 0.5f); }
+
         enum class BuiltInParamKind
         {
             GateThresh = 0, GateRange, GateAttack, GateHold, GateRelease,
@@ -358,6 +367,7 @@ namespace dsd
         }
 
         auto& busBank = engine.getBusBank();
+        auto& alarmMon = engine.getAlarmMonitor();
         for (int g = 0; g < busBank.getNumGroups(); ++g)
         {
             MixBusNode* grp = busBank.getGroup(g);
@@ -470,6 +480,15 @@ namespace dsd
         store.registerParam(makeDesc("sys.osc.freq",  ParamType::Float, 20.0f, 20000.0f,  1000.0f, "Hz",   ParamTaper::LogFreq, 0.0f, RecallClass::System, &busBank, &applyOscFreq));
         store.registerParam(makeDesc("sys.osc.level", ParamType::Float, MIN_FADER_DB, 0.0f, -18.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &busBank, &applyOscLevel));
         store.registerParam(makeDesc("sys.osc.dest",  ParamType::Int,    0.0f,     2.0f,     0.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::System, &busBank, &applyOscDest));
+
+        store.registerParam(makeDesc("sys.alarm.dead_air_db",      ParamType::Float, -80.0f, -20.0f, -50.0f, "dBFS", ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmDeadAirDb));
+        store.registerParam(makeDesc("sys.alarm.dead_air_sec",     ParamType::Float,   1.0f,  60.0f,  10.0f, "s",    ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmDeadAirSec));
+        store.registerParam(makeDesc("sys.alarm.loudness_over_lu", ParamType::Float,   0.5f,  12.0f,   3.0f, "LU",   ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmLoudOverLu));
+        store.registerParam(makeDesc("sys.alarm.loudness_over_sec",ParamType::Float,   1.0f,  60.0f,  10.0f, "s",    ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmLoudOverSec));
+        store.registerParam(makeDesc("sys.alarm.overload_dbtp",    ParamType::Float,  -6.0f,   0.0f,  -1.0f, "dBTP", ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmOverloadDbTp));
+        store.registerParam(makeDesc("sys.alarm.xrun_count",       ParamType::Int,     1.0f,  20.0f,   3.0f, "",     ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmXrunCount));
+        store.registerParam(makeDesc("sys.alarm.xrun_window_sec",  ParamType::Float,   1.0f,  60.0f,  10.0f, "s",    ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmXrunWinSec));
+        store.registerParam(makeDesc("sys.alarm.beep_enabled",     ParamType::Bool,    0.0f,   1.0f,   0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::System, &alarmMon, &applyAlarmBeep));
     }
 
     void syncParamStoreFromEngine(ParamStore& store, const AudioEngine& engine)
@@ -661,6 +680,16 @@ namespace dsd
         syncNum("sys.osc.freq",            busBank.getOscillatorFreqHz());
         syncNum("sys.osc.level",           busBank.getOscillatorLevelDb());
         syncNum("sys.osc.dest",            static_cast<float>(busBank.getOscillatorDest()));
+
+        const auto& alarmMon = engine.getAlarmMonitor();
+        syncNum("sys.alarm.dead_air_db",       alarmMon.getDeadAirThresholdDb());
+        syncNum("sys.alarm.dead_air_sec",      alarmMon.getDeadAirDurationSec());
+        syncNum("sys.alarm.loudness_over_lu",  alarmMon.getLoudnessOverLu());
+        syncNum("sys.alarm.loudness_over_sec", alarmMon.getLoudnessDurationSec());
+        syncNum("sys.alarm.overload_dbtp",     alarmMon.getOverloadMaxDbTp());
+        syncNum("sys.alarm.xrun_count",        static_cast<float>(alarmMon.getXrunBurstThreshold()));
+        syncNum("sys.alarm.xrun_window_sec",   alarmMon.getXrunWindowSec());
+        syncNum("sys.alarm.beep_enabled",      alarmMon.isMonitorBeepEnabled() ? 1.0f : 0.0f);
     }
 
     std::optional<std::string> paramIdForV1Command(dsd::control::CommandMethod method,

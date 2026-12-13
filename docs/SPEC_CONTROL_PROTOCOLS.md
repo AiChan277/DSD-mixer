@@ -107,6 +107,8 @@ and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`
 30 Hz), `loudness`, `preset`, `alarm`, `rec`, `system`. Each event carries the source tag of the
 change so a client can ignore its own echoes.
 
+- `alarm` event payload (`M6-06`): `{ active, activeAlarms: ["dead_air" | "overload" | "loudness" | "device_lost" | "xrun_burst" | "remote_intrusion"], transitions: [{ kind, active, message, timestampMs }], beepEnabled }`. `system` events and `system.info` responses also include `activeAlarms` and `alarmLog`.
+
 ### 4.6 System telemetry
 
 `system` events every second and `system.info` responses include: sample rate, block size, DSP load, xrun count, latency per path (`latency`), recall and command latency histograms (`recallHistogram`, `commandHistogram`, each carrying `count`, `p50Ms`, `p99Ms`, `maxMs`, `upperEdgesMs` in milliseconds, and `buckets` counts since start), connected clients, and server states.

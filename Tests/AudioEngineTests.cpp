@@ -7771,6 +7771,145 @@ void testM605BroadcastDelayDumpAndCatchUp()
     std::cout << "[PASS] M6-05 broadcast delay (0..30s), Monitor pre-delay tap, click-free dump, and <=4% WSOLA catch-up passed." << std::endl;
 }
 
+void testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep()
+{
+    std::cout << "[TEST] M6-06 Alarms (Dead air 10s LIVE, Loudness +3 LU 10s, Overload, Xrun burst >3/10s, Device lost, Monitor-only beep)..." << std::endl;
+
+    auto toneMagDbfs = [](const float* data, int nSamples, double freqHz, double sr) -> double
+    {
+        double re = 0.0, im = 0.0, winSum = 0.0;
+        const double twoPi = 6.28318530717958647692;
+        for (int n = 0; n < nSamples; ++n)
+        {
+            const double w = 0.5 * (1.0 - std::cos(twoPi * static_cast<double>(n) / static_cast<double>(nSamples - 1)));
+            const double ang = twoPi * freqHz * static_cast<double>(n) / sr;
+            const double x = static_cast<double>(data[n]) * w;
+            re += x * std::cos(ang);
+            im -= x * std::sin(ang);
+            winSum += w;
+        }
+        const double amp = 2.0 * std::sqrt(re * re + im * im) / std::max(winSum, 1.0);
+        return 20.0 * std::log10(std::max(amp, 1.0e-12));
+    };
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    constexpr double kSr = 48000.0;
+    constexpr int kBs = 128;
+    engine.prepare(kSr, kBs, 2);
+
+    auto& chMgr = engine.getChannelManager();
+    auto& busBank = engine.getBusBank();
+    auto& outMgr = engine.getOutputManager();
+    auto& alarm = engine.getAlarmMonitor();
+    auto* mon = busBank.getMonitor(0);
+    auto* mtx0 = busBank.getMatrix(0);
+    CHECK(mon != nullptr && mtx0 != nullptr);
+
+    juce::AudioBuffer<float> hwOut(8, kBs);
+    juce::AudioIODeviceCallbackContext ctx{};
+    auto runBlocks = [&](int blocks, std::vector<float>* capMon = nullptr, std::vector<float>* capOut = nullptr)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            hwOut.clear();
+            float* ptrs[8]{};
+            for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+            if (capMon != nullptr)
+            {
+                const auto* m = mon->getBuffer().getReadPointer(0);
+                capMon->insert(capMon->end(), m, m + kBs);
+            }
+            if (capOut != nullptr)
+            {
+                const auto* o = outMgr.getOutput(0)->getBuffer().getReadPointer(0);
+                capOut->insert(capOut->end(), o, o + kBs);
+            }
+        }
+    };
+
+    // 1. Dead air: MUST NOT fire when LIVE is OFF even after 11 s silence; fires strictly at >= 10 s when LIVE
+    engine.setLiveState(false);
+    runBlocks(4125); // 11.0 s
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::DeadAir));
+
+    engine.setLiveState(true);
+    runBlocks(3562); // 9.5 s
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::DeadAir));
+    runBlocks(375);  // 10.5 s total while LIVE
+    CHECK(alarm.isAlarmActive(dsd::AlarmKind::DeadAir));
+
+    // 2. Monitor-only alarm beep (never bleeds to Master / Stream Out 1)
+    alarm.setMonitorBeepEnabled(true);
+    std::vector<float> monBeepCap, outBeepCap;
+    runBlocks(36, &monBeepCap, &outBeepCap); // 96 ms covers 880 Hz beep pulse at cycle start
+    CHECK(toneMagDbfs(monBeepCap.data(), static_cast<int>(monBeepCap.size()), 880.0, kSr) > -34.0);
+    CHECK(toneMagDbfs(outBeepCap.data(), static_cast<int>(outBeepCap.size()), 880.0, kSr) < -96.0);
+    alarm.setMonitorBeepEnabled(false);
+
+    // Restoring stream program signal > -50 dBFS clears DeadAir
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    sine->setEnabled(true);
+    chMgr.getChannel(0)->setInputSource(std::move(sine));
+    runBlocks(10);
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::DeadAir));
+    engine.setLiveState(false);
+
+    // 3. Loudness alarm (SPEC 3.4): short-term > target + 3 LU sustained for 10 s
+    mtx0->setLoudnessTargetLufs(-24.0f); // 0.25 sine center-panned yields ~ -15 LUFS (> -24 + 3 = -21 LUFS)
+    busBank.getMaster(0)->setLoudnessTargetLufs(-24.0f);
+    outMgr.getOutput(0)->setLoudnessTargetLufs(-24.0f);
+    runBlocks(3188); // ~8.5 s (well below 10 s sustained threshold)
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::Loudness));
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::Overload));
+    runBlocks(1500); // ~12.5 s total (> 10 s after crossing -21 LUFS)
+    CHECK(alarm.isAlarmActive(dsd::AlarmKind::Loudness));
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::Overload));
+
+    chMgr.getChannel(0)->setFaderDb(-40.0f);
+    runBlocks(1500); // 4 s quiet -> shortTerm drops below threshold and clears
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::Loudness));
+    chMgr.getChannel(0)->setFaderDb(0.0f);
+
+    // 4. Overload: channel clip fires Overload and clears cleanly after recovery (> 1 s hold)
+    chMgr.getChannel(0)->setGainDb(20.0f); // 0.25 * 10x = 2.5 -> clips!
+    runBlocks(4);
+    CHECK(chMgr.getChannel(0)->hasAnyStageClipped());
+    CHECK(alarm.isAlarmActive(dsd::AlarmKind::Overload));
+    chMgr.getChannel(0)->setGainDb(0.0f);
+    runBlocks(4); // let 5 ms gain ramp drop below clip
+    chMgr.getChannel(0)->resetAllStageClips();
+    runBlocks(450); // 1.2 s > 1 s hold
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::Overload));
+
+    // 5. Xrun burst: > 3 xruns within 10 s
+    alarm.recordSimulatedXrun(3);
+    runBlocks(100);
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::XrunBurst)); // 3 is not > 3
+    alarm.recordSimulatedXrun(1);
+    runBlocks(2);
+    CHECK(alarm.isAlarmActive(dsd::AlarmKind::XrunBurst));  // 4 > 3 within 10 s!
+    runBlocks(4000); // > 10.6 s window slides clear
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::XrunBurst));
+
+    // 6. Device lost: engine keeps processing remaining channels cleanly when assigned device drops
+    alarm.setSimulatedDeviceLost(true);
+    CHECK(alarm.isAlarmActive(dsd::AlarmKind::DeviceLost));
+    std::vector<float> aliveOutCap;
+    runBlocks(32, nullptr, &aliveOutCap);
+    CHECK(toneMagDbfs(aliveOutCap.data(), static_cast<int>(aliveOutCap.size()), 1000.0, kSr) > -18.0);
+    alarm.setSimulatedDeviceLost(false);
+    CHECK(!alarm.isAlarmActive(dsd::AlarmKind::DeviceLost));
+
+    // 7. Non-RT event log records transitions cleanly
+    uint32_t maskOut = 0u;
+    std::vector<dsd::AlarmEventEntry> tr;
+    CHECK(alarm.pollTransitionsNonRt(1000, maskOut, tr) || !alarm.getEventLog().empty());
+
+    std::cout << "[PASS] M6-06 Dead air, Loudness +3 LU 10s, Overload, Xrun burst, Device lost, and Monitor-only beep passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -7867,6 +8006,7 @@ int main(int argc, char* argv[])
     maybeRun("testM603MixMinusRejectionAndMusicExclusion", testM603MixMinusRejectionAndMusicExclusion);
     maybeRun("testM604MonitorTalkbackOscillatorAndSoloRework", testM604MonitorTalkbackOscillatorAndSoloRework);
     maybeRun("testM605BroadcastDelayDumpAndCatchUp", testM605BroadcastDelayDumpAndCatchUp);
+    maybeRun("testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep", testM606AlarmsTimingOverloadDeviceLostAndMonitorBeep);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

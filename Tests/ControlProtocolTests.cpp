@@ -5986,6 +5986,153 @@ void testBroadcastDelayAndDumpM605()
     std::cout << "[PASS] M6-05 delay.set, delay.dump, ParamStore, Operator ACL, and telemetry passed." << std::endl;
 }
 
+void testAlarmsRemoteTopicIntrusionAndSystemInfoM606()
+{
+    std::cout << "[TEST] M6-06 Alarms (remote_intrusion lockout, alarm topic broadcast, sys.alarm.* config, system.info)..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->initializeV2Defaults();
+
+    // 1. Configurable ParamStore thresholds sync cleanly to AlarmMonitor
+    auto& store = engine->getParamStore();
+    CHECK(store.setFloatById("sys.alarm.dead_air_db", -45.0f, dsd::ParamWriteSource::Network, 1));
+    CHECK(store.setFloatById("sys.alarm.dead_air_sec", 6.0f, dsd::ParamWriteSource::Network, 2));
+    CHECK(store.setFloatById("sys.alarm.loudness_over_lu", 4.5f, dsd::ParamWriteSource::Network, 3));
+    CHECK(store.setFloatById("sys.alarm.loudness_over_sec", 8.0f, dsd::ParamWriteSource::Network, 4));
+    CHECK(store.setFloatById("sys.alarm.overload_dbtp", -2.0f, dsd::ParamWriteSource::Network, 5));
+    CHECK(store.setIntById("sys.alarm.xrun_count", 5, dsd::ParamWriteSource::Network, 6));
+    CHECK(store.setFloatById("sys.alarm.xrun_window_sec", 12.0f, dsd::ParamWriteSource::Network, 7));
+    CHECK(store.setBoolById("sys.alarm.beep_enabled", true, dsd::ParamWriteSource::Network, 8));
+
+    const auto& am = engine->getAlarmMonitor();
+    CHECK(std::abs(am.getDeadAirThresholdDb() - (-45.0f)) < 0.01f);
+    CHECK(std::abs(am.getDeadAirDurationSec() - 6.0f) < 0.01f);
+    CHECK(std::abs(am.getLoudnessOverLu() - 4.5f) < 0.01f);
+    CHECK(std::abs(am.getLoudnessDurationSec() - 8.0f) < 0.01f);
+    CHECK(std::abs(am.getOverloadMaxDbTp() - (-2.0f)) < 0.01f);
+    CHECK(am.getXrunBurstThreshold() == 5);
+    CHECK(std::abs(am.getXrunWindowSec() - 12.0f) < 0.01f);
+    CHECK(am.isMonitorBeepEnabled());
+
+    // 2. Real WS intrusion lockout drives AlarmKind::RemoteIntrusion & pushes "alarm" topic event
+    const int port = 9199;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("739154"));
+    CHECK(server.start(port, "127.0.0.1", false));
+
+    ix::WebSocket wsGood;
+    wsGood.setUrl("ws://127.0.0.1:9199");
+    std::mutex mtx;
+    std::vector<std::string> goodMsgs;
+    std::atomic<bool> goodOpen{false};
+    wsGood.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            goodOpen = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            goodMsgs.push_back(m->str);
+        }
+    });
+    wsGood.start();
+    for (int i = 0; i < 200 && !goodOpen; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(goodOpen);
+
+    wsGood.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"Watcher\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"739154\"}}");
+    for (int i = 0; i < 200; ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (goodMsgs.size() >= 2) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    wsGood.sendText("{\"type\":\"subscribe\",\"topics\":[\"alarm\",\"system\"]}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    // Intruder client submits bad PINs until IP lockout triggers
+    ix::WebSocket wsBad;
+    wsBad.setUrl("ws://127.0.0.1:9199");
+    std::atomic<bool> badOpen{false};
+    std::atomic<bool> gotLockedOut{false};
+    wsBad.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            badOpen = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            const auto p = juce::JSON::parse(juce::String(m->str));
+            if (static_cast<int>(p["error"]["code"]) == static_cast<int>(ErrorCode::LockedOut))
+                gotLockedOut = true;
+        }
+    });
+    wsBad.start();
+    for (int i = 0; i < 200 && !badOpen; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(badOpen);
+
+    for (int attempt = 0; attempt < 8 && !gotLockedOut; ++attempt)
+    {
+        wsBad.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"Bad\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"000000\"}}");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(engine->getAlarmMonitor().isAlarmActive(AlarmKind::RemoteIntrusion));
+
+    server.getStateObserver().pollV2Events(true);
+    bool seenAlarmEvent = false;
+    bool seenSystemAlarm = false;
+    for (int i = 0; i < 100 && (!seenAlarmEvent || !seenSystemAlarm); ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& s : goodMsgs)
+            {
+                const auto p = juce::JSON::parse(juce::String(s));
+                if (p["type"].toString() == "event")
+                {
+                    const auto ev = p["event"].toString();
+                    if (ev == "alarm" && p["active"] && p["activeAlarms"].isArray())
+                    {
+                        for (const auto& a : *p["activeAlarms"].getArray())
+                            if (a.toString() == "remote_intrusion")
+                                seenAlarmEvent = true;
+                    }
+                    else if (ev == "system" && p["activeAlarms"].isArray())
+                    {
+                        for (const auto& a : *p["activeAlarms"].getArray())
+                            if (a.toString() == "remote_intrusion")
+                                seenSystemAlarm = true;
+                    }
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(seenAlarmEvent);
+    CHECK(seenSystemAlarm);
+
+    // 3. system.info reports activeAlarms and alarmLog
+    CommandDispatcher disp(*engine);
+    DSDCPCommand sysCmd;
+    sysCmd.id = "sys-alarm";
+    sysCmd.seq = 1;
+    sysCmd.protocolVersion = DSDCP_VERSION_V2;
+    sysCmd.method = CommandMethod::SystemInfo;
+    sysCmd.params = juce::JSON::parse("{}");
+    const auto rSys = disp.execute(sysCmd, 1, 1, false);
+    CHECK(rSys.success);
+    CHECK(rSys.data["activeAlarms"].isArray());
+    CHECK(rSys.data["alarmLog"].isArray() && rSys.data["alarmLog"].getArray()->size() >= 1);
+
+    wsBad.stop();
+    wsGood.stop();
+    server.stop();
+
+    std::cout << "[PASS] M6-06 remote_intrusion, alarm topic, sys.alarm.* config, and system.info passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -6104,6 +6251,7 @@ static void runTests(const std::string& filter)
     maybeRun("testMixMinusCommandAndParamsM603", 20, testMixMinusCommandAndParamsM603);
     maybeRun("testMonitorTalkbackOscillatorAflM604", 20, testMonitorTalkbackOscillatorAflM604);
     maybeRun("testBroadcastDelayAndDumpM605", 20, testBroadcastDelayAndDumpM605);
+    maybeRun("testAlarmsRemoteTopicIntrusionAndSystemInfoM606", 30, testAlarmsRemoteTopicIntrusionAndSystemInfoM606);
 }
 
 int main(int argc, char* argv[])

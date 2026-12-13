@@ -328,6 +328,12 @@ namespace dsd::control
                 }
                 sysObj->setProperty("broadcastDelay", juce::var(delayArr));
 
+                juce::Array<juce::var> activeAlarmsArr;
+                for (const auto& id : AlarmMonitor::maskToIds(engine_.getAlarmMonitor().getActiveMask()))
+                    activeAlarmsArr.add(juce::String(id));
+                sysObj->setProperty("activeAlarms", activeAlarmsArr);
+                sysObj->setProperty("alarmBeepEnabled", engine_.getAlarmMonitor().isMonitorBeepEnabled());
+
                 if (extraProvider)
                 {
                     const auto extra = extraProvider();
@@ -339,6 +345,38 @@ namespace dsd::control
                 }
 
                 v2Events.push_back(serialiseV2Event("system", "internal", juce::var(sysObj.release())));
+            }
+        }
+
+        // 5. "alarm" event on transitions (SPEC_BROADCAST 8, M6-06)
+        {
+            uint32_t alarmMask = 0u;
+            std::vector<AlarmEventEntry> transitions;
+            const auto wallMs = static_cast<int64_t>(juce::Time::currentTimeMillis());
+            if (engine_.getAlarmMonitor().pollTransitionsNonRt(wallMs, alarmMask, transitions))
+            {
+                juce::Array<juce::var> activeArr;
+                for (const auto& id : AlarmMonitor::maskToIds(alarmMask))
+                    activeArr.add(juce::String(id));
+
+                juce::Array<juce::var> transArr;
+                for (const auto& tr : transitions)
+                {
+                    auto tObj = std::make_unique<juce::DynamicObject>();
+                    tObj->setProperty("kind", juce::String(alarmKindId(tr.kind)));
+                    tObj->setProperty("label", juce::String(alarmKindLabel(tr.kind)));
+                    tObj->setProperty("active", tr.active);
+                    tObj->setProperty("message", juce::String(tr.message));
+                    tObj->setProperty("timestampMs", static_cast<juce::int64>(tr.timestampMs));
+                    transArr.add(juce::var(tObj.release()));
+                }
+
+                auto aPayload = std::make_unique<juce::DynamicObject>();
+                aPayload->setProperty("active", alarmMask != 0u);
+                aPayload->setProperty("activeAlarms", activeArr);
+                aPayload->setProperty("transitions", transArr);
+                aPayload->setProperty("beepEnabled", engine_.getAlarmMonitor().isMonitorBeepEnabled());
+                v2Events.push_back(serialiseV2Event("alarm", "internal", juce::var(aPayload.release())));
             }
         }
 
