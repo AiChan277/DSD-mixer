@@ -92,6 +92,7 @@ namespace dsd::control
         FrameStatus readFramedMessage(void* pipe, std::string& outJson, uint32_t timeoutMs, std::string& outErr);
         bool writeFramedMessage(void* pipe, const std::string& json);
         void closeRejectedPipe(void* pipe, ErrorCode code, const juce::String& message);
+        void closeAllPluginEditorsAsync();
 
         juce::String handleLocalOrDispatcherCommand(const ParseResult& frame, bool& outRequestSync, bool& outQuitAfterReply);
         bool isSubscribedTopic(const std::string& topic) const;
@@ -124,5 +125,6 @@ namespace dsd::control
         std::thread acceptorThread_;
         std::mutex workersMutex_;
         std::vector<WorkerEntry> workers_;
+        std::shared_ptr<std::atomic<bool>> aliveFlag_{std::make_shared<std::atomic<bool>>(true)};
     };
 } // namespace dsd::control

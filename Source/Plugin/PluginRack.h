@@ -96,6 +96,9 @@ namespace dsd
                                   uint64_t ownerWindowHandle = 0,
                                   const juce::Rectangle<int>& preferredBounds = {});
         void closePluginEditorById(PluginInstanceID id);
+        void closeAllPluginEditors();
+        bool hasOpenPluginEditorById(PluginInstanceID id) const;
+        void* getOpenPluginEditorNativeHandleById(PluginInstanceID id) const;
 
     private:
         void openPluginEditorByIdLocked(PluginInstanceID id,

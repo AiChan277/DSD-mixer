@@ -784,4 +784,39 @@ namespace dsd
             }
         }
     }
+
+    void PluginRack::closeAllPluginEditors()
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (auto& slot : slots)
+        {
+            if (slot != nullptr && slot->activeEditorWindow != nullptr)
+            {
+                slot->activeEditorWindow->setVisible(false);
+                delete slot->activeEditorWindow.getComponent();
+            }
+        }
+    }
+
+    bool PluginRack::hasOpenPluginEditorById(PluginInstanceID id) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (const auto& slot : slots)
+        {
+            if (slot != nullptr && slot->instanceId == id)
+                return slot->activeEditorWindow != nullptr;
+        }
+        return false;
+    }
+
+    void* PluginRack::getOpenPluginEditorNativeHandleById(PluginInstanceID id) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (const auto& slot : slots)
+        {
+            if (slot != nullptr && slot->instanceId == id && slot->activeEditorWindow != nullptr)
+                return slot->activeEditorWindow->getWindowHandle();
+        }
+        return nullptr;
+    }
 } // namespace dsd

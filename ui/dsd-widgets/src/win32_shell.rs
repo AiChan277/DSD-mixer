@@ -45,7 +45,7 @@ mod imp {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetWindow, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
     };
 
     static DPI_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -172,6 +172,45 @@ mod imp {
         let (cx, cy, cw, ch) = clamp_rect_to_work_area(x, y, w as i32, h as i32, work);
         (cx, cy, cw as u32, ch as u32)
     }
+
+    pub fn primary_process_window_hwnd() -> isize {
+        struct PickCtx {
+            pid: u32,
+            unowned: isize,
+            fallback: isize,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut PickCtx);
+            let mut win_pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+            if win_pid == ctx.pid && IsWindowVisible(hwnd).as_bool() {
+                if ctx.fallback == 0 {
+                    ctx.fallback = hwnd.0 as isize;
+                }
+                let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
+                if owner.0.is_null() && ctx.unowned == 0 {
+                    ctx.unowned = hwnd.0 as isize;
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+
+        let mut ctx = PickCtx {
+            pid: unsafe { GetCurrentProcessId() },
+            unowned: 0,
+            fallback: 0,
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), LPARAM((&mut ctx as *mut PickCtx) as isize));
+        }
+        if ctx.unowned != 0 {
+            ctx.unowned
+        } else {
+            ctx.fallback
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -201,11 +240,14 @@ mod imp {
         let (cx, cy, cw, ch) = clamp_rect_to_work_area(x, y, w as i32, h as i32, work);
         (cx, cy, cw as u32, ch as u32)
     }
+    pub fn primary_process_window_hwnd() -> isize {
+        0
+    }
 }
 
 pub use imp::{
     apply_dark_title_bar, apply_dark_title_bar_to_process_windows,
-    clamp_window_to_monitor_work_area, enable_per_monitor_dpi_v2,
+    clamp_window_to_monitor_work_area, enable_per_monitor_dpi_v2, primary_process_window_hwnd,
 };
 
 #[cfg(test)]

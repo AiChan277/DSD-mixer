@@ -195,7 +195,7 @@ the UI (AGENTS R-18).
   Accept: every action reachable from the palette; shortcut tests.
 - [x] **M5-10 Panels** (UI 5.1 to 5.9). One commit per panel allowed (`M5-10a` ...). Accept: gallery per
   panel; anti-slop review list (UI 9) answered in the report.
-- [ ] **M5-11 Plugin editor windows owned by the UI** (ARCH 12.5). Accept: editor opens above the UI
+- [x] **M5-11 Plugin editor windows owned by the UI** (ARCH 12.5). Accept: editor opens above the UI
   window, follows minimize, survives a UI restart by closing cleanly.
 - [x] **M5-12 Tray in the engine** (UI 6, TR-0 to TR-6). Accept: tray menu in the gallery; behaviour
   tests for TR-2, TR-5; tray works with the UI process stopped.

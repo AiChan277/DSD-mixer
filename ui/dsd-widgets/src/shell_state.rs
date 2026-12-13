@@ -215,10 +215,21 @@ impl SidePanelHostState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShellCommand {
     RecallPreset(String),
-    StorePreset { name: String },
-    SetParamFloat { id: String, value: f32 },
-    SetParamBool { id: String, value: bool },
-    SetOutputDevice { output_idx: usize, device: String },
+    StorePreset {
+        name: String,
+    },
+    SetParamFloat {
+        id: String,
+        value: f32,
+    },
+    SetParamBool {
+        id: String,
+        value: bool,
+    },
+    SetOutputDevice {
+        output_idx: usize,
+        device: String,
+    },
     RequestStateRefresh,
     TogglePanel(String),
     SetSidePanelDetached(bool),
@@ -230,9 +241,20 @@ pub enum ShellCommand {
     Redo,
     SetSurfaceLock(bool),
     SetTalkback(bool),
-    RenameChannel { ch_1_based: usize, name: String },
+    RenameChannel {
+        ch_1_based: usize,
+        name: String,
+    },
     ExportEventLogObs,
     ExportEventLogCsv,
+    OpenPluginEditor {
+        ch_1_based: usize,
+        slot_1_based: usize,
+    },
+    ClosePluginEditor {
+        ch_1_based: usize,
+        slot_1_based: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1573,6 +1595,7 @@ pub struct PluginSlotUi {
     pub is_instrument: bool,
     pub bypassed: bool,
     pub slot_b_active: bool,
+    pub editor_open: bool,
     pub eq_bands_db: [f32; 4],
     pub comp_gr_db: f32,
 }
@@ -1597,6 +1620,7 @@ impl Default for PluginPanelState {
                     is_instrument: false,
                     bypassed: false,
                     slot_b_active: false,
+                    editor_open: false,
                     eq_bands_db: [-2.0, 1.5, 3.2, 2.0],
                     comp_gr_db: 0.0,
                 },
@@ -1606,6 +1630,7 @@ impl Default for PluginPanelState {
                     is_instrument: false,
                     bypassed: false,
                     slot_b_active: false,
+                    editor_open: false,
                     eq_bands_db: [0.0; 4],
                     comp_gr_db: 3.4,
                 },
@@ -1615,8 +1640,19 @@ impl Default for PluginPanelState {
                     is_instrument: false,
                     bypassed: false,
                     slot_b_active: true,
+                    editor_open: false,
                     eq_bands_db: [0.0; 4],
                     comp_gr_db: 1.8,
+                },
+                PluginSlotUi {
+                    name: "VST3 Reverb".to_string(),
+                    is_builtin: false,
+                    is_instrument: false,
+                    bypassed: false,
+                    slot_b_active: false,
+                    editor_open: false,
+                    eq_bands_db: [0.0; 4],
+                    comp_gr_db: 0.0,
                 },
             ],
             last_removed_notice: String::new(),

@@ -359,6 +359,34 @@ fn handle_outgoing_command(
                 timeout,
             );
         }
+        ShellCommand::OpenPluginEditor {
+            ch_1_based,
+            slot_1_based,
+        } => {
+            let owner_hwnd = dsd_widgets::win32_shell::primary_process_window_hwnd() as u64;
+            let (bx, by, bw, bh) =
+                dsd_widgets::win32_shell::clamp_window_to_monitor_work_area(160, 120, 640, 440);
+            let _ = client.send_command(
+                "plugin.editor.open",
+                json!({
+                    "ch": ch_1_based,
+                    "slot": slot_1_based,
+                    "ownerHwnd": owner_hwnd,
+                    "bounds": { "x": bx, "y": by, "width": bw, "height": bh }
+                }),
+                timeout,
+            );
+        }
+        ShellCommand::ClosePluginEditor {
+            ch_1_based,
+            slot_1_based,
+        } => {
+            let _ = client.send_command(
+                "plugin.editor.close",
+                json!({ "ch": ch_1_based, "slot": slot_1_based }),
+                timeout,
+            );
+        }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
         | ShellCommand::Undo

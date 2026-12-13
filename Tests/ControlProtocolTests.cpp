@@ -5392,6 +5392,138 @@ static void testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504()
     std::cout << "[PASS] M5-04 Supervisor + G-UI-8 (20 kills) passed." << std::endl;
 }
 
+namespace
+{
+    class TestEditorPlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        TestEditorPlugin()
+            : juce::AudioPluginInstance(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
+                                                         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+        {
+        }
+        const juce::String getName() const override { return "Test Editor VST3"; }
+        void prepareToPlay(double, int) override {}
+        void releaseResources() override {}
+        void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return false; }
+        bool producesMidi() const override { return false; }
+        bool hasEditor() const override { return true; }
+        juce::AudioProcessorEditor* createEditor() override
+        {
+            struct SimpleEd final : public juce::AudioProcessorEditor
+            {
+                explicit SimpleEd(juce::AudioProcessor& p) : juce::AudioProcessorEditor(p) { setSize(320, 220); }
+                void paint(juce::Graphics& g) override { g.fillAll(juce::Colours::black); }
+            };
+            return new SimpleEd(*this);
+        }
+        int getNumPrograms() override { return 1; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram(int) override {}
+        const juce::String getProgramName(int) override { return {}; }
+        void changeProgramName(int, const juce::String&) override {}
+        void getStateInformation(juce::MemoryBlock&) override {}
+        void setStateInformation(const void*, int) override {}
+        void fillInPluginDescription(juce::PluginDescription& desc) const override
+        {
+            desc.name = "Test Editor VST3";
+            desc.descriptiveName = "Test Editor VST3";
+            desc.pluginFormatName = "VST3";
+            desc.category = "Effect";
+            desc.fileOrIdentifier = "test_editor_vst3_uid";
+        }
+    };
+
+    static void pumpWin32AndJuceMessagesMs(int totalMs)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(totalMs);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(5);
+        }
+    }
+}
+
+static void testPluginEditorOwnedAndDisconnectCleanupM511()
+{
+    std::cout << "[TEST] M5-11 Plugin editor window Win32 ownership and disconnect cleanup ..." << std::endl;
+#ifdef _WIN32
+    auto engine = makeTestEngine();
+    auto* ch1 = engine->getChannelManager().getChannel(0);
+    CHECK(ch1 != nullptr);
+    const auto id = ch1->getPluginRack().addPlugin(std::make_unique<TestEditorPlugin>(), "Test Editor VST3");
+    CHECK(id != 0);
+
+    StateObserver observer(*engine, 60);
+    CommandDispatcher dispatcher(*engine);
+    const std::string suffix = "-m511-" + std::to_string(GetCurrentProcessId());
+    const std::string shmName = buildCanonicalTelemetryShmNameUtf8(suffix);
+    const std::string pipeName = buildCanonicalLocalPipeNameUtf8(suffix);
+    TelemetryShmWriter writer(*engine, shmName, 60);
+    CHECK(writer.start());
+    LocalLinkServer server(*engine, dispatcher, observer, writer, pipeName);
+    CHECK(server.start());
+    observer.start();
+
+    // Create a real top-level Win32 owner window simulating the UI process HWND
+    HWND ownerHwnd = CreateWindowExW(0, L"STATIC", L"DSD UI Owner Mock",
+                                     WS_OVERLAPPEDWINDOW, 40, 40, 400, 300,
+                                     nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(ownerHwnd != nullptr);
+
+    HANDLE hUi = openTestNamedPipeClient(pipeName);
+    CHECK(hUi != INVALID_HANDLE_VALUE);
+    CHECK(writeTestPipeFrame(hUi, "{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"dsd-mixer-ui\",\"type\":\"local_ui\",\"buildId\":\"test\"}}"));
+    std::string welcomeRaw, syncRaw;
+    CHECK(readTestPipeFrame(hUi, welcomeRaw));
+    CHECK(readTestPipeFrame(hUi, syncRaw));
+
+    const uint64_t rawOwner = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ownerHwnd));
+    const std::string openCmd =
+        "{\"type\":\"command\",\"seq\":101,\"method\":\"plugin.editor.open\",\"params\":{\"ch\":1,\"slot\":1,\"ownerHwnd\":"
+        + std::to_string(rawOwner)
+        + ",\"bounds\":{\"x\":120,\"y\":120,\"width\":340,\"height\":240}}}";
+    CHECK(writeTestPipeFrame(hUi, openCmd));
+    std::string replyRaw;
+    juce::var replyVar;
+    CHECK(readNextCommandReply(hUi, replyVar, replyRaw));
+    CHECK(static_cast<bool>(replyVar["ok"]));
+
+    // Pump Win32/JUCE message loop so callAsync opens the editor window cleanly
+    for (int i = 0; i < 60 && !ch1->getPluginRack().hasOpenPluginEditorById(id); ++i)
+        pumpWin32AndJuceMessagesMs(20);
+    CHECK(ch1->getPluginRack().hasOpenPluginEditorById(id));
+
+    void* nativeEd = ch1->getPluginRack().getOpenPluginEditorNativeHandleById(id);
+    CHECK(nativeEd != nullptr);
+    HWND edHwnd = static_cast<HWND>(nativeEd);
+    CHECK(IsWindow(edHwnd));
+    CHECK(GetWindow(edHwnd, GW_OWNER) == ownerHwnd);
+
+    // Disconnect UI pipe cleanly (simulates UI restart/exit) -> engine closes open editors
+    CloseHandle(hUi);
+    hUi = INVALID_HANDLE_VALUE;
+    CHECK(waitUntilLocal([&]() { return !server.hasActiveUiConnection(); }, 1500));
+    for (int i = 0; i < 60 && ch1->getPluginRack().hasOpenPluginEditorById(id); ++i)
+        pumpWin32AndJuceMessagesMs(20);
+    CHECK(!ch1->getPluginRack().hasOpenPluginEditorById(id));
+
+    DestroyWindow(ownerHwnd);
+    observer.stop();
+    server.stop();
+    writer.stop();
+#endif
+    std::cout << "[PASS] M5-11 Plugin editor window Win32 ownership and disconnect cleanup passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -5504,6 +5636,7 @@ static void runTests(const std::string& filter)
     maybeRun("testLatencyBreakdownTelemetryM403", 20, testLatencyBreakdownTelemetryM403);
     maybeRun("testLocalLinkAndTelemetryShmM503", 30, testLocalLinkAndTelemetryShmM503);
     maybeRun("testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504", 120, testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504);
+    maybeRun("testPluginEditorOwnedAndDisconnectCleanupM511", 30, testPluginEditorOwnedAndDisconnectCleanupM511);
 }
 
 int main(int argc, char* argv[])

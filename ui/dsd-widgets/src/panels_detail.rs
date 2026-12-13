@@ -270,7 +270,19 @@ pub fn handle_detail_panel_click(
                 return true;
             }
             y += 140.0 * scale;
-            for slot in &mut st.plugin_panel.slots {
+            let ch_1 = st.plugin_panel.selected_ch + 1;
+            let show_inst = st.plugin_panel.show_instruments_section;
+            for (slot_idx, slot) in st.plugin_panel.slots.iter_mut().enumerate() {
+                if slot.is_instrument && !show_inst {
+                    continue;
+                }
+                let slot_1 = slot_idx + 1;
+                let gui_r = Rect::from_xywh(
+                    x + w - 152.0 * scale,
+                    y + 3.0 * scale,
+                    40.0 * scale,
+                    20.0 * scale,
+                );
                 let ab_r = Rect::from_xywh(
                     x + w - 108.0 * scale,
                     y + 3.0 * scale,
@@ -289,6 +301,23 @@ pub fn handle_detail_panel_click(
                     24.0 * scale,
                     20.0 * scale,
                 );
+                if !slot.is_builtin && gui_r.contains(pt) {
+                    slot.editor_open = !slot.editor_open;
+                    if let Some(cb) = on_cmd {
+                        if slot.editor_open {
+                            cb(ShellCommand::OpenPluginEditor {
+                                ch_1_based: ch_1,
+                                slot_1_based: slot_1,
+                            });
+                        } else {
+                            cb(ShellCommand::ClosePluginEditor {
+                                ch_1_based: ch_1,
+                                slot_1_based: slot_1,
+                            });
+                        }
+                    }
+                    return true;
+                }
                 if ab_r.contains(pt) {
                     slot.slot_b_active = !slot.slot_b_active;
                     return true;
@@ -298,6 +327,15 @@ pub fn handle_detail_panel_click(
                     return true;
                 }
                 if rem_r.contains(pt) {
+                    if !slot.is_builtin && slot.editor_open {
+                        slot.editor_open = false;
+                        if let Some(cb) = on_cmd {
+                            cb(ShellCommand::ClosePluginEditor {
+                                ch_1_based: ch_1,
+                                slot_1_based: slot_1,
+                            });
+                        }
+                    }
                     st.plugin_panel.last_removed_notice =
                         format!("Removed {} (Undo Ctrl+Z available)", slot.name);
                     slot.bypassed = true;
@@ -1077,6 +1115,12 @@ pub fn draw_detail_panel_body(
                     &font_sm,
                     &tp,
                 );
+                let gui_r = Rect::from_xywh(
+                    x + w - 152.0 * scale,
+                    y + 3.0 * scale,
+                    40.0 * scale,
+                    20.0 * scale,
+                );
                 let ab_r = Rect::from_xywh(
                     x + w - 108.0 * scale,
                     y + 3.0 * scale,
@@ -1095,6 +1139,17 @@ pub fn draw_detail_panel_body(
                     24.0 * scale,
                     20.0 * scale,
                 );
+                if !slot.is_builtin {
+                    draw_btn(
+                        canvas,
+                        gui_r,
+                        if slot.editor_open { "HIDE" } else { "GUI" },
+                        slot.editor_open,
+                        scale,
+                        &font_mono,
+                        None,
+                    );
+                }
                 draw_btn(
                     canvas,
                     ab_r,
@@ -1575,4 +1630,73 @@ pub fn render_panel_gallery_snapshots(
         results.push((fname, res));
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_panel_gui_button_emits_open_and_close_for_third_party_only() {
+        let mut st = DesktopShellState::default();
+        let emitted: Rc<RefCell<Vec<ShellCommand>>> = Rc::new(RefCell::new(Vec::new()));
+        let emitted_c = Rc::clone(&emitted);
+        let cb: ShellCommandCallback = Rc::new(move |cmd| {
+            emitted_c.borrow_mut().push(cmd);
+        });
+        let b = BoundingBox {
+            x: 0.0,
+            y: 0.0,
+            w: 480.0,
+            h: 720.0,
+        };
+
+        // Built-in slot 1 at y=206..236 must not open a third-party GUI window.
+        let builtin_gui_pt = Point::new(338.0, 219.0);
+        assert!(!handle_detail_panel_click(
+            SidePanelId::Plugins,
+            &mut st,
+            b,
+            builtin_gui_pt,
+            1.0,
+            Some(&cb),
+        ));
+        assert!(emitted.borrow().is_empty());
+
+        // Non-builtin slot 4 ("VST3 Reverb") at y=296..326 toggles GUI open & close.
+        let third_party_gui_pt = Point::new(338.0, 309.0);
+        assert!(handle_detail_panel_click(
+            SidePanelId::Plugins,
+            &mut st,
+            b,
+            third_party_gui_pt,
+            1.0,
+            Some(&cb),
+        ));
+        assert!(st.plugin_panel.slots[3].editor_open);
+        assert!(handle_detail_panel_click(
+            SidePanelId::Plugins,
+            &mut st,
+            b,
+            third_party_gui_pt,
+            1.0,
+            Some(&cb),
+        ));
+        assert!(!st.plugin_panel.slots[3].editor_open);
+
+        let cmds = emitted.borrow();
+        assert_eq!(
+            *cmds,
+            vec![
+                ShellCommand::OpenPluginEditor {
+                    ch_1_based: 1,
+                    slot_1_based: 4,
+                },
+                ShellCommand::ClosePluginEditor {
+                    ch_1_based: 1,
+                    slot_1_based: 4,
+                },
+            ]
+        );
+    }
 }

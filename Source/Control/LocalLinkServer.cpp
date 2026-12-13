@@ -82,6 +82,7 @@ namespace dsd::control
 
     LocalLinkServer::~LocalLinkServer()
     {
+        aliveFlag_->store(false, std::memory_order_release);
         stop();
     }
 
@@ -727,6 +728,8 @@ namespace dsd::control
         DisconnectNamedPipe(pipeHandle);
         CloseHandle(pipeHandle);
 
+        closeAllPluginEditorsAsync();
+
         {
             std::lock_guard<std::mutex> lock(callbackMutex_);
             if (connectionCallback_)
@@ -734,6 +737,26 @@ namespace dsd::control
         }
     }
 #endif
+
+    void LocalLinkServer::closeAllPluginEditorsAsync()
+    {
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+        {
+            juce::ignoreUnused(mm);
+            auto alive = aliveFlag_;
+            juce::MessageManager::callAsync([this, alive]() {
+                if (!alive->load(std::memory_order_acquire))
+                    return;
+                auto& chMgr = engine_.getChannelManager();
+                const int n = chMgr.getNumChannels();
+                for (int i = 0; i < n; ++i)
+                {
+                    if (auto* ch = chMgr.getChannel(i))
+                        ch->getPluginRack().closeAllPluginEditors();
+                }
+            });
+        }
+    }
 
     juce::String LocalLinkServer::handleLocalOrDispatcherCommand(
         const ParseResult& frame, bool& outRequestSync, bool& outQuitAfterReply)
@@ -856,8 +879,12 @@ namespace dsd::control
                 if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
                 {
                     juce::ignoreUnused(mm);
-                    juce::MessageManager::callAsync([&rack, instanceId, ownerHwnd, bounds]() {
-                        rack.openPluginEditorById(instanceId, ownerHwnd, bounds);
+                    auto alive = aliveFlag_;
+                    juce::MessageManager::callAsync([this, alive, ch1, instanceId, ownerHwnd, bounds]() {
+                        if (!alive->load(std::memory_order_acquire))
+                            return;
+                        if (auto* chObj = engine_.getChannelManager().getChannel(ch1 - 1))
+                            chObj->getPluginRack().openPluginEditorById(instanceId, ownerHwnd, bounds);
                     });
                 }
 
@@ -873,8 +900,12 @@ namespace dsd::control
                 if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
                 {
                     juce::ignoreUnused(mm);
-                    juce::MessageManager::callAsync([&rack, instanceId]() {
-                        rack.closePluginEditorById(instanceId);
+                    auto alive = aliveFlag_;
+                    juce::MessageManager::callAsync([this, alive, ch1, instanceId]() {
+                        if (!alive->load(std::memory_order_acquire))
+                            return;
+                        if (auto* chObj = engine_.getChannelManager().getChannel(ch1 - 1))
+                            chObj->getPluginRack().closePluginEditorById(instanceId);
                     });
                 }
 
