@@ -67,6 +67,38 @@ namespace dsd
         }
     }
 
+    juce::String AppSettings::getRemoteServerBindInterface() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getValue("remoteServerBindInterface", "");
+        return {};
+    }
+
+    void AppSettings::setRemoteServerBindInterface(const juce::String& bindHost)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("remoteServerBindInterface", bindHost);
+            saveIfNeeded();
+        }
+    }
+
+    bool AppSettings::getRemoteServerUseTls() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getBoolValue("remoteServerUseTls", false);
+        return false;
+    }
+
+    void AppSettings::setRemoteServerUseTls(bool useTls)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("remoteServerUseTls", useTls);
+            saveIfNeeded();
+        }
+    }
+
     bool AppSettings::getMinimizeToTray() const
     {
         if (auto* props = appProperties.getUserSettings())
@@ -95,6 +127,31 @@ namespace dsd
         if (auto* props = appProperties.getUserSettings())
         {
             props->setValue("captureLatencyMode", mode);
+            saveIfNeeded();
+        }
+    }
+
+    std::unique_ptr<juce::XmlElement> AppSettings::getAudioDeviceSetupXml() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getXmlValue("audioDeviceSetup");
+        return {};
+    }
+
+    void AppSettings::setAudioDeviceSetupXml(const juce::XmlElement& xml)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("audioDeviceSetup", &xml);
+            saveIfNeeded();
+        }
+    }
+
+    void AppSettings::clearAudioDeviceSetupXml()
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->removeValue("audioDeviceSetup");
             saveIfNeeded();
         }
     }

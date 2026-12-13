@@ -20,11 +20,11 @@ status = "in-use"
 
 [[dependency]]
 name = "Mbed TLS"
-version = "3.6 LTS (pin exact tag in the task)"
+version = "v3.6.3"
 licence = "Apache-2.0"
 purpose = "wss:// for DSDCP v2 through IXWebSocket"
 task = "M3-06"
-status = "approved"
+status = "in-use"
 
 [[dependency]]
 name = "ONNX Runtime"
@@ -76,11 +76,11 @@ status = "approved"
 
 [[dependency]]
 name = "qrcodegen (Nayuki)"
-version = "pin release in the task"
+version = "v1.8.0"
 licence = "MIT"
 purpose = "QR pairing code in the Remote panel"
 task = "M3-07"
-status = "approved"
+status = "in-use"
 
 [[dependency]]
 name = "Steinberg ASIO SDK"

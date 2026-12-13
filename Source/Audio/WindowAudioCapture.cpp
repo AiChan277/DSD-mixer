@@ -11,6 +11,7 @@
 #include <avrt.h>
 #include <timeapi.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <propvarutil.h>
 #include <dwmapi.h>
 #include <iostream>
@@ -1041,5 +1042,91 @@ namespace dsd
         cachedApps = data.apps;
         lastFetchTimeMs = now;
         return data.apps;
+    }
+
+    juce::String WindowAudioCapture::normalizeExeName(const juce::String& name)
+    {
+        juce::String trimmed = name.trim();
+        if (trimmed.isEmpty())
+            return {};
+
+        const int slashPos = std::max(trimmed.lastIndexOfChar('/'), trimmed.lastIndexOfChar('\\'));
+        if (slashPos >= 0)
+            trimmed = trimmed.substring(slashPos + 1);
+
+        if (trimmed.endsWithIgnoreCase(".exe"))
+            trimmed = trimmed.dropLastCharacters(4);
+
+        return trimmed.toLowerCase();
+    }
+
+    bool WindowAudioCapture::isProcessAlive(juce::uint32 pid)
+    {
+        if (pid == 0)
+            return false;
+
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+        if (h == nullptr)
+            return false;
+
+        DWORD exitCode = 0;
+        const bool alive = (GetExitCodeProcess(h, &exitCode) != FALSE)
+                        && (exitCode == STILL_ACTIVE)
+                        && (WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+        CloseHandle(h);
+        return alive;
+    }
+
+    juce::uint32 WindowAudioCapture::findProcessIdByExeName(const juce::String& exeName)
+    {
+        const juce::String target = normalizeExeName(exeName);
+        if (target.isEmpty())
+            return 0;
+
+        std::vector<DWORD> matches;
+        const DWORD selfPid = GetCurrentProcessId();
+
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE)
+        {
+            PROCESSENTRY32W entry{};
+            entry.dwSize = sizeof(entry);
+            if (Process32FirstW(snap, &entry))
+            {
+                do
+                {
+                    if (entry.th32ProcessID != 0 && entry.th32ProcessID != selfPid)
+                    {
+                        const juce::String procExe(juce::CharPointer_UTF16(
+                            reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(entry.szExeFile)));
+                        if (normalizeExeName(procExe) == target)
+                            matches.push_back(entry.th32ProcessID);
+                    }
+                }
+                while (Process32NextW(snap, &entry));
+            }
+            CloseHandle(snap);
+        }
+
+        if (matches.empty())
+            return 0;
+        if (matches.size() == 1)
+            return static_cast<juce::uint32>(matches.front());
+
+        // Prefer a process that currently exposes an audio session or top-level window.
+        const auto running = getRunningApplications();
+        for (const auto& app : running)
+        {
+            if (normalizeExeName(app.appName) == target)
+            {
+                for (DWORD m : matches)
+                {
+                    if (m == app.processId)
+                        return app.processId;
+                }
+            }
+        }
+
+        return static_cast<juce::uint32>(matches.front());
     }
 } // namespace dsd

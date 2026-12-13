@@ -1,55 +1,118 @@
 #include "Control/StateObserver.h"
+#include "Control/DSDCPSerializer.h"
 #include "Audio/AudioEngine.h"
+#include "Session/PresetManager.h"
+#include "Output/OutputManager.h"
+#include "Output/OutputBus.h"
+#include "Graph/MixerBusBank.h"
+#include <chrono>
+#include <unordered_map>
 
 namespace dsd::control
 {
+    namespace
+    {
+        const char* sourceTagString(ParamWriteSource s) noexcept
+        {
+            switch (s)
+            {
+                case ParamWriteSource::UI:         return "ui";
+                case ParamWriteSource::Network:    return "network";
+                case ParamWriteSource::Snapshot:   return "snapshot";
+                case ParamWriteSource::Automation: return "automation";
+                case ParamWriteSource::Session:    return "session";
+                case ParamWriteSource::Internal:
+                default:                           return "internal";
+            }
+        }
+    }
+
     StateObserver::StateObserver(AudioEngine& engine, int timerHz)
         : engine_(engine), timerHz_(std::max(1, timerHz))
     {
         lastSnapshot_ = captureSnapshot(engine_);
+        lastPresetEpoch_ = engine_.getPresetManager().getPresetChangeEpoch();
+        engine_.getParamStore().addListener(this);
     }
 
     StateObserver::~StateObserver()
     {
-        stopTimer();
+        stop();
+        engine_.getParamStore().removeListener(this);
     }
 
     void StateObserver::start()
     {
-        startTimerHz(timerHz_);
+        std::lock_guard<std::mutex> lock(threadMutex_);
+        if (running_)
+            return;
+
+        if (observerThread_.joinable())
+            observerThread_.join();
+
+        running_ = true;
+        immediatePollRequested_ = false;
+        observerThread_ = std::thread([this] { runLoop(); });
     }
 
     void StateObserver::stop()
     {
-        stopTimer();
+        {
+            std::lock_guard<std::mutex> lock(threadMutex_);
+            running_ = false;
+            wakeCv_.notify_all();
+        }
+
+        if (observerThread_.joinable() && observerThread_.get_id() != std::this_thread::get_id())
+            observerThread_.join();
+    }
+
+    void StateObserver::notifyPollNow()
+    {
+        std::lock_guard<std::mutex> lock(threadMutex_);
+        if (running_)
+        {
+            immediatePollRequested_ = true;
+            wakeCv_.notify_one();
+        }
     }
 
     void StateObserver::setTimerHz(int hz)
     {
-        timerHz_ = std::max(1, hz);
-        if (isTimerRunning())
-            startTimerHz(timerHz_);
+        timerHz_.store(std::max(1, hz), std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(threadMutex_);
+        if (running_)
+            wakeCv_.notify_one();
     }
 
     void StateObserver::addListener(Listener* l)
     {
+        std::lock_guard<std::recursive_mutex> lock(listenersMutex_);
         if (l != nullptr && std::find(listeners_.begin(), listeners_.end(), l) == listeners_.end())
             listeners_.push_back(l);
     }
 
     void StateObserver::removeListener(Listener* l)
     {
+        std::lock_guard<std::recursive_mutex> lock(listenersMutex_);
         listeners_.erase(std::remove(listeners_.begin(), listeners_.end(), l), listeners_.end());
     }
 
     std::vector<juce::String> StateObserver::pollState()
     {
         auto current = captureSnapshot(engine_);
-        auto events  = diffSnapshots(lastSnapshot_, current);
+        std::vector<juce::String> events;
+
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            events = diffSnapshots(lastSnapshot_, current);
+            if (!events.empty())
+                lastSnapshot_ = std::move(current);
+        }
 
         if (!events.empty())
         {
-            lastSnapshot_ = current;
+            std::lock_guard<std::recursive_mutex> lock(listenersMutex_);
             for (auto* l : listeners_)
             {
                 if (l != nullptr)
@@ -60,9 +123,214 @@ namespace dsd::control
         return events;
     }
 
+    void StateObserver::setSystemTelemetryProvider(std::function<juce::var()> provider)
+    {
+        std::lock_guard<std::mutex> lock(v2Mutex_);
+        systemTelemetryProvider_ = std::move(provider);
+    }
+
+    void StateObserver::onParamsChanged(const std::vector<ParamChangeEvent>& changes)
+    {
+        if (changes.empty())
+            return;
+        std::lock_guard<std::mutex> lock(v2Mutex_);
+        if (pendingParamChanges_.size() > 8192)
+            pendingParamChanges_.erase(pendingParamChanges_.begin(),
+                                         pendingParamChanges_.begin() + 4096);
+        pendingParamChanges_.insert(pendingParamChanges_.end(), changes.begin(), changes.end());
+    }
+
+    std::vector<juce::String> StateObserver::pollV2Events(bool forcePeriodic)
+    {
+        engine_.getParamStore().flushDirtyNotifications();
+        std::vector<juce::String> v2Events;
+
+        // 1. Coalesced "param" event with source tags (CTRL 4.5)
+        std::vector<ParamChangeEvent> batch;
+        std::function<juce::var()> extraProvider;
+        {
+            std::lock_guard<std::mutex> lock(v2Mutex_);
+            batch.swap(pendingParamChanges_);
+            extraProvider = systemTelemetryProvider_;
+        }
+
+        if (!batch.empty())
+        {
+            // Keep latest value/source per parameter ID within the 60 Hz coalesce window.
+            std::vector<ParamChangeEvent> coalesced;
+            std::unordered_map<std::string, size_t> posMap;
+            coalesced.reserve(batch.size());
+            for (const auto& ev : batch)
+            {
+                auto it = posMap.find(ev.id);
+                if (it != posMap.end())
+                    coalesced[it->second] = ev;
+                else
+                {
+                    posMap.emplace(ev.id, coalesced.size());
+                    coalesced.push_back(ev);
+                }
+            }
+
+            juce::Array<juce::var> changesArr;
+            ParamWriteSource batchSource = coalesced.back().source;
+            const auto& store = engine_.getParamStore();
+            for (const auto& ev : coalesced)
+            {
+                auto item = std::make_unique<juce::DynamicObject>();
+                item->setProperty("id", juce::String(ev.id));
+                const auto descOpt = store.getDescriptor(ev.index);
+                if (descOpt.has_value() && descOpt->type == ParamType::Bool)
+                    item->setProperty("value", ev.value >= 0.5f);
+                else if (descOpt.has_value() && descOpt->type == ParamType::Int)
+                    item->setProperty("value", static_cast<int>(std::llround(ev.value)));
+                else
+                    item->setProperty("value", ev.value);
+                item->setProperty("source", juce::String(sourceTagString(ev.source)));
+                changesArr.add(juce::var(item.release()));
+            }
+
+            auto payload = std::make_unique<juce::DynamicObject>();
+            payload->setProperty("changes", changesArr);
+            v2Events.push_back(serialiseV2Event("param", sourceTagString(batchSource), juce::var(payload.release())));
+        }
+
+        // 2. "preset" event on change
+        const uint64_t curPresetEpoch = engine_.getPresetManager().getPresetChangeEpoch();
+        bool presetChanged = false;
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            if (curPresetEpoch != lastPresetEpoch_)
+            {
+                lastPresetEpoch_ = curPresetEpoch;
+                presetChanged = true;
+            }
+        }
+        if (presetChanged)
+        {
+            const auto& pm = engine_.getPresetManager();
+            auto payload = std::make_unique<juce::DynamicObject>();
+            payload->setProperty("activeId", juce::String(pm.getActivePresetId()));
+            payload->setProperty("activeName", juce::String(pm.getActivePresetName()));
+            payload->setProperty("modified", pm.isActivePresetModified());
+            v2Events.push_back(serialiseV2Event("preset", "snapshot", juce::var(payload.release())));
+        }
+
+        const auto nowMs = juce::Time::getMillisecondCounter();
+
+        // 3. "loudness" periodic telemetry
+        if (forcePeriodic || loudnessTelemetryEnabled_.load(std::memory_order_relaxed))
+        {
+            bool due = forcePeriodic;
+            if (!due)
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (nowMs - lastLoudnessTimeMs_ >= 500u)
+                {
+                    lastLoudnessTimeMs_ = nowMs;
+                    due = true;
+                }
+            }
+            if (due)
+            {
+                auto busesObj = std::make_unique<juce::DynamicObject>();
+                auto addLoudness = [&](const juce::String& name, const LoudnessMeter& lm, float targetLufs)
+                {
+                    auto bObj = std::make_unique<juce::DynamicObject>();
+                    bObj->setProperty("momentaryLufs", lm.getMomentaryLufs());
+                    bObj->setProperty("shortTermLufs", lm.getShortTermLufs());
+                    bObj->setProperty("integratedLufs", lm.getIntegratedLufs());
+                    bObj->setProperty("truePeakDb", lm.getTruePeakMaxDb());
+                    bObj->setProperty("targetLufs", targetLufs);
+                    busesObj->setProperty(name, juce::var(bObj.release()));
+                };
+
+                const auto& outMgr = engine_.getOutputManager();
+                for (int o = 0; o < outMgr.getNumOutputs(); ++o)
+                {
+                    if (const auto* bus = outMgr.getOutput(o))
+                        addLoudness("out." + juce::String(o + 1), bus->getLoudnessMeter(), bus->getLoudnessTargetLufs());
+                }
+                if (const auto* mst = engine_.getBusBank().getMaster(0))
+                    addLoudness("master", mst->getLoudnessMeter(), mst->getLoudnessTargetLufs());
+
+                auto payload = std::make_unique<juce::DynamicObject>();
+                payload->setProperty("buses", juce::var(busesObj.release()));
+                v2Events.push_back(serialiseV2Event("loudness", "internal", juce::var(payload.release())));
+            }
+        }
+
+        // 4. "system" telemetry every 1 s (CTRL 4.6)
+        if (forcePeriodic || systemTelemetryEnabled_.load(std::memory_order_relaxed))
+        {
+            bool due = forcePeriodic;
+            if (!due)
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                if (nowMs - lastSystemTimeMs_ >= 1000u)
+                {
+                    lastSystemTimeMs_ = nowMs;
+                    due = true;
+                }
+            }
+            if (due)
+            {
+                engine_.getSnapshotEngine().drainEventsNonRt();
+                const auto& stats = engine_.getPerformanceStats();
+                const auto recallStats = engine_.getSnapshotEngine().getRecallLatencySummary();
+                const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
+                const double sr = engine_.getCurrentSampleRate();
+                const int pdcSamples = engine_.getCompensatedLatencySamples();
+                const double pdcMs = (sr > 0.0) ? (static_cast<double>(pdcSamples) * 1000.0 / sr) : 0.0;
+                const double blockMs = engine_.getDspBlockMs();
+                const double outEstMs = engine_.getEstimatedOutputLatencyMs();
+
+                auto latObj = std::make_unique<juce::DynamicObject>();
+                latObj->setProperty("dspBlockMs", blockMs);
+                latObj->setProperty("outputEstimatedMs", outEstMs);
+                latObj->setProperty("pluginPdcMs", pdcMs);
+                latObj->setProperty("totalInputToOutputMs", blockMs + outEstMs + pdcMs);
+
+                auto sysObj = std::make_unique<juce::DynamicObject>();
+                sysObj->setProperty("sampleRate", sr);
+                sysObj->setProperty("blockSize", engine_.getCurrentBlockSize());
+                sysObj->setProperty("dspLoadPercent", static_cast<double>(stats.currentLoadPercent.load(std::memory_order_relaxed)));
+                sysObj->setProperty("xrunCount", static_cast<juce::int64>(stats.deadlineMissCount.load(std::memory_order_relaxed)));
+                sysObj->setProperty("latency", juce::var(latObj.release()));
+                sysObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
+                sysObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
+
+                if (extraProvider)
+                {
+                    const auto extra = extraProvider();
+                    if (auto* eObj = extra.getDynamicObject())
+                    {
+                        for (const auto& prop : eObj->getProperties())
+                            sysObj->setProperty(prop.name, prop.value);
+                    }
+                }
+
+                v2Events.push_back(serialiseV2Event("system", "internal", juce::var(sysObj.release())));
+            }
+        }
+
+        if (!v2Events.empty())
+        {
+            std::lock_guard<std::recursive_mutex> lock(listenersMutex_);
+            for (auto* l : listeners_)
+            {
+                if (l != nullptr)
+                    l->onV2Events(v2Events);
+            }
+        }
+
+        return v2Events;
+    }
+
     juce::String StateObserver::pollMeters()
     {
         auto metersJson = makeMetersEventJson(engine_);
+        std::lock_guard<std::recursive_mutex> lock(listenersMutex_);
         for (auto* l : listeners_)
         {
             if (l != nullptr)
@@ -73,26 +341,61 @@ namespace dsd::control
 
     juce::String StateObserver::getFullSyncJson() const
     {
+        std::lock_guard<std::mutex> lock(stateMutex_);
         return makeSyncJson(lastSnapshot_);
     }
 
     juce::var StateObserver::getFullSyncVar() const
     {
+        std::lock_guard<std::mutex> lock(stateMutex_);
         return makeSyncVar(lastSnapshot_);
     }
 
-    void StateObserver::timerCallback()
+    MixerStateSnapshot StateObserver::getLastSnapshot() const
     {
-        pollState();
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return lastSnapshot_;
+    }
 
-        if (meteringEnabled_)
+    void StateObserver::runLoop()
+    {
+        for (;;)
         {
-            const auto now = juce::Time::getMillisecondCounter();
-            if (now - lastMeterTimeMs_ >= static_cast<juce::uint32>(meterIntervalMs_))
+            pollState();
+            pollV2Events(false);
+
+            if (meteringEnabled_.load(std::memory_order_relaxed))
             {
-                lastMeterTimeMs_ = now;
-                pollMeters();
+                const auto now = juce::Time::getMillisecondCounter();
+                const auto intervalMs = static_cast<juce::uint32>(
+                    std::max(DSDCP_METER_MIN_INTERVAL_MS, meterIntervalMs_.load(std::memory_order_relaxed)));
+
+                bool due = false;
+                {
+                    std::lock_guard<std::mutex> lock(stateMutex_);
+                    if (now - lastMeterTimeMs_ >= intervalMs)
+                    {
+                        lastMeterTimeMs_ = now;
+                        due = true;
+                    }
+                }
+                if (due)
+                    pollMeters();
             }
+
+            std::unique_lock<std::mutex> lock(threadMutex_);
+            if (!running_)
+                break;
+
+            const int hz = std::max(1, timerHz_.load(std::memory_order_relaxed));
+            const auto period = std::chrono::milliseconds(std::max(1, 1000 / hz));
+            wakeCv_.wait_for(lock, period, [this]()
+            {
+                return !running_ || immediatePollRequested_;
+            });
+            immediatePollRequested_ = false;
+            if (!running_)
+                break;
         }
     }
 

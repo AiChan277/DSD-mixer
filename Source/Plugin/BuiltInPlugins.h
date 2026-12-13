@@ -1,7 +1,9 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 
 namespace dsd
@@ -57,12 +59,29 @@ namespace dsd
         void setParameterValue(const juce::String& paramId, float value);
         float getParameterValue(const juce::String& paramId) const;
 
+        // Wait-free / allocation-free real-time parameter write (safe on audio thread).
+        bool setRawParameterAtomic(const char* paramId, float value) noexcept;
+        void syncRtParametersToValueTree();
+
     protected:
         float param(const juce::String& id) const noexcept;
 
         juce::AudioProcessorValueTreeState parameters;
 
     private:
+        struct RtRawParamEntry
+        {
+            std::string id;
+            std::atomic<float>* rawValue{nullptr};
+            juce::RangedAudioParameter* paramObj{nullptr};
+            float minValue{0.0f};
+            float maxValue{1.0f};
+        };
+
+        std::array<RtRawParamEntry, 16> rtRawParams{};
+        int numRtRawParams{0};
+        std::atomic<uint32_t> rtDirtyMask{0};
+
         juce::String processorName;
         juce::String processorIdentifier;
     };

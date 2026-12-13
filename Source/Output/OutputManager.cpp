@@ -59,22 +59,36 @@ namespace dsd
         }
     }
 
-    void OutputManager::writeToDeviceOutputs(float* const* outputChannelData, int numOutputChannels, int numSamples)
+    void OutputManager::reclaimRetiredSinks()
     {
-        if (outputChannelData == nullptr || numOutputChannels <= 0)
+        for (auto& out : outputs)
+        {
+            if (out != nullptr)
+                out->reclaimRetiredSinks();
+        }
+    }
+
+    void OutputManager::writeToDeviceOutputs(float* const* outputChannelData,
+                                             int numOutputChannels,
+                                             int numSamples,
+                                             int sampleOffset)
+    {
+        if (outputChannelData == nullptr || numOutputChannels <= 0 || numSamples <= 0 || sampleOffset < 0)
             return;
 
         // Clear output hardware buffers first
         for (int ch = 0; ch < numOutputChannels; ++ch)
         {
             if (outputChannelData[ch] != nullptr)
-                std::fill_n(outputChannelData[ch], numSamples, 0.0f);
+                std::fill_n(outputChannelData[ch] + sampleOffset, numSamples, 0.0f);
         }
 
-        // Sum active output buses to physical device channels based on channel offset
+        // Sum output buses to physical device channels based on channel offset.
+        // OutputBus::processBlock fades mute over 3 ms and zeroes busBuffer once settled,
+        // so keeping muted buses in the sum avoids a hard sample-0 cut on primary hardware outs.
         for (const auto& out : outputs)
         {
-            if (out == nullptr || out->getMute())
+            if (out == nullptr)
                 continue;
 
             const int offset = out->getDeviceChannelOffset();
@@ -82,21 +96,26 @@ namespace dsd
                 continue;
 
             const auto& buf = out->getBuffer();
+            const int safeSamples = std::min(numSamples, buf.getNumSamples());
+            if (safeSamples <= 0)
+                continue;
 
             // Left
             if (offset < numOutputChannels && outputChannelData[offset] != nullptr)
             {
                 const float* srcL = buf.getReadPointer(0);
-                for (int i = 0; i < numSamples; ++i)
-                    outputChannelData[offset][i] += srcL[i];
+                float* dstL = outputChannelData[offset] + sampleOffset;
+                for (int i = 0; i < safeSamples; ++i)
+                    dstL[i] += srcL[i];
             }
 
             // Right
             if (offset + 1 < numOutputChannels && outputChannelData[offset + 1] != nullptr)
             {
                 const float* srcR = buf.getReadPointer(1);
-                for (int i = 0; i < numSamples; ++i)
-                    outputChannelData[offset + 1][i] += srcR[i];
+                float* dstR = outputChannelData[offset + 1] + sampleOffset;
+                for (int i = 0; i < safeSamples; ++i)
+                    dstR[i] += srcR[i];
             }
         }
 
@@ -105,7 +124,7 @@ namespace dsd
         {
             if (outputChannelData[ch] != nullptr)
             {
-                float* p = outputChannelData[ch];
+                float* p = outputChannelData[ch] + sampleOffset;
                 for (int i = 0; i < numSamples; ++i)
                 {
                     const float x = p[i];

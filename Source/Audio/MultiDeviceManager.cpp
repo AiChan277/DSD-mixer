@@ -559,7 +559,9 @@ namespace dsd
 
         if (selectionName.containsIgnoreCase("Sine Wave") || selectionName.containsIgnoreCase("1 kHz"))
         {
-            return std::make_unique<SineInputSource>(440.0f);
+            auto s = std::make_unique<SineInputSource>(1000.0f);
+            s->setEnabled(true);
+            return s;
         }
 
         if (selectionName.containsIgnoreCase("Noise"))

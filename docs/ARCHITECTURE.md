@@ -39,7 +39,7 @@ The known defects of v1.2 are owned by [`COMPATIBILITY.md`](COMPATIBILITY.md).
 |---|---|
 | RT-1 | Audio-thread and DSP-worker code never allocates, frees, locks a mutex, waits on a condition, does I/O, logs, or calls into the message thread. |
 | RT-2 | Shared structures are published by pointer swap (RCU): the writer builds a new immutable object off the audio thread, swaps an atomic pointer, and frees the old object only after the audio thread has passed an epoch boundary (`EpochReclaimer`, section 4). |
-| RT-3 | Every value change that is audible is ramped: gains linear over the parameter's ramp time; switches (PAD, polarity, mono, HPF on/off, ON/OFF, mute, source change, route on/off) crossfade over 2 to 5 ms. No hard per-sample switching. |
+| RT-3 | Every value change that is audible is ramped: gains linear over the parameter's ramp time; switches (PAD, polarity, mono, HPF on/off, ON/OFF, mute, source change, route on/off) crossfade over 3 ms (2 to 5 ms permitted; 3 ms default for switches). No hard per-sample switching. Click metric: on a 1 kHz -6 dBFS sine at 48 kHz, the maximum absolute sample-to-sample difference across any transition must remain strictly below 1.5x the steady-state maximum. |
 | RT-4 | No block-size dependence in results: meters, ramps, delays and ballistics are defined in seconds and produce the same values at 64, 128, 256 and 512 samples (test required). |
 | RT-5 | Silence is still written: a muted or empty output keeps feeding its device sink so FIFOs and drift tracking stay stable. |
 | RT-6 | Queues into the audio thread are bounded SPSC or MPSC rings with a fixed capacity; overflow is counted and reported, never blocks. |
@@ -189,6 +189,7 @@ bar and sent to remote clients (SPEC_CONTROL_PROTOCOLS section 4.6).
 | Session `.dsd` | JSON, `"schema": 2`, graph + parameter values + presets | v1.2 sessions load through `SessionMigrator` (COMPATIBILITY section 5) |
 | `%APPDATA%\DSDMixer\scenes.json` | becomes presets inside the session plus a global preset library | migrated on first start; the original kept as `scenes.v1.json` |
 | `%APPDATA%\DSDMixer\RoutingPresets\*.dsdroute` | imported as routing-only presets | kept read-only |
+| `%APPDATA%\DSDMixer\DSDMixer.settings` | JUCE XML properties (`startRemoteServerAuto`, `remoteServerPort`, `minimizeToTray`, `captureLatencyMode`, explicit `audioDeviceSetup` XML) | read as-is (COMPATIBILITY section 5); explicit `audioDeviceSetup` is persisted when changed in Audio Device Setup or on clean exit; when `audioDeviceSetup` is absent (fresh install or v1.2 settings without it), device setup is not locked in settings and defaults to 128 samples if supported else the smallest supported size >= 128 (section 9.3) |
 | Autosave | `%APPDATA%\DSDMixer\autosave\` every 30 s and on exit | restore offered after a crash |
 
 ## 11. Test strategy
@@ -247,8 +248,11 @@ The engine is fully usable without the UI: the web client and every remote proto
   remote-only mode.
 - Remote-only mode: tray icon shows the state, tray menu offers "Open UI" and the web client address;
   the event log records why. Audio, presets and all remote protocols continue unchanged.
-- `DSD Mixer.exe --remote-only` starts directly in that mode; `--ui=juce` keeps the legacy JUCE window
-  until M5 removes it.
+- `DSD Mixer.exe --remote-only` starts directly in that mode: starts the engine, DSDCP server, OSC
+  server (loopback by default per CTRL CP-4), and system tray without creating the main window; the
+  tray "Open UI" action opens the window lazily on demand. Automation / test launches may combine
+  `--remote-only` with `--port=<N>`, `--osc-port=<N>`, `--bind=<ip>`, and `--pin=<pin>`.
+  `--ui=juce` keeps the legacy JUCE window until M5 removes it.
 - A UI of a different protocol major version is refused; the tray says "UI version mismatch".
 - Hot UI restart: replacing `dsd-mixer-ui.exe` and choosing "Restart UI" in the tray reloads it without
   touching audio.

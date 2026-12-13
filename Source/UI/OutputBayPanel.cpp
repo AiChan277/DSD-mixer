@@ -3,7 +3,7 @@
 
 namespace dsd
 {
-    OutputBayPanel::OutputBayPanel(OutputManager& outManager, juce::AudioDeviceManager& deviceManager)
+    OutputBayPanel::OutputBayPanel(OutputManager& outManager, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore)
         : outputManagerRef(outManager), devMgrRef(deviceManager)
     {
         const int numOutputs = outputManagerRef.getNumOutputs();
@@ -11,7 +11,7 @@ namespace dsd
         {
             if (auto* out = outputManagerRef.getOutput(i))
             {
-                auto strip = std::make_unique<OutputBayStrip>(*out, devMgrRef);
+                auto strip = std::make_unique<OutputBayStrip>(*out, devMgrRef, paramStore);
                 addAndMakeVisible(strip.get());
                 outputStrips.push_back(std::move(strip));
             }

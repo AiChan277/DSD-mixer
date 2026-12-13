@@ -1,12 +1,13 @@
 #include "UI/OutputBayStrip.h"
 #include "UI/DSDLookAndFeel.h"
 #include "Audio/MultiDeviceManager.h"
+#include "Params/ParamStore.h"
 #include <cmath>
 
 namespace dsd
 {
-    OutputBayStrip::OutputBayStrip(OutputBus& bus, juce::AudioDeviceManager& deviceManager)
-        : outputBusRef(bus), devMgrRef(deviceManager), stereoMeter(true, false)
+    OutputBayStrip::OutputBayStrip(OutputBus& bus, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore)
+        : outputBusRef(bus), devMgrRef(deviceManager), paramStoreRef(paramStore), stereoMeter(true, false)
     {
         // 1. Output Device selector dropdown (aligns with ChannelStrip input selector)
         outputDeviceSelector.setTextWhenNothingSelected("None");
@@ -44,7 +45,11 @@ namespace dsd
         busNameLabel.setTooltip("Click to rename output bus");
         busNameLabel.onTextChange = [this]()
         {
-            outputBusRef.setName(busNameLabel.getText().toStdString());
+            const std::string txt = busNameLabel.getText().toStdString();
+            if (paramStoreRef != nullptr)
+                writeStringParam("name", txt);
+            else
+                outputBusRef.setName(txt);
         };
         addAndMakeVisible(busNameLabel);
 
@@ -77,7 +82,10 @@ namespace dsd
         fader.setValue(outputBusRef.getFaderDb(), juce::dontSendNotification);
         fader.setOnValueChanged([this](float db)
         {
-            outputBusRef.setFaderDb(db);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("fader", db);
+            else
+                outputBusRef.setFaderDb(db);
             updateGainReadout(db);
         });
         addAndMakeVisible(fader);
@@ -221,6 +229,30 @@ namespace dsd
         }
     }
 
+    void OutputBayStrip::writeFloatParam(const char* suffix, float value) noexcept
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "out." + std::to_string(outputBusRef.getBusID()) + "." + suffix;
+        paramStoreRef->setFloatById(id, value, ParamWriteSource::UI);
+    }
+
+    void OutputBayStrip::writeBoolParam(const char* suffix, bool value) noexcept
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "out." + std::to_string(outputBusRef.getBusID()) + "." + suffix;
+        paramStoreRef->setBoolById(id, value, ParamWriteSource::UI);
+    }
+
+    void OutputBayStrip::writeStringParam(const char* suffix, const std::string& value)
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "out." + std::to_string(outputBusRef.getBusID()) + "." + suffix;
+        paramStoreRef->setStringById(id, value, ParamWriteSource::UI);
+    }
+
     void OutputBayStrip::setupButtons()
     {
         // MUTE button: uses supplied OnButton.png / OffButton.png
@@ -229,7 +261,10 @@ namespace dsd
         muteBtn.setTooltip("MUTE: Mutes output bus audio");
         muteBtn.onToggled = [this](bool state)
         {
-            outputBusRef.setMute(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("mute", state);
+            else
+                outputBusRef.setMute(state);
         };
         addAndMakeVisible(muteBtn);
 
@@ -239,7 +274,10 @@ namespace dsd
         monitorBtn.setTooltip("MON: Monitor Listen Destination (Receives Direct Monitor / PFL from input channels)");
         monitorBtn.onToggled = [this](bool state)
         {
-            outputBusRef.setMonitor(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("monitor", state);
+            else
+                outputBusRef.setMonitor(state);
             updateBusStatusLabel();
         };
         addAndMakeVisible(monitorBtn);
