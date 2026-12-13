@@ -6085,6 +6085,188 @@ void testPresetManagerModesScopeSafeAndMigrationM302()
     std::cout << "[PASS] M3-02 PresetManager verified (4 modes, roles, scope/safe, modified dot, 8-slot migration, duplicate trigger)." << std::endl;
 }
 
+static bool findLiveVirtualCablePair(dsd::MultiDeviceManager& mdm,
+                                     dsd::WasapiBackendMode mode,
+                                     juce::String& outRenderDev,
+                                     juce::String& outCaptureDev)
+{
+    const auto ins = mdm.getAvailableInputDevices(mode);
+    const auto outs = mdm.getAvailableOutputDevices(mode);
+
+    auto findContaining = [](const juce::StringArray& list, const juce::String& needle) -> juce::String
+    {
+        for (const auto& s : list)
+            if (s.containsIgnoreCase(needle))
+                return s;
+        return {};
+    };
+
+    // 1. VB-Audio Virtual Cable ("CABLE Input" -> "CABLE Output")
+    {
+        const auto o = findContaining(outs, "CABLE Input");
+        const auto i = findContaining(ins, "CABLE Output");
+        if (o.isNotEmpty() && i.isNotEmpty())
+        {
+            outRenderDev = o;
+            outCaptureDev = i;
+            return true;
+        }
+    }
+
+    // 2. Virtual Audio Cable ("Line 1 (Virtual Audio Cable)")
+    {
+        const auto o = findContaining(outs, "Virtual Audio Cable");
+        const auto i = findContaining(ins, "Virtual Audio Cable");
+        if (o.isNotEmpty() && i.isNotEmpty())
+        {
+            outRenderDev = o;
+            outCaptureDev = i;
+            return true;
+        }
+    }
+
+    // 3. VB-Audio Voicemeeter VAIO
+    {
+        const auto o = findContaining(outs, "VoiceMeeter Input");
+        const auto i = findContaining(ins, "VoiceMeeter Output");
+        if (o.isNotEmpty() && i.isNotEmpty())
+        {
+            outRenderDev = o;
+            outCaptureDev = i;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void runLiveVirtualCableBridgeTransfer(dsd::MultiDeviceManager& mdm,
+                                              dsd::WasapiBackendMode mode,
+                                              const juce::String& renderDev,
+                                              const juce::String& captureDev)
+{
+    auto sinkBase = mdm.createOutputSinkFor(renderDev, mode, dsd::DEFAULT_BUFFER_SIZE, false);
+    auto srcBaseRaw = mdm.createInputSourceFor(captureDev, mode, dsd::DEFAULT_BUFFER_SIZE, false);
+    auto* srcWin = dynamic_cast<dsd::WindowsDeviceInputSource*>(srcBaseRaw.get());
+    CHECK(sinkBase != nullptr && sinkBase->isStreaming());
+    CHECK(srcWin != nullptr && srcWin->isStreaming());
+    if (sinkBase == nullptr || srcWin == nullptr)
+        return;
+
+    CHECK(sinkBase->getActualMode() == mode);
+    CHECK(srcWin->getActualMode() == mode);
+
+    sinkBase->prepare(dsd::DEFAULT_SAMPLE_RATE, dsd::DEFAULT_BUFFER_SIZE);
+    srcWin->prepare(dsd::DEFAULT_SAMPLE_RATE, dsd::DEFAULT_BUFFER_SIZE);
+
+    juce::AudioBuffer<float> txBuf(2, dsd::DEFAULT_BUFFER_SIZE);
+    juce::AudioBuffer<float> rxBuf(2, dsd::DEFAULT_BUFFER_SIZE);
+    juce::AudioBuffer<float> dummyDev(2, dsd::DEFAULT_BUFFER_SIZE);
+    dummyDev.clear();
+
+    double phase = 0.0;
+    const double phaseInc = 2.0 * 3.14159265358979323846 * 1000.0 / dsd::DEFAULT_SAMPLE_RATE;
+
+    float maxCapturedPeak = 0.0f;
+    uint64_t underrunsAfterPrime = 0;
+
+    // Run ~1.2 s (450 x 128-sample blocks = 2.667 ms each, QPC paced cleanly against Windows timer jitter)
+    constexpr int kBlocks = 450;
+    const int64_t freq = juce::Time::getHighResolutionTicksPerSecond();
+    const int64_t periodTicks = (freq * dsd::DEFAULT_BUFFER_SIZE) / 48000LL;
+    int64_t nextTick = juce::Time::getHighResolutionTicks() + periodTicks;
+
+    for (int b = 0; b < kBlocks; ++b)
+    {
+        for (int s = 0; s < dsd::DEFAULT_BUFFER_SIZE; ++s)
+        {
+            const float sample = 0.25f * static_cast<float>(std::sin(phase));
+            phase += phaseInc;
+            txBuf.setSample(0, s, sample);
+            txBuf.setSample(1, s, sample);
+        }
+
+        sinkBase->writeBlock(txBuf, dsd::DEFAULT_BUFFER_SIZE);
+        rxBuf.clear();
+        srcWin->readBlock(rxBuf, dummyDev, dsd::DEFAULT_BUFFER_SIZE);
+
+        if (b > 120)
+        {
+            const float mag = rxBuf.getMagnitude(0, 0, dsd::DEFAULT_BUFFER_SIZE);
+            maxCapturedPeak = (std::max)(maxCapturedPeak, mag);
+        }
+        if (b == 120)
+            underrunsAfterPrime = sinkBase->getFifo().getUnderrunCount() + srcWin->getFifo().getUnderrunCount();
+
+        while (juce::Time::getHighResolutionTicks() < nextTick)
+            std::this_thread::yield();
+        nextTick += periodTicks;
+        const int64_t now = juce::Time::getHighResolutionTicks();
+        if (nextTick < now - periodTicks * 4)
+            nextTick = now + periodTicks;
+    }
+
+    const uint64_t endUnderruns = (sinkBase->getFifo().getUnderrunCount() + srcWin->getFifo().getUnderrunCount()) - underrunsAfterPrime;
+    const double srcPpm = srcWin->getFifo().getCorrectionPpm();
+    const double sinkPpm = sinkBase->getFifo().getCorrectionPpm();
+
+    std::cout << "  [" << dsd::wasapiBackendModeToString(mode) << "] "
+              << renderDev.toStdString() << " (buf=" << sinkBase->getDeviceBufferSizeSamples()
+              << " smp, lat=" << sinkBase->getDeviceLatencySamples() << ") -> "
+              << captureDev.toStdString() << " (buf=" << srcWin->getDeviceBufferSizeSamples()
+              << " smp, lat=" << srcWin->getDeviceLatencySamples() << "): rxPeak="
+              << maxCapturedPeak << ", drift=(" << sinkPpm << ", " << srcPpm
+              << ") ppm, steadyUnderruns=" << endUnderruns << std::endl;
+
+    CHECK(maxCapturedPeak > 0.05f);
+    CHECK(std::abs(srcPpm) < 2000.0 && std::abs(sinkPpm) < 2000.0);
+    CHECK(endUnderruns <= 2);
+
+    srcWin->releaseResources();
+    sinkBase->releaseResources();
+}
+
+void testM401WasapiExclusiveAndIAudioClient3VirtualCable()
+{
+    std::cout << "[TEST] M4-01 WASAPI Exclusive & IAudioClient3 Low Latency secondary bridges + virtual cable..." << std::endl;
+
+    // 1. Metadata & selection string parsing checks
+    CHECK(std::string(dsd::wasapiBackendModeToJuceTypeName(dsd::WasapiBackendMode::Shared)) == "Windows Audio");
+    CHECK(std::string(dsd::wasapiBackendModeToJuceTypeName(dsd::WasapiBackendMode::LowLatency)) == "Windows Audio (Low Latency Mode)");
+    CHECK(std::string(dsd::wasapiBackendModeToJuceTypeName(dsd::WasapiBackendMode::Exclusive)) == "Windows Audio (Exclusive Mode)");
+    {
+        juce::String parsedName;
+        dsd::WasapiBackendMode parsedMode = dsd::WasapiBackendMode::Shared;
+        dsd::MultiDeviceManager::parseDeviceSelection("CABLE Input [Exclusive]", dsd::WasapiBackendMode::Shared, parsedName, parsedMode);
+        CHECK(parsedName == "CABLE Input" && parsedMode == dsd::WasapiBackendMode::Exclusive);
+
+        dsd::MultiDeviceManager::parseDeviceSelection("CABLE Input [Low Latency]", dsd::WasapiBackendMode::Shared, parsedName, parsedMode);
+        CHECK(parsedName == "CABLE Input" && parsedMode == dsd::WasapiBackendMode::LowLatency);
+    }
+
+    auto& mdm = dsd::MultiDeviceManager::getInstance();
+
+    // 2. Live virtual cable test in LowLatency (IAudioClient3 periods)
+    {
+        juce::String rDev, cDev;
+        const bool found = findLiveVirtualCablePair(mdm, dsd::WasapiBackendMode::LowLatency, rDev, cDev);
+        CHECK(found);
+        if (found)
+            runLiveVirtualCableBridgeTransfer(mdm, dsd::WasapiBackendMode::LowLatency, rDev, cDev);
+    }
+
+    // 3. Live virtual cable test in Exclusive mode (AUDCLNT_SHAREMODE_EXCLUSIVE)
+    {
+        juce::String rDev, cDev;
+        const bool found = findLiveVirtualCablePair(mdm, dsd::WasapiBackendMode::Exclusive, rDev, cDev);
+        CHECK(found);
+        if (found)
+            runLiveVirtualCableBridgeTransfer(mdm, dsd::WasapiBackendMode::Exclusive, rDev, cDev);
+    }
+
+    std::cout << "[PASS] M4-01 WASAPI Exclusive and IAudioClient3 Low Latency live virtual cable tests passed." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -6156,6 +6338,7 @@ int main()
     testAudioEngineOversizeBlockChunksNoAudioThreadSetSize();
     testEngineOwnedHousekeepingWithoutMainView();
     testPresetManagerModesScopeSafeAndMigrationM302();
+    testM401WasapiExclusiveAndIAudioClient3VirtualCable();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

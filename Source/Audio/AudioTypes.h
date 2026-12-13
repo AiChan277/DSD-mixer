@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <string>
 #include <algorithm>
@@ -127,6 +128,50 @@ namespace dsd
     inline bool isAudioProcessingThread() noexcept
     {
         return detail::tlsAudioThreadDepth > 0;
+    }
+
+    enum class WasapiBackendMode : uint8_t
+    {
+        Shared = 0,
+        LowLatency = 1, // WASAPI shared low-latency IAudioClient3 periods
+        Exclusive = 2   // WASAPI event-driven exclusive mode
+    };
+
+    inline const char* wasapiBackendModeToJuceTypeName(WasapiBackendMode mode) noexcept
+    {
+        switch (mode)
+        {
+            case WasapiBackendMode::LowLatency: return "Windows Audio (Low Latency Mode)";
+            case WasapiBackendMode::Exclusive:  return "Windows Audio (Exclusive Mode)";
+            case WasapiBackendMode::Shared:
+            default:                            return "Windows Audio";
+        }
+    }
+
+    inline const char* wasapiBackendModeToString(WasapiBackendMode mode) noexcept
+    {
+        switch (mode)
+        {
+            case WasapiBackendMode::LowLatency: return "low_latency";
+            case WasapiBackendMode::Exclusive:  return "exclusive";
+            case WasapiBackendMode::Shared:
+            default:                            return "shared";
+        }
+    }
+
+    inline WasapiBackendMode wasapiBackendModeFromString(const std::string& raw) noexcept
+    {
+        std::string s;
+        s.reserve(raw.size());
+        for (char c : raw)
+            s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+
+        if (s == "exclusive" || s == "wasapi_exclusive" || s == "windows audio (exclusive mode)")
+            return WasapiBackendMode::Exclusive;
+        if (s == "low_latency" || s == "lowlatency" || s == "iaclient3" || s == "iaudioclient3"
+            || s == "windows audio (low latency mode)")
+            return WasapiBackendMode::LowLatency;
+        return WasapiBackendMode::Shared;
     }
 
 } // namespace dsd

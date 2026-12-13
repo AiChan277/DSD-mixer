@@ -241,6 +241,66 @@ namespace dsd
         return DEFAULT_BUFFER_SIZE;
     }
 
+    int AudioDeviceManager::getPrimaryInputLatencySamples() const
+    {
+        if (auto* device = juceDeviceManager.getCurrentAudioDevice())
+            return std::max(0, device->getInputLatencyInSamples());
+        return 0;
+    }
+
+    int AudioDeviceManager::getPrimaryOutputLatencySamples() const
+    {
+        if (auto* device = juceDeviceManager.getCurrentAudioDevice())
+            return std::max(0, device->getOutputLatencyInSamples());
+        return DEFAULT_BUFFER_SIZE;
+    }
+
+    WasapiBackendMode AudioDeviceManager::getCurrentBackendMode() const
+    {
+        return wasapiBackendModeFromString(juceDeviceManager.getCurrentAudioDeviceType().toStdString());
+    }
+
+    std::string AudioDeviceManager::getCurrentBackendTypeName() const
+    {
+        return juceDeviceManager.getCurrentAudioDeviceType().toStdString();
+    }
+
+    bool AudioDeviceManager::setBackendMode(WasapiBackendMode mode, int preferredBufferSize)
+    {
+        const juce::String targetType(wasapiBackendModeToJuceTypeName(mode));
+        bool hasType = false;
+        for (auto* t : juceDeviceManager.getAvailableDeviceTypes())
+        {
+            if (t != nullptr && t->getTypeName() == targetType)
+            {
+                hasType = true;
+                break;
+            }
+        }
+        if (!hasType)
+            return false;
+
+        auto setup = juceDeviceManager.getAudioDeviceSetup();
+        if (preferredBufferSize > 0)
+            setup.bufferSize = preferredBufferSize;
+
+        juceDeviceManager.setCurrentAudioDeviceType(targetType, true);
+        if (auto* dev = juceDeviceManager.getCurrentAudioDevice())
+        {
+            const int chosen = selectPreferredDefaultBufferSize(
+                dev->getAvailableBufferSizes(),
+                preferredBufferSize > 0 ? preferredBufferSize : DEFAULT_BUFFER_SIZE);
+            if (chosen > 0 && dev->getCurrentBufferSizeSamples() != chosen)
+            {
+                setup = juceDeviceManager.getAudioDeviceSetup();
+                setup.bufferSize = chosen;
+                juceDeviceManager.setAudioDeviceSetup(setup, true);
+            }
+            return true;
+        }
+        return false;
+    }
+
     std::string AudioDeviceManager::getCurrentOutputDeviceName() const
     {
         if (auto* device = juceDeviceManager.getCurrentAudioDevice())

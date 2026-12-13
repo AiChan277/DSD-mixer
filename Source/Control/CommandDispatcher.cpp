@@ -11,6 +11,7 @@
 #include "Plugin/PluginRack.h"
 #include "Plugin/BuiltInPlugins.h"
 #include "Audio/AudioInputSource.h"
+#include "Audio/MultiDeviceManager.h"
 #include "Audio/WindowAudioCapture.h"
 #include <algorithm>
 #include <cctype>
@@ -1313,6 +1314,23 @@ namespace dsd::control
 
         if (kind == "device" || kind == "hardware")
         {
+            const bool isSecondaryDevice = !src.hasProperty("left") && src.hasProperty("deviceName") && src["deviceName"].isString();
+            if (isSecondaryDevice)
+            {
+                const juce::String devName = src["deviceName"].toString();
+                const WasapiBackendMode mode = (src.hasProperty("mode") && src["mode"].isString())
+                    ? wasapiBackendModeFromString(src["mode"].toString().toStdString())
+                    : MultiDeviceManager::getInstance().getDefaultSecondaryBackendMode();
+                const int prefBuf = src.hasProperty("bufferSize") ? static_cast<int>(src["bufferSize"]) : 0;
+                const bool allowFallback = src.hasProperty("allowFallback") ? static_cast<bool>(src["allowFallback"]) : true;
+                auto secSrc = MultiDeviceManager::getInstance().createInputSourceFor(devName, mode, prefBuf, allowFallback);
+                ch->setPendingAppCaptureExe("");
+                ch->setInputDeviceName(devName.toStdString());
+                ch->setInputChannelIndex(-1);
+                ch->setInputSource(std::move(secSrc));
+                return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+            }
+
             const int left = src.hasProperty("left") ? static_cast<int>(src["left"]) : 0;
             const int right = src.hasProperty("right") ? static_cast<int>(src["right"]) : (left + 1);
             const std::string devName = (src.hasProperty("deviceName") && src["deviceName"].isString())

@@ -147,7 +147,7 @@ report.
 
 ## M4 Audio backends and latency (ADR-0004)
 
-- [ ] **M4-01 WASAPI exclusive for secondary devices, IAudioClient3 periods** (ARCH 8). Accept: live test
+- [x] **M4-01 WASAPI exclusive for secondary devices, IAudioClient3 periods** (ARCH 8). Accept: live test
   through a virtual cable in both modes; drift handling unchanged.
 - [ ] **M4-02 ASIO for the primary device** (ADR-0004). Owner-gated (STATUS D-2). Accept: ASIO device
   selectable, live test with the owner's interface.

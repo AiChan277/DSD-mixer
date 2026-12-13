@@ -72,6 +72,13 @@ namespace dsd
 
         bool hasDedicatedSink() const noexcept;
 
+        template <typename Fn>
+        void withOutputSink(Fn&& fn) const
+        {
+            EpochReclaimer::ReaderGuard readerGuard(sinkReclaimer);
+            fn(activeSink.load(std::memory_order_seq_cst));
+        }
+
     private:
         BusID busID;
         std::string name;

@@ -34,8 +34,14 @@ namespace dsd
 
         double getCurrentSampleRate() const;
         int getCurrentBufferSize() const;
+        int getPrimaryInputLatencySamples() const;
+        int getPrimaryOutputLatencySamples() const;
         std::string getCurrentOutputDeviceName() const;
         std::string getCurrentInputDeviceName() const;
+
+        WasapiBackendMode getCurrentBackendMode() const;
+        std::string getCurrentBackendTypeName() const;
+        bool setBackendMode(WasapiBackendMode mode, int preferredBufferSize = DEFAULT_BUFFER_SIZE);
 
     private:
         juce::AudioDeviceManager juceDeviceManager;

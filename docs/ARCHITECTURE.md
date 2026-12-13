@@ -140,13 +140,14 @@ Policy (what a preset contains, recall-safe, built-in modes) is owned by
 
 | Backend | v2 | Notes |
 |---|---|---|
-| WASAPI shared | yes | default; IAudioClient3 low-latency period where the driver supports it |
-| WASAPI exclusive | yes, primary and secondary | per device choice |
+| WASAPI shared | yes | default; `IAudioClient3` low-latency period (`Windows Audio (Low Latency Mode)`) supported for primary and secondary bridges where driver supports it |
+| WASAPI exclusive | yes, primary and secondary | per device choice (`Windows Audio (Exclusive Mode)`); secondary bridges negotiate matching sample rate + preferred buffer period with optional Shared fallback |
 | ASIO | yes, primary only | ADR-0004: Steinberg ASIO SDK under its proprietary licence, never the GPL option |
 | DSD Virtual Device | yes | SPEC_VIRTUAL_DEVICE; clocked by the engine |
 
 The primary device clocks the engine. Secondary devices and app captures go through
-`AdaptiveResamplingFifo`. The engine reports its full latency per path (section 9.2).
+`AdaptiveResamplingFifo` (unchanged across shared, `IAudioClient3` low-latency, and exclusive modes).
+The engine reports its full latency per path (section 9.2).
 
 ## 9. Latency and performance
 

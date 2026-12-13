@@ -1,4 +1,5 @@
 #include "Audio/MultiDeviceManager.h"
+#include "Audio/AudioDeviceManager.h"
 #include <iostream>
 #include <algorithm>
 #include <cmath>
@@ -16,14 +17,150 @@ namespace dsd
                 return -0.988f + 0.0119f * std::tanh((x + 0.988f) / 0.0119f);
             return x;
         }
+
+        struct BridgeOpenResult
+        {
+            std::unique_ptr<juce::AudioIODevice> device;
+            WasapiBackendMode actualMode{WasapiBackendMode::Shared};
+            double deviceRate{DEFAULT_SAMPLE_RATE};
+            int deviceBufferSize{0};
+            int deviceLatencySamples{0};
+            bool fallbackUsed{false};
+        };
+
+        bool tryOpenWithType(juce::AudioIODeviceType* type,
+                             const juce::String& devName,
+                             bool isInput,
+                             WasapiBackendMode mode,
+                             double targetEngineRate,
+                             int requestedBufSize,
+                             BridgeOpenResult& out)
+        {
+            if (type == nullptr || devName.isEmpty() || devName == "None")
+                return false;
+
+            try
+            {
+                type->scanForDevices();
+                std::unique_ptr<juce::AudioIODevice> dev(
+                    isInput ? type->createDevice(juce::String(), devName)
+                            : type->createDevice(devName, juce::String()));
+                if (dev == nullptr)
+                    return false;
+
+                juce::BigInteger inChans;
+                juce::BigInteger outChans;
+                if (isInput)
+                {
+                    auto defLayout = dev->getDefaultInputChannels();
+                    if (defLayout.has_value())
+                        inChans = defLayout.value();
+                    else
+                        inChans.setRange(0, 2, true);
+                }
+                else
+                {
+                    auto defLayout = dev->getDefaultOutputChannels();
+                    if (defLayout.has_value())
+                        outChans = defLayout.value();
+                    else
+                        outChans.setRange(0, 2, true);
+                }
+
+                double openRate = 0.0;
+                int openBufSize = 0;
+
+                if (mode == WasapiBackendMode::Exclusive || mode == WasapiBackendMode::LowLatency)
+                {
+                    const auto rates = dev->getAvailableSampleRates();
+                    if (mode == WasapiBackendMode::Exclusive && rates.contains(targetEngineRate))
+                        openRate = targetEngineRate;
+
+                    const auto sizes = dev->getAvailableBufferSizes();
+                    if (requestedBufSize < 0 && !sizes.isEmpty())
+                    {
+                        openBufSize = sizes.getFirst();
+                    }
+                    else if (requestedBufSize > 0)
+                    {
+                        openBufSize = AudioDeviceManager::selectPreferredDefaultBufferSize(sizes, requestedBufSize);
+                    }
+                    else if (mode == WasapiBackendMode::LowLatency && !sizes.isEmpty())
+                    {
+                        // IAudioClient3 low-latency mode: pick 128 or smallest supported hardware quantum >= 128, else minimum supported.
+                        openBufSize = AudioDeviceManager::selectPreferredDefaultBufferSize(sizes, DEFAULT_BUFFER_SIZE);
+                    }
+                    else
+                    {
+                        openBufSize = AudioDeviceManager::selectPreferredDefaultBufferSize(sizes, DEFAULT_BUFFER_SIZE);
+                    }
+                }
+
+                const juce::String err = dev->open(inChans, outChans, openRate, openBufSize);
+                if (err.isNotEmpty())
+                    return false;
+
+                out.device = std::move(dev);
+                out.actualMode = wasapiBackendModeFromString(type->getTypeName().toStdString());
+                out.deviceRate = out.device->getCurrentSampleRate() > 0.0
+                    ? out.device->getCurrentSampleRate()
+                    : DEFAULT_SAMPLE_RATE;
+                out.deviceBufferSize = out.device->getCurrentBufferSizeSamples();
+                out.deviceLatencySamples = isInput
+                    ? std::max(0, out.device->getInputLatencyInSamples())
+                    : std::max(0, out.device->getOutputLatencyInSamples());
+                return true;
+            }
+            catch (...)
+            {
+                return false;
+            }
+        }
+
+        bool openWasapiBridgeDevice(juce::AudioIODeviceType* primaryType,
+                                    juce::AudioIODeviceType* fallbackSharedType,
+                                    const juce::String& devName,
+                                    bool isInput,
+                                    WasapiBackendMode requestedMode,
+                                    double targetEngineRate,
+                                    int preferredBufferSize,
+                                    bool allowFallback,
+                                    BridgeOpenResult& out)
+        {
+            if (tryOpenWithType(primaryType, devName, isInput, requestedMode, targetEngineRate, preferredBufferSize, out))
+            {
+                out.fallbackUsed = false;
+                return true;
+            }
+
+            if (allowFallback && fallbackSharedType != nullptr && fallbackSharedType != primaryType)
+            {
+                if (tryOpenWithType(fallbackSharedType, devName, isInput, WasapiBackendMode::Shared, targetEngineRate, 0, out))
+                {
+                    out.fallbackUsed = true;
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     // =========================================================================
     // WindowsDeviceInputSource
     // =========================================================================
-    WindowsDeviceInputSource::WindowsDeviceInputSource(const juce::String& deviceName, juce::AudioIODeviceType* deviceType)
-        : devName(deviceName), devType(deviceType)
+    WindowsDeviceInputSource::WindowsDeviceInputSource(const juce::String& deviceName,
+                                                       juce::AudioIODeviceType* deviceType,
+                                                       WasapiBackendMode mode,
+                                                       int preferredBufSize,
+                                                       juce::AudioIODeviceType* fallbackSharedType,
+                                                       bool allowFallback)
+        : devName(deviceName), devType(deviceType), fallbackDevType(fallbackSharedType)
     {
+        requestedMode = mode;
+        preferredBufferSize = preferredBufSize;
+        allowFallbackToShared = allowFallback;
+        actualMode.store(mode, std::memory_order_relaxed);
+
         openDevice();
         MultiDeviceManager::getInstance().registerBridge(this);
     }
@@ -42,46 +179,27 @@ namespace dsd
         if (devType == nullptr || devName.isEmpty() || devName == "None")
             return false;
 
-        try
+        BridgeOpenResult res;
+        if (!openWasapiBridgeDevice(devType, fallbackDevType, devName, true,
+                                    requestedMode, targetSampleRate, preferredBufferSize,
+                                    allowFallbackToShared, res))
         {
-            devType->scanForDevices();
-            device.reset(devType->createDevice(juce::String(), devName));
-
-            if (device != nullptr)
-            {
-                juce::BigInteger inChans;
-                auto defaultLayout = device->getDefaultInputChannels();
-                if (defaultLayout.has_value())
-                    inChans = defaultLayout.value();
-                else
-                    inChans.setRange(0, 2, true);
-
-                juce::BigInteger outChans; // Capture only
-
-                // Open with 0.0, 0 to let WASAPI shared mode negotiate the device's native rate and buffer size
-                auto err = device->open(inChans, outChans, 0.0, 0);
-                if (err.isEmpty())
-                {
-                    deviceSampleRate = device->getCurrentSampleRate();
-                    if (deviceSampleRate <= 0.0)
-                        deviceSampleRate = 48000.0;
-
-                    // Device (producer) rate -> engine (consumer) rate, drift-corrected.
-                    fifo.prepare(deviceSampleRate, targetSampleRate, 2);
-                    device->start(this);
-                    streamRunning.store(device->isPlaying(), std::memory_order_seq_cst);
-                    return device->isPlaying();
-                }
-
-                device.reset();
-            }
-        }
-        catch (...)
-        {
-            device.reset();
+            return false;
         }
 
-        return false;
+        device = std::move(res.device);
+        deviceSampleRate = res.deviceRate;
+        deviceSampleRateAtomic.store(res.deviceRate, std::memory_order_relaxed);
+        actualMode.store(res.actualMode, std::memory_order_relaxed);
+        deviceBufferSizeSamples.store(res.deviceBufferSize, std::memory_order_relaxed);
+        deviceLatencySamples.store(res.deviceLatencySamples, std::memory_order_relaxed);
+        fallbackOccurred.store(res.fallbackUsed, std::memory_order_relaxed);
+
+        // Device (producer) rate -> engine (consumer) rate, drift-corrected.
+        fifo.prepare(deviceSampleRate, targetSampleRate, 2);
+        device->start(this);
+        streamRunning.store(device->isPlaying(), std::memory_order_seq_cst);
+        return device->isPlaying();
     }
 
     void WindowsDeviceInputSource::closeDevice()
@@ -179,9 +297,19 @@ namespace dsd
     // =========================================================================
     // WindowsDeviceOutputSink
     // =========================================================================
-    WindowsDeviceOutputSink::WindowsDeviceOutputSink(const juce::String& deviceName, juce::AudioIODeviceType* deviceType)
-        : devName(deviceName), devType(deviceType)
+    WindowsDeviceOutputSink::WindowsDeviceOutputSink(const juce::String& deviceName,
+                                                     juce::AudioIODeviceType* deviceType,
+                                                     WasapiBackendMode mode,
+                                                     int preferredBufSize,
+                                                     juce::AudioIODeviceType* fallbackSharedType,
+                                                     bool allowFallback)
+        : devName(deviceName), devType(deviceType), fallbackDevType(fallbackSharedType)
     {
+        requestedMode = mode;
+        preferredBufferSize = preferredBufSize;
+        allowFallbackToShared = allowFallback;
+        actualMode.store(mode, std::memory_order_relaxed);
+
         openDevice();
         MultiDeviceManager::getInstance().registerBridge(this);
     }
@@ -200,45 +328,27 @@ namespace dsd
         if (devType == nullptr || devName.isEmpty() || devName == "None")
             return false;
 
-        try
+        BridgeOpenResult res;
+        if (!openWasapiBridgeDevice(devType, fallbackDevType, devName, false,
+                                    requestedMode, targetSampleRate, preferredBufferSize,
+                                    allowFallbackToShared, res))
         {
-            devType->scanForDevices();
-            device.reset(devType->createDevice(devName, juce::String()));
-
-            if (device != nullptr)
-            {
-                juce::BigInteger inChans;  // Render only
-                juce::BigInteger outChans;
-                auto defaultLayout = device->getDefaultOutputChannels();
-                if (defaultLayout.has_value())
-                    outChans = defaultLayout.value();
-                else
-                    outChans.setRange(0, 2, true);
-
-                // Open with 0.0, 0 to let WASAPI shared mode negotiate native rate and buffer size
-                auto err = device->open(inChans, outChans, 0.0, 0);
-                if (err.isEmpty())
-                {
-                    deviceSampleRate = device->getCurrentSampleRate();
-                    if (deviceSampleRate <= 0.0)
-                        deviceSampleRate = 48000.0;
-
-                    // Engine (producer) rate -> device (consumer) rate, drift-corrected.
-                    fifo.prepare(targetSampleRate, deviceSampleRate, 2);
-                    device->start(this);
-                    streamRunning.store(device->isPlaying(), std::memory_order_seq_cst);
-                    return device->isPlaying();
-                }
-
-                device.reset();
-            }
-        }
-        catch (...)
-        {
-            device.reset();
+            return false;
         }
 
-        return false;
+        device = std::move(res.device);
+        deviceSampleRate = res.deviceRate;
+        deviceSampleRateAtomic.store(res.deviceRate, std::memory_order_relaxed);
+        actualMode.store(res.actualMode, std::memory_order_relaxed);
+        deviceBufferSizeSamples.store(res.deviceBufferSize, std::memory_order_relaxed);
+        deviceLatencySamples.store(res.deviceLatencySamples, std::memory_order_relaxed);
+        fallbackOccurred.store(res.fallbackUsed, std::memory_order_relaxed);
+
+        // Engine (producer) rate -> device (consumer) rate, drift-corrected.
+        fifo.prepare(targetSampleRate, deviceSampleRate, 2);
+        device->start(this);
+        streamRunning.store(device->isPlaying(), std::memory_order_seq_cst);
+        return device->isPlaying();
     }
 
     void WindowsDeviceOutputSink::closeDevice()
@@ -362,6 +472,9 @@ namespace dsd
         if (juceManagerRef != nullptr)
             juceManagerRef->removeChangeListener(this);
         juceManagerRef = nullptr;
+        ownedWasapiShared.reset();
+        ownedWasapiLowLatency.reset();
+        ownedWasapiExclusive.reset();
         havePreferredSetup = false;
     }
 
@@ -389,6 +502,10 @@ namespace dsd
             st.deviceName = b->getBridgeDeviceName();
             st.isInput = dynamic_cast<const WindowsDeviceInputSource*>(b) != nullptr;
             st.streaming = b->isStreaming();
+            st.backendMode = b->getActualMode();
+            st.deviceSampleRate = b->getBridgeDeviceSampleRate();
+            st.deviceBufferSizeSamples = b->getDeviceBufferSizeSamples();
+            st.deviceLatencySamples = b->getDeviceLatencySamples();
             st.driftPpm = b->getFifo().getCorrectionPpm();
             st.bufferedMs = b->getFifo().getAverageFillMs();
             st.underruns = b->getFifo().getUnderrunCount();
@@ -505,29 +622,77 @@ namespace dsd
         return {};
     }
 
-    juce::AudioIODeviceType* MultiDeviceManager::getWasapiDeviceType()
+    juce::AudioIODeviceType* MultiDeviceManager::getWasapiDeviceType(WasapiBackendMode mode)
     {
-        if (juceManagerRef == nullptr)
-            return nullptr;
-
-        for (auto* type : juceManagerRef->getAvailableDeviceTypes())
+        const juce::String targetName(wasapiBackendModeToJuceTypeName(mode));
+        if (juceManagerRef != nullptr)
         {
-            if (type != nullptr && type->getTypeName() == "Windows Audio")
-                return type;
+            for (auto* type : juceManagerRef->getAvailableDeviceTypes())
+            {
+                if (type != nullptr && type->getTypeName() == targetName)
+                    return type;
+            }
+            for (auto* type : juceManagerRef->getAvailableDeviceTypes())
+            {
+                if (type != nullptr && type->getTypeName() == "Windows Audio")
+                    return type;
+            }
+            const auto& types = juceManagerRef->getAvailableDeviceTypes();
+            if (types.size() > 0)
+                return types[0];
         }
 
-        // Fallback to first available type if Windows Audio not matched exactly
-        const auto& types = juceManagerRef->getAvailableDeviceTypes();
-        if (types.size() > 0)
-            return types[0];
-
-        return nullptr;
+        // Headless/unit-test fallback: instantiate cached WASAPI types cleanly on Windows.
+        auto getOrCreateOwned = [](std::unique_ptr<juce::AudioIODeviceType>& slot, juce::AudioIODeviceType* created)
+        {
+            if (slot == nullptr)
+                slot.reset(created);
+            return slot.get();
+        };
+        switch (mode)
+        {
+            case WasapiBackendMode::LowLatency:
+                return getOrCreateOwned(ownedWasapiLowLatency, juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::sharedLowLatency));
+            case WasapiBackendMode::Exclusive:
+                return getOrCreateOwned(ownedWasapiExclusive, juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::exclusive));
+            case WasapiBackendMode::Shared:
+            default:
+                return getOrCreateOwned(ownedWasapiShared, juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::shared));
+        }
     }
 
-    juce::StringArray MultiDeviceManager::getAvailableInputDevices()
+    void MultiDeviceManager::parseDeviceSelection(const juce::String& rawSelection,
+                                                  WasapiBackendMode defaultMode,
+                                                  juce::String& outDeviceName,
+                                                  WasapiBackendMode& outMode)
+    {
+        const juce::String trimmed = rawSelection.trim();
+        if (trimmed.endsWithIgnoreCase(" [Exclusive]"))
+        {
+            outDeviceName = trimmed.dropLastCharacters(12).trim();
+            outMode = WasapiBackendMode::Exclusive;
+            return;
+        }
+        if (trimmed.endsWithIgnoreCase(" [Low Latency]"))
+        {
+            outDeviceName = trimmed.dropLastCharacters(14).trim();
+            outMode = WasapiBackendMode::LowLatency;
+            return;
+        }
+        if (trimmed.endsWithIgnoreCase(" [Shared]"))
+        {
+            outDeviceName = trimmed.dropLastCharacters(9).trim();
+            outMode = WasapiBackendMode::Shared;
+            return;
+        }
+        outDeviceName = trimmed;
+        outMode = defaultMode;
+    }
+
+    juce::StringArray MultiDeviceManager::getAvailableInputDevices(WasapiBackendMode mode)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        auto* type = getWasapiDeviceType();
+        auto* type = getWasapiDeviceType(mode);
         if (type != nullptr)
         {
             type->scanForDevices();
@@ -536,10 +701,10 @@ namespace dsd
         return {};
     }
 
-    juce::StringArray MultiDeviceManager::getAvailableOutputDevices()
+    juce::StringArray MultiDeviceManager::getAvailableOutputDevices(WasapiBackendMode mode)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        auto* type = getWasapiDeviceType();
+        auto* type = getWasapiDeviceType(mode);
         if (type != nullptr)
         {
             type->scanForDevices();
@@ -550,12 +715,21 @@ namespace dsd
 
     std::unique_ptr<AudioInputSource> MultiDeviceManager::createInputSourceFor(const juce::String& selectionName)
     {
+        juce::String devName;
+        WasapiBackendMode mode = getDefaultSecondaryBackendMode();
+        parseDeviceSelection(selectionName, mode, devName, mode);
+        return createInputSourceFor(devName, mode, 0, true);
+    }
+
+    std::unique_ptr<AudioInputSource> MultiDeviceManager::createInputSourceFor(const juce::String& selectionName,
+                                                                               WasapiBackendMode mode,
+                                                                               int preferredBufferSize,
+                                                                               bool allowFallback)
+    {
         std::lock_guard<std::mutex> lock(mutex);
 
         if (selectionName.isEmpty() || selectionName == "None")
-        {
             return std::make_unique<NullInputSource>();
-        }
 
         if (selectionName.containsIgnoreCase("Sine Wave") || selectionName.containsIgnoreCase("1 kHz"))
         {
@@ -565,14 +739,14 @@ namespace dsd
         }
 
         if (selectionName.containsIgnoreCase("Noise"))
-        {
             return std::make_unique<NoiseInputSource>();
-        }
 
-        auto* wasapi = getWasapiDeviceType();
-        if (wasapi != nullptr)
+        auto* primary = getWasapiDeviceType(mode);
+        auto* fallback = getWasapiDeviceType(WasapiBackendMode::Shared);
+        if (primary != nullptr)
         {
-            return std::make_unique<WindowsDeviceInputSource>(selectionName, wasapi);
+            return std::make_unique<WindowsDeviceInputSource>(
+                selectionName, primary, mode, preferredBufferSize, fallback, allowFallback);
         }
 
         return std::make_unique<NullInputSource>();
@@ -580,15 +754,28 @@ namespace dsd
 
     std::unique_ptr<WindowsDeviceOutputSink> MultiDeviceManager::createOutputSinkFor(const juce::String& deviceName)
     {
+        juce::String cleanName;
+        WasapiBackendMode mode = getDefaultSecondaryBackendMode();
+        parseDeviceSelection(deviceName, mode, cleanName, mode);
+        return createOutputSinkFor(cleanName, mode, 0, true);
+    }
+
+    std::unique_ptr<WindowsDeviceOutputSink> MultiDeviceManager::createOutputSinkFor(const juce::String& deviceName,
+                                                                                     WasapiBackendMode mode,
+                                                                                     int preferredBufferSize,
+                                                                                     bool allowFallback)
+    {
         std::lock_guard<std::mutex> lock(mutex);
 
         if (deviceName.isEmpty() || deviceName == "None")
             return nullptr;
 
-        auto* wasapi = getWasapiDeviceType();
-        if (wasapi != nullptr)
+        auto* primary = getWasapiDeviceType(mode);
+        auto* fallback = getWasapiDeviceType(WasapiBackendMode::Shared);
+        if (primary != nullptr)
         {
-            return std::make_unique<WindowsDeviceOutputSink>(deviceName, wasapi);
+            return std::make_unique<WindowsDeviceOutputSink>(
+                deviceName, primary, mode, preferredBufferSize, fallback, allowFallback);
         }
 
         return nullptr;
