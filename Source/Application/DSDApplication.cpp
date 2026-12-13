@@ -7,6 +7,7 @@
 #include "UI/MainView.h"
 #include "UI/SnapshotGallery.h"
 #include "Session/SceneManager.h"
+#include "Session/PresetManager.h"
 #include <BinaryData.h>
 
 namespace dsd
@@ -52,9 +53,14 @@ namespace dsd
         // 2. Create Audio Engine
         audioEngine = std::make_unique<AudioEngine>();
 
-        // 2b. Restore scene memory saved by the previous run (skipped in snapshot / isolated mode)
+        // 2b. Restore scene memory & preset library + first-start modes / v1.2 migration (skipped in snapshot / isolated mode)
         if (!isSnapshotMode && !isolatedModeActive)
+        {
             SceneManager::getInstance().loadFromFile(SceneManager::getDefaultFile());
+            audioEngine->getPresetManager().initializeLibraryOnDisk(
+                PresetManager::getDefaultLibraryDirectory(),
+                SceneManager::getDefaultFile());
+        }
 
         // 3. Create and initialise Audio Device Manager (deterministic reference device in snapshot / isolated mode)
         deviceManager = std::make_unique<AudioDeviceManager>();

@@ -19,6 +19,7 @@
 #include "Output/OutputManager.h"
 #include "Session/SessionManager.h"
 #include "Session/SessionMigrator.h"
+#include "Session/PresetManager.h"
 #include "Session/AutosaveManager.h"
 #include "Plugin/PluginRack.h"
 #include <thread>
@@ -5900,6 +5901,190 @@ void testEngineOwnedHousekeepingWithoutMainView()
               << boundPid << ")." << std::endl;
 }
 
+void testPresetManagerModesScopeSafeAndMigrationM302()
+{
+    std::cout << "[TEST] M3-02 PresetManager (four modes on first start, roles, scope/safe, modified tracking, 8-slot migration, duplicate trigger)..." << std::endl;
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m302_presets_test");
+    tmpDir.deleteRecursively();
+    CHECK(tmpDir.createDirectory());
+    const juce::File presetsDir = tmpDir.getChildFile("presets");
+
+    // 1. First-start creates four built-in mode files on disk cleanly
+    {
+        dsd::AudioEngine engine;
+        engine.initializeV2Defaults();
+        auto& pm = engine.getPresetManager();
+        auto& store = engine.getParamStore();
+
+        CHECK(pm.initializeLibraryOnDisk(presetsDir));
+        CHECK(presetsDir.getChildFile("mode.singing.json").existsAsFile());
+        CHECK(presetsDir.getChildFile("mode.chat.json").existsAsFile());
+        CHECK(presetsDir.getChildFile("mode.narrator.json").existsAsFile());
+        CHECK(presetsDir.getChildFile("mode.radio.json").existsAsFile());
+
+        CHECK(pm.findPresetByName("Singing").has_value());
+        CHECK(pm.findPresetByName("Chat").has_value());
+        CHECK(pm.findPresetByName("Narrator").has_value());
+        CHECK(pm.findPresetByName("Radio").has_value());
+
+        // 2. Role binding: assign MainMic=CH2, Music=CH3, leave CH1 None
+        pm.setChannelRole(0, dsd::ChannelRole::None);
+        pm.setChannelRole(1, dsd::ChannelRole::MainMic);
+        pm.setChannelRole(2, dsd::ChannelRole::Music);
+
+        CHECK(store.setFloatById("ch.1.fader", -11.0f, dsd::ParamWriteSource::UI));
+        CHECK(store.setFloatById("mon.level", -15.0f, dsd::ParamWriteSource::UI));
+
+        // Recall Radio by name -> applies CH2 MainMic (+2 dB, 120 Hz HPF 18 dB/oct), CH3 Music (-10 dB), duck -10 dB
+        CHECK(pm.recallPresetByName("Radio", 10, 1));
+        std::array<float, 128> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+        for (int b = 0; b < 4; ++b)
+            engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+
+        CHECK(std::abs(store.getFloatById("ch.2.fader") - 2.0f) < 1.0e-4f);
+        CHECK(std::abs(store.getFloatById("ch.2.hpf.freq") - 120.0f) < 1.0e-2f);
+        CHECK(store.getIntById("ch.2.hpf.slope") == 18);
+        CHECK(std::abs(store.getFloatById("ch.3.fader") - (-10.0f)) < 1.0e-4f);
+        CHECK(std::abs(store.getFloatById("sys.duck.1.depth") - (-10.0f)) < 1.0e-4f);
+        CHECK(std::abs(store.getFloatById("out.3.limiter.ceiling") - (-1.0f)) < 1.0e-4f);
+        CHECK(std::abs(store.getFloatById("ch.1.fader") - (-11.0f)) < 1.0e-4f); // role=None untouched
+        CHECK(std::abs(store.getFloatById("mon.level") - (-15.0f)) < 1.0e-4f);  // default safe
+
+        // 3. Modified flag (PR-7): unchanged immediately after recall, flips true when tweaked
+        CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeRadioId);
+        CHECK(!pm.isActivePresetModified());
+        CHECK(store.setFloatById("ch.2.fader", -3.0f, dsd::ParamWriteSource::UI));
+        CHECK(pm.isActivePresetModified());
+
+        // Overwrite/capture clears modified flag and factory reset restores factory spec values
+        CHECK(pm.captureCurrentAsPreset(dsd::PresetManager::kModeRadioId, "Radio",
+                                        pm.findPresetById(dsd::PresetManager::kModeRadioId)->scope, 3.0, true));
+        CHECK(!pm.isActivePresetModified());
+        CHECK(pm.findPresetById(dsd::PresetManager::kModeRadioId)->factoryModified);
+        CHECK(pm.resetBuiltInModeToFactory(dsd::PresetManager::kModeRadioId));
+        CHECK(!pm.findPresetById(dsd::PresetManager::kModeRadioId)->factoryModified);
+
+        // Unassigned roles skipped cleanly: clear MainMic -> CH2 stays at -3.0 after recalling Chat
+        pm.clearAllChannelRoles();
+        CHECK(pm.recallPresetByName("Chat", 10, 2));
+        for (int b = 0; b < 4; ++b)
+            engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+        CHECK(std::abs(store.getFloatById("ch.2.fader") - (-3.0f)) < 1.0e-4f);
+
+        // Restore role CH1=MainMic, edit Singing + session persistence round-trip + recall-safe
+        pm.setChannelRole(0, dsd::ChannelRole::MainMic);
+        pm.setChannelSafe(4, true);
+        pm.setParamSafe("ch.1.gain", true);
+        dsd::PresetScope userScope{};
+        userScope.includeRouting = false;
+        CHECK(pm.captureCurrentAsPreset("user.custom_talk", "Custom Talk", userScope, 4.0, false));
+
+        const juce::File sessFile = tmpDir.getChildFile("m302_session.dsd");
+        dsd::AudioDeviceManager devMgr;
+        CHECK(dsd::SessionManager::saveSessionToFile(sessFile, engine, devMgr));
+
+        dsd::AudioEngine reloaded;
+        reloaded.initializeV2Defaults();
+        CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, reloaded, devMgr));
+        auto& rPm = reloaded.getPresetManager();
+        CHECK(rPm.getChannelRole(0) == dsd::ChannelRole::MainMic);
+        CHECK(rPm.isChannelSafe(4));
+        CHECK(rPm.isParamSafe("ch.1.gain"));
+        CHECK(rPm.findPresetById("user.custom_talk").has_value());
+    }
+
+    // 4. PRESET 10 Migration: v1.2 scenes.json with 8 used slots -> 8 presets with same values + backup
+    {
+        juce::Array<juce::var> scenesArr;
+        for (int s = 0; s < 8; ++s)
+        {
+            auto* ch0 = new juce::DynamicObject();
+            ch0->setProperty("gainDb", static_cast<double>(s - 2));
+            ch0->setProperty("faderDb", -2.0 * s);
+            ch0->setProperty("pan", -0.5 + 0.1 * s);
+            ch0->setProperty("mute", (s % 2) == 1);
+            ch0->setProperty("hpf", (s % 2) == 0);
+            juce::Array<juce::var> chArr;
+            chArr.add(juce::var(ch0));
+
+            auto* r0 = new juce::DynamicObject();
+            r0->setProperty("ch", 0);
+            r0->setProperty("out", 0);
+            r0->setProperty("enabled", true);
+            r0->setProperty("gainDb", -1.0 * s);
+            r0->setProperty("preFader", (s == 3));
+            juce::Array<juce::var> rArr;
+            rArr.add(juce::var(r0));
+
+            auto* state = new juce::DynamicObject();
+            state->setProperty("channels", chArr);
+            state->setProperty("routes", rArr);
+            state->setProperty("pdcEnabled", (s >= 4));
+
+            auto* slotObj = new juce::DynamicObject();
+            slotObj->setProperty("slot", s);
+            slotObj->setProperty("name", "Legacy Slot " + juce::String(s + 1));
+            slotObj->setProperty("used", true);
+            slotObj->setProperty("stored", 1731840000000ll + s * 1000ll);
+            slotObj->setProperty("state", juce::var(state));
+            scenesArr.add(juce::var(slotObj));
+        }
+
+        const juce::File scenes8File = tmpDir.getChildFile("scenes.json");
+        CHECK(scenes8File.replaceWithText(juce::JSON::toString(juce::var(scenesArr), true)));
+
+        dsd::AudioEngine migEngine;
+        auto& migPm = migEngine.getPresetManager();
+        migPm.setLibraryDirectory(presetsDir);
+        const auto migRes = migPm.migrateLegacyScenesFile(scenes8File, true, true);
+        CHECK(migRes.success);
+        CHECK(migRes.createdBackup);
+        CHECK(scenes8File.getSiblingFile("scenes.v1.json").existsAsFile());
+        CHECK(migRes.presets.size() == 8);
+
+        // Verify slot 4 preset exists in PresetManager & recalls exact values
+        CHECK(migPm.recallPresetByName("Legacy Slot 5", 20, 1));
+        std::array<float, 128> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+        for (int b = 0; b < 4; ++b)
+            migEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+
+        auto& mStore = migEngine.getParamStore();
+        CHECK(std::abs(mStore.getFloatById("ch.1.gain") - 2.0f) < 1.0e-4f);
+        CHECK(std::abs(mStore.getFloatById("ch.1.fader") - (-8.0f)) < 1.0e-4f);
+        CHECK(mStore.getBoolById("ch.1.hpf.on"));
+        CHECK(mStore.getBoolById("sys.pdc.enabled") == false); // RecallClass::System not in default scene scope unless system enabled
+
+        // 5. PRESET 10 Duplicate trigger: same (clientId, sequence) applies only once
+        CHECK(migPm.recallPresetByName("Singing", 77, 99));
+        for (int b = 0; b < 4; ++b)
+            migEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+        CHECK(std::abs(mStore.getFloatById("ch.1.fader") - 0.0f) < 1.0e-4f);
+
+        // User nudges fader -> repeat exact same (77, 99) with Radio must be dropped cleanly
+        CHECK(mStore.setFloatById("ch.1.fader", -7.5f, dsd::ParamWriteSource::UI));
+        CHECK(migPm.recallPresetByName("Radio", 77, 99));
+        for (int b = 0; b < 4; ++b)
+            migEngine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+
+        dsd::EngineAckEvent ack;
+        bool sawDuplicate = false;
+        while (migEngine.getSnapshotEngine().popAck(ack))
+        {
+            if (ack.clientId == 77 && ack.sequence == 99 && ack.duplicateIgnored)
+                sawDuplicate = true;
+        }
+        CHECK(sawDuplicate);
+        CHECK(std::abs(mStore.getFloatById("ch.1.fader") - (-7.5f)) < 1.0e-4f); // second duplicate ignored
+    }
+
+    tmpDir.deleteRecursively();
+    std::cout << "[PASS] M3-02 PresetManager verified (4 modes, roles, scope/safe, modified dot, 8-slot migration, duplicate trigger)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5970,6 +6155,7 @@ int main()
     testAudioChannelSourceSwapSequenceAba();
     testAudioEngineOversizeBlockChunksNoAudioThreadSetSize();
     testEngineOwnedHousekeepingWithoutMainView();
+    testPresetManagerModesScopeSafeAndMigrationM302();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

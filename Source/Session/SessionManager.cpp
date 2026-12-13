@@ -6,6 +6,7 @@
 #include "Plugin/PluginManager.h"
 #include "Session/SceneManager.h"
 #include "Session/SessionMigrator.h"
+#include "Session/PresetManager.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <mutex>
 
@@ -348,6 +349,11 @@ namespace dsd
         rootObj->setProperty("pdcEnabled", engine.isPluginDelayCompensationEnabled());
         rootObj->setProperty("autoDuck", SceneManager::encodeDuckRules(engine.getAutoDucker()));
         rootObj->setProperty("scenes", SceneManager::getInstance().toVar());
+        const auto& pm = engine.getPresetManager();
+        rootObj->setProperty("presets", pm.exportSessionPresetsToVar());
+        rootObj->setProperty("recallSafe", pm.exportRecallSafeToVar());
+        rootObj->setProperty("channelRoles", pm.exportChannelRolesToVar());
+        rootObj->setProperty("activePresetId", juce::String(pm.getActivePresetId()));
 
         // Write to file as formatted JSON
         juce::var rootVar(rootObj.release());
@@ -813,6 +819,14 @@ namespace dsd
             SceneManager::decodeDuckRules(engine.getAutoDucker(), rootObj->getProperty("autoDuck"));
         if (rootObj->hasProperty("scenes"))
             SceneManager::getInstance().fromVar(rootObj->getProperty("scenes"));
+
+        auto& pm = engine.getPresetManager();
+        if (rootObj->hasProperty("channelRoles"))
+            pm.importChannelRolesFromVar(rootObj->getProperty("channelRoles"));
+        if (rootObj->hasProperty("recallSafe"))
+            pm.importRecallSafeFromVar(rootObj->getProperty("recallSafe"));
+        if (rootObj->hasProperty("presets"))
+            pm.importSessionPresetsFromVar(rootObj->getProperty("presets"));
 
         engine.rebuildAndPublishMixerGraph();
         syncParamStoreFromEngine(engine.getParamStore(), engine);

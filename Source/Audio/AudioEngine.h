@@ -25,6 +25,8 @@
 
 namespace dsd
 {
+    class PresetManager;
+
     class AudioEngine : public juce::AudioIODeviceCallback
     {
     public:
@@ -64,6 +66,9 @@ namespace dsd
 
         SnapshotEngine& getSnapshotEngine() noexcept { return snapshotEngine; }
         const SnapshotEngine& getSnapshotEngine() const noexcept { return snapshotEngine; }
+
+        PresetManager& getPresetManager() noexcept { return *presetManager; }
+        const PresetManager& getPresetManager() const noexcept { return *presetManager; }
 
         uint64_t getProcessedSampleCount() const noexcept { return processedSamplePos.load(std::memory_order_acquire); }
 
@@ -149,6 +154,7 @@ namespace dsd
         MixerBusBank   busBank;
         ParamStore     paramStore;
         SnapshotEngine snapshotEngine;
+        std::unique_ptr<PresetManager> presetManager;
         std::atomic<bool> v2GraphActive{false};
         std::atomic<uint64_t> processedSamplePos{0};
 

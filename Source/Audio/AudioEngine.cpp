@@ -1,5 +1,6 @@
 #include "Audio/AudioEngine.h"
 #include "Params/EngineParamRegistry.h"
+#include "Session/PresetManager.h"
 #include <juce_core/juce_core.h>
 
 namespace dsd
@@ -101,6 +102,7 @@ namespace dsd
         registerEngineParameters(paramStore, *this);
         syncParamStoreFromEngine(paramStore, *this);
         snapshotEngine.registerDefaultSafes(paramStore);
+        presetManager = std::make_unique<PresetManager>(*this);
         startHousekeepingThread();
     }
 
@@ -110,6 +112,7 @@ namespace dsd
         audioDeviceStopped();
         dspScheduler.stopWorkers();
 
+        presetManager.reset();
         snapshotEngine.drainAndCleanup(planReclaimer);
         ExecutionPlan* remaining = activePlan.exchange(nullptr, std::memory_order_seq_cst);
         delete remaining;
