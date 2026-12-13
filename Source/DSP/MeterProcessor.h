@@ -18,16 +18,28 @@ namespace dsd
 
     private:
         double currentSampleRate{48000.0};
-        
-        // Decay parameters
-        float holdSamplesMax{72000.0f}; // 1.5 seconds @ 48kHz
-        float holdSamplesRemainingL{0.0f};
-        float holdSamplesRemainingR{0.0f};
 
-        float peakHoldL{0.0f};
-        float peakHoldR{0.0f};
+        // Time-based IEC 60268-18 sample-peak & 300 ms RMS ballistics (ARCH RT-4, BCAST 4.3, B8)
+        static constexpr double kFallDbPerWindow = 20.0;
+        static constexpr double kFallWindowSec = 1.7;
+        static constexpr double kPeakHoldSec = 2.0;
+        static constexpr double kRmsTimeConstantSec = 0.300;
+        static constexpr double kSilenceFloor = 1.0e-12;
 
-        float decayPerSample{0.00005f}; // Linear decay after hold
-        int warmupSamplesRemaining{0};  // Startup transient suppression
+        double samplePeakDecayCoeff{0.999971784};
+        double rmsAlpha{0.000069442};
+        double holdSamplesMax{96000.0}; // 2.0 seconds @ 48 kHz
+
+        double envPeakL{0.0};
+        double envPeakR{0.0};
+        double rmsSqL{0.0};
+        double rmsSqR{0.0};
+
+        double holdSamplesRemainingL{0.0};
+        double holdSamplesRemainingR{0.0};
+        double peakHoldL{0.0};
+        double peakHoldR{0.0};
+
+        int warmupSamplesRemaining{0}; // Startup transient suppression (250 ms)
     };
 } // namespace dsd

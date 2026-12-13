@@ -1,6 +1,7 @@
 #include "UI/FaderComponent.h"
 #include "UI/DSDLookAndFeel.h"
 #include "Audio/AudioTypes.h"
+#include "DSP/FaderTaper.h"
 
 namespace dsd
 {
@@ -100,20 +101,7 @@ namespace dsd
             drawAllenScrew(trackCenterX, botScrewY);
 
         // 2. Dual-sided precision tick mark scale (matches reference channel strip)
-        const struct { float db; const char* label; } markings[] = {
-            {  12.0f, "+12" },
-            {   5.0f,  "+5" },
-            {   0.0f,   "0" },
-            {  -5.0f,  "-5" },
-            { -10.0f, "-10" },
-            { -15.0f, "-15" },
-            { -20.0f, "-20" },
-            { -30.0f, "-30" },
-            { -40.0f, "-40" },
-            { -60.0f, "-60" }
-        };
-
-        for (const auto& m : markings)
+        for (const auto& m : FaderTaper::kPrintedMarks)
         {
             const float y = static_cast<float>(slider.getY() + slider.getPositionOfValue(m.db));
             if (y < trackTop - 2.0f || y > trackBottom + 2.0f)

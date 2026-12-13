@@ -69,27 +69,27 @@ namespace dsd
         preGainDbfsReadout.setTooltip("Pre-gain peak level (dBFS)");
         addAndMakeVisible(preGainDbfsReadout);
 
-        // 6. PRE-GAIN meter (Stage A) - horizontal segmented LED bar
+        // 6. PRE-GAIN meter (Stage A) + stage A-D clip indication - horizontal segmented LED bar
         topMeter.setClipResetCallback([this]()
         {
-            channelRef.getMeterInput().resetClip();
+            channelRef.resetAllStageClips();
+            updateMeterFromAudio();
         });
-        topMeter.setTooltip("PRE-GAIN: raw input before gain and fader");
+        topMeter.setTooltip("PRE-GAIN meter with stage A-D clip indicator (click to clear clip)");
         addAndMakeVisible(topMeter);
 
         // 7. GAIN knob
         gainKnob.setValue(channelRef.getGainDb(), false);
         gainKnob.formatValue = [](double v)
         {
-            if (v <= -59.5)
-                return juce::String("-inf");
-            return (v > 0 ? "+" : "") + juce::String(v, 1) + " dB";
+            const double rounded = std::abs(v) < 0.05 ? 0.0 : v;
+            return (rounded > 0.0 ? "+" : "") + juce::String(rounded, 1) + " dB";
         };
         gainKnob.onValueChanged = [this](double db)
         {
             channelRef.setGainDb(static_cast<float>(db));
         };
-        gainKnob.setTooltip("GAIN: channel pre-gain (-60 dB to +24 dB)");
+        gainKnob.setTooltip("GAIN: channel pre-gain (-20 dB to +20 dB)");
         addAndMakeVisible(gainKnob);
 
         // 8. PAN knob
@@ -256,6 +256,7 @@ namespace dsd
         {
             channelRef.setInputChannelIndex(-1);
             channelRef.setInputDeviceName("None");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<NullInputSource>());
         }
         else if (id == 10)
@@ -263,6 +264,7 @@ namespace dsd
             // Primary In 1 (Mic / L centered to stereo) - Direct Hardware
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Primary In 1 (Mic / L)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(0, -1));
         }
         else if (id == 11)
@@ -270,6 +272,7 @@ namespace dsd
             // Primary In 2 (Right channel centered to stereo) - Direct Hardware
             channelRef.setInputChannelIndex(1);
             channelRef.setInputDeviceName("Primary In 2 (R)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(1, -1));
         }
         else if (id == 12)
@@ -277,12 +280,14 @@ namespace dsd
             // Primary In 1+2 (Stereo pair) - Direct Hardware
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Primary In 1+2 (Stereo)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(0, 1));
         }
         else if (id == 50)
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Sine Wave (1 kHz)");
+            channelRef.setPendingAppCaptureExe("");
             auto sine = std::make_unique<SineInputSource>(1000.0f);
             sine->setEnabled(true);
             channelRef.setInputSource(std::move(sine));
@@ -291,6 +296,7 @@ namespace dsd
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Pink Noise");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<NoiseInputSource>());
         }
         else if (id >= 500 && id < 500 + static_cast<int>(runningApps.size()))
@@ -300,6 +306,7 @@ namespace dsd
             const auto& app = runningApps[appIdx];
             channelRef.setInputChannelIndex(static_cast<int>(appIdx));
             channelRef.setInputDeviceName(app.appName.toStdString());
+            channelRef.setPendingAppCaptureExe(app.appName.toStdString());
             channelRef.setInputSource(std::make_unique<WindowAudioCapture>(app.processId, app.appName));
         }
         else if (id >= 100 && id < 500)
@@ -307,6 +314,7 @@ namespace dsd
             const juce::String selectedName = inputDeviceSelector.getText();
             channelRef.setInputChannelIndex(id - 100);
             channelRef.setInputDeviceName(selectedName.toStdString());
+            channelRef.setPendingAppCaptureExe("");
 
             const juce::String primaryName = MultiDeviceManager::getInstance().getPrimaryInputDeviceName();
             if (primaryName.isNotEmpty() && selectedName.equalsIgnoreCase(primaryName))
@@ -453,7 +461,7 @@ namespace dsd
         const float peakMax = juce::jmax(pL, pR);
         const float hL = mv.peakHoldL.load(std::memory_order_relaxed);
         const float hR = mv.peakHoldR.load(std::memory_order_relaxed);
-        const bool  clip = mv.clipped.load(std::memory_order_relaxed);
+        const bool  clip = channelRef.hasAnyStageClipped();
 
         topMeter.setMeterValues(pL, pR, hL, hR, clip);
 
@@ -461,14 +469,15 @@ namespace dsd
         {
             preGainDbfsReadout.setText("IN: -oo dBFS", juce::dontSendNotification);
             preGainDbfsReadout.setColour(juce::Label::textColourId,
-                                         DSDLookAndFeel::getTextSecondary());
+                                         clip ? DSDLookAndFeel::getMeterRed()
+                                              : DSDLookAndFeel::getTextSecondary());
         }
         else
         {
             const float db = GainProcessor::linearToDb(peakMax);
             preGainDbfsReadout.setText("IN: " + juce::String(db, 1) + " dBFS",
                                        juce::dontSendNotification);
-            if (db >= -0.5f)
+            if (clip || db >= -0.5f)
                 preGainDbfsReadout.setColour(juce::Label::textColourId,
                                              DSDLookAndFeel::getMeterRed());
             else if (db >= -6.0f)

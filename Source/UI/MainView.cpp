@@ -126,6 +126,7 @@ namespace dsd
 
     void MainView::timerCallback()
     {
+        audioEngineRef.reclaimRetiredResources();
         topBar.updateStats();
 
         for (auto& strip : channelStrips)

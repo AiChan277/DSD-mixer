@@ -45,6 +45,7 @@ juce_add_gui_app(DSDMixer
 
 set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioTypes.h
+    Source/Audio/EpochReclaimer.h
     Source/Audio/ProcessCpuTracker.h
     Source/Audio/ProcessCpuTracker.cpp
     Source/Audio/AudioInputSource.h
@@ -58,7 +59,9 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioEngine.cpp
     Source/Scheduler/DSPScheduler.h
     Source/Scheduler/DSPScheduler.cpp
+    Source/DSP/FaderTaper.h
     Source/DSP/GainProcessor.h
+    Source/DSP/LinearSwitchRamp.h
     Source/DSP/PanProcessor.h
     Source/DSP/MeterProcessor.h
     Source/DSP/MeterProcessor.cpp
@@ -70,10 +73,7 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Routing/RoutingEngine.h
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
-    Source/Bus/AudioBus.h
-    Source/Bus/AudioBus.cpp
-    Source/Bus/BusManager.h
-    Source/Bus/BusManager.cpp
+    Source/Output/OutputSink.h
     Source/Output/OutputBus.h
     Source/Output/OutputBus.cpp
     Source/Output/OutputManager.h
@@ -196,6 +196,10 @@ target_link_libraries(DSDMixer PRIVATE
     winmm
 )
 
+add_executable(dsd_dummy_capture_app
+    Tests/TestDummyProcess.cpp
+)
+
 # Automated test target for DSP, 16x4 routing, and multicore engine
 add_executable(AudioEngineTests
     Tests/AudioEngineTests.cpp
@@ -205,8 +209,6 @@ add_executable(AudioEngineTests
     Source/Scheduler/DSPScheduler.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
-    Source/Bus/AudioBus.cpp
-    Source/Bus/BusManager.cpp
     Source/Output/OutputBus.cpp
     Source/Output/OutputManager.cpp
     Source/Plugin/PluginRack.cpp
@@ -240,6 +242,8 @@ target_link_libraries(AudioEngineTests PRIVATE
     winmm
 )
 
+add_dependencies(AudioEngineTests dsd_dummy_capture_app)
+
 # -------------------------------------------------------------------------
 # Stage A: DSDCP protocol and CommandDispatcher tests
 # -------------------------------------------------------------------------
@@ -264,8 +268,6 @@ add_executable(ControlProtocolTests
     Source/Scheduler/DSPScheduler.cpp
     Source/Routing/RoutingEngine.cpp
     Source/Routing/AutoDucker.cpp
-    Source/Bus/AudioBus.cpp
-    Source/Bus/BusManager.cpp
     Source/Output/OutputBus.cpp
     Source/Output/OutputManager.cpp
     Source/Plugin/PluginRack.cpp

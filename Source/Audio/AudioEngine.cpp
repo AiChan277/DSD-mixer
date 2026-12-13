@@ -26,7 +26,6 @@ namespace dsd
         channelManager.prepare(currentSampleRate, currentBlockSize);
         routingEngine.prepare(currentSampleRate, currentBlockSize);
         autoDucker.prepare(currentSampleRate);
-        busManager.prepare(currentSampleRate, currentBlockSize);
         outputManager.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
 
@@ -52,7 +51,6 @@ namespace dsd
     {
         channelManager.releaseResources();
         routingEngine.releaseResources();
-        busManager.releaseResources();
         outputManager.releaseResources();
 
         tempInputBuffer.setSize(0, 0);
@@ -214,10 +212,11 @@ namespace dsd
         {
             if (const auto* ch = channelManager.getChannel(i))
             {
-                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(ch->getInputSource()))
+                ch->withInputSource([&](const AudioInputSource* src)
                 {
-                    diags.push_back(wac->getDiagnostics());
-                }
+                    if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                        diags.push_back(wac->getDiagnostics());
+                });
             }
         }
         return diags;
@@ -241,10 +240,11 @@ namespace dsd
         {
             if (auto* ch = channelManager.getChannel(i))
             {
-                if (auto* wac = dynamic_cast<WindowAudioCapture*>(ch->getInputSource()))
+                ch->withInputSource([mode](AudioInputSource* src)
                 {
-                    wac->setLatencyMode(mode);
-                }
+                    if (auto* wac = dynamic_cast<WindowAudioCapture*>(src))
+                        wac->setLatencyMode(mode);
+                });
             }
         }
     }
@@ -252,5 +252,52 @@ namespace dsd
     CaptureLatencyMode AudioEngine::getCaptureLatencyMode() const noexcept
     {
         return WindowAudioCapture::getGlobalLatencyMode();
+    }
+
+    int AudioEngine::pollAppCaptureRebind()
+    {
+        int reboundCount = 0;
+        const int numCh = channelManager.getNumChannels();
+        for (int i = 0; i < numCh; ++i)
+        {
+            auto* ch = channelManager.getChannel(i);
+            if (ch == nullptr)
+                continue;
+
+            const std::string targetExe = ch->getPendingAppCaptureExe();
+            if (targetExe.empty())
+                continue;
+
+            bool alreadyBoundAndAlive = false;
+            ch->withInputSource([&alreadyBoundAndAlive](const AudioInputSource* src)
+            {
+                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                {
+                    if (WindowAudioCapture::isProcessAlive(wac->getTargetPid()))
+                        alreadyBoundAndAlive = true;
+                }
+            });
+
+            if (alreadyBoundAndAlive)
+                continue;
+
+            const juce::uint32 pid = WindowAudioCapture::findProcessIdByExeName(targetExe);
+            if (pid != 0)
+            {
+                ch->setInputSource(std::make_unique<WindowAudioCapture>(pid, juce::String(targetExe)));
+                ++reboundCount;
+            }
+        }
+        return reboundCount;
+    }
+
+    int AudioEngine::pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs)
+    {
+        const juce::uint32 now = juce::Time::getMillisecondCounter();
+        const juce::uint32 prev = lastRebindPollMs.load(std::memory_order_relaxed);
+        if (now - prev < minIntervalMs)
+            return 0;
+        lastRebindPollMs.store(now, std::memory_order_relaxed);
+        return pollAppCaptureRebind();
     }
 } // namespace dsd

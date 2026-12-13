@@ -18,6 +18,7 @@ namespace dsd
         void releaseResources();
 
         void processOutputs(int numSamples);
+        void reclaimRetiredSinks();
 
         // Copies audio from output buses to device hardware output channels
         void writeToDeviceOutputs(float* const* outputChannelData, int numOutputChannels, int numSamples);

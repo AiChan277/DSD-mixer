@@ -53,34 +53,34 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 
 ## M1 Defect fixes (COMPAT 1 and 2)
 
-- [ ] **M1-01 Output sink swap race** (B1, ARCH RT-2). Publish sinks by atomic pointer, retire through
+- [x] **M1-01 Output sink swap race** (B1, ARCH RT-2). Publish sinks by atomic pointer, retire through
   the epoch reclaimer. Accept: stress test swaps the output device 1000 times while rendering, no crash,
   clean under `/fsanitize=address`.
-- [ ] **M1-02 Muted output starves its sink** (B2, ARCH RT-5). Muted outputs write silence. Accept: test
+- [x] **M1-02 Muted output starves its sink** (B2, ARCH RT-5). Muted outputs write silence. Accept: test
   mutes an output 10 s: zero underruns, FIFO fill level stays within +/- 1 block.
-- [ ] **M1-03 Click-free switches** (B4, ARCH RT-3). Crossfade PAD, polarity, mono, HPF on/off, ON/OFF,
+- [x] **M1-03 Click-free switches** (B4, ARCH RT-3). Crossfade PAD, polarity, mono, HPF on/off, ON/OFF,
   mute over 3 ms. Define the click metric (max absolute sample-to-sample difference on a 1 kHz -6 dBFS
   sine must stay below 1.5x the steady-state maximum). Accept: test toggles each switch at 20 random
   phases and meets the metric.
-- [ ] **M1-04 Gain ramps** (B6, BCAST 4.2). Linear ramps with exact end at N samples; default 5 ms.
+- [x] **M1-04 Gain ramps** (B6, BCAST 4.2). Linear ramps with exact end at N samples; default 5 ms.
   Accept: test asserts the exact sample where the target is reached at 4 block sizes.
-- [ ] **M1-05 Fader taper and minus infinity** (B7, BCAST 4.2). Extract the strip's printed-scale
+- [x] **M1-05 Fader taper and minus infinity** (B7, BCAST 4.2). Extract the strip's printed-scale
   positions into a unit-tested taper table; continuous to minus infinity. Accept: taper test; v1.2
   sessions keep their dB values on load; strip pixels unchanged (G-UI-4).
-- [ ] **M1-06 Source swap without try_lock** (B5). RCU swap of sources, `prepare()` off the audio
+- [x] **M1-06 Source swap without try_lock** (B5). RCU swap of sources, `prepare()` off the audio
   thread, crossfade on change. Accept: 1000 source swaps on one channel produce no silent block on any
   other channel.
-- [ ] **M1-07 Remote authentication hardening** (B3, CTRL SEC-1, SEC-4, SEC-5). Bind to the chosen
+- [x] **M1-07 Remote authentication hardening** (B3, CTRL SEC-1, SEC-4, SEC-5). Bind to the chosen
   interface, reject empty and weak PINs, constant-time compare, lockout, failed-attempt log. Accept:
   `ControlProtocolTests` cases for each rule; existing cases still pass.
-- [ ] **M1-08 Meter integration** (B8, BCAST 4.3 sample peak). Time-based ballistics. Accept: identical
+- [x] **M1-08 Meter integration** (B8, BCAST 4.3 sample peak). Time-based ballistics. Accept: identical
   readings (+/- 0.05 dB) at 64, 128, 256, 512 samples for tone and pink noise.
-- [ ] **M1-09 App capture rebind** (B10). Rebind by exe name when the process appears later. Accept: test
+- [x] **M1-09 App capture rebind** (B10). Rebind by exe name when the process appears later. Accept: test
   with a dummy process started after session load.
-- [ ] **M1-10 Remove dead buses** (D1). Remove `MasterBus`, `BusManager`, `MasterStrip`; keep the
+- [x] **M1-10 Remove dead buses** (D1). Remove `MasterBus`, `BusManager`, `MasterStrip`; keep the
   output limiter and loudness where they run today. Accept: build, tests and v1.2 session fixture render
   unchanged.
-- [ ] **M1-11 Gain range and clip visibility** (H3, H4, BCAST 4.2, 4.3, UI 2). Trim range -20 to +20 dB
+- [x] **M1-11 Gain range and clip visibility** (H3, H4, BCAST 4.2, 4.3, UI 2). Trim range -20 to +20 dB
   matching the knob, migration clamp with log; the strip's existing clip indication lights for a clip at
   stages A to D. Accept: tests; before/after strip snapshots attached; owner approves the visual change.
 

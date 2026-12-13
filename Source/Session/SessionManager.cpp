@@ -5,9 +5,43 @@
 #include "Plugin/PluginManager.h"
 #include "Session/SceneManager.h"
 #include <juce_data_structures/juce_data_structures.h>
+#include <mutex>
 
 namespace dsd
 {
+    namespace
+    {
+        std::mutex& migrationWarningsMutex()
+        {
+            static std::mutex mtx;
+            return mtx;
+        }
+
+        juce::StringArray& migrationWarningsStorage()
+        {
+            static juce::StringArray warnings;
+            return warnings;
+        }
+    }
+
+    juce::StringArray SessionManager::getLastMigrationWarnings()
+    {
+        std::lock_guard<std::mutex> lock(migrationWarningsMutex());
+        return migrationWarningsStorage();
+    }
+
+    void SessionManager::clearMigrationWarnings()
+    {
+        std::lock_guard<std::mutex> lock(migrationWarningsMutex());
+        migrationWarningsStorage().clear();
+    }
+
+    void SessionManager::recordMigrationWarning(const juce::String& message)
+    {
+        juce::Logger::writeToLog("[Migration] " + message);
+        std::lock_guard<std::mutex> lock(migrationWarningsMutex());
+        migrationWarningsStorage().add(message);
+    }
     bool SessionManager::saveSessionToFile(const juce::File& file,
                                           const AudioEngine& engine,
                                           const AudioDeviceManager& devManager)
@@ -43,6 +77,8 @@ namespace dsd
             chObj->setProperty("pfl", ch->getPfl());
             chObj->setProperty("inputDeviceName", juce::String(ch->getInputDeviceName()));
             chObj->setProperty("inputChannelIndex", ch->getInputChannelIndex());
+            if (!ch->getPendingAppCaptureExe().empty())
+                chObj->setProperty("pendingAppExe", juce::String(ch->getPendingAppCaptureExe()));
 
             // Serialize Plugins in Channel PluginRack
             juce::Array<juce::var> pluginsArray;
@@ -151,6 +187,8 @@ namespace dsd
         auto runningApps = WindowAudioCapture::getRunningApplications();
         auto winInputs = MultiDeviceManager::getInstance().getAvailableInputDevices();
 
+        clearMigrationWarnings();
+
         // 1. Restore Channels
         if (rootObj->hasProperty("channels"))
         {
@@ -166,7 +204,17 @@ namespace dsd
                     if (ch == nullptr) continue;
 
                     ch->setName(item["name"].toString().toStdString());
-                    ch->setGainDb(static_cast<float>(item["gainDb"]));
+                    const float rawGainDb = static_cast<float>(item["gainDb"]);
+                    const float clampedGainDb = juce::jlimit(MIN_GAIN_DB, MAX_GAIN_DB, rawGainDb);
+                    if (rawGainDb < MIN_GAIN_DB || rawGainDb > MAX_GAIN_DB)
+                    {
+                        recordMigrationWarning(
+                            "Channel " + juce::String(i + 1) + " (" + juce::String(ch->getName())
+                            + "): trim gainDb " + juce::String(rawGainDb, 1)
+                            + " dB exceeded [-20, +20] dB; clamped to "
+                            + juce::String(clampedGainDb, 1) + " dB.");
+                    }
+                    ch->setGainDb(clampedGainDb);
                     ch->setFaderDb(static_cast<float>(item["faderDb"]));
                     ch->setPan(static_cast<float>(item["pan"]));
                     ch->setMute(static_cast<bool>(item["mute"]));
@@ -182,44 +230,55 @@ namespace dsd
 
                     // Restore Input Device & Source
                     juce::String devName = item.hasProperty("inputDeviceName") ? item["inputDeviceName"].toString() : "None";
+                    juce::String pendingExeProp = item.hasProperty("pendingAppExe") ? item["pendingAppExe"].toString() : juce::String();
                     int chIdx = item.hasProperty("inputChannelIndex") ? static_cast<int>(item["inputChannelIndex"]) : -1;
                     ch->setInputDeviceName(devName.toStdString());
                     ch->setInputChannelIndex(chIdx);
 
                     if (devName.isEmpty() || devName == "None")
                     {
+                        ch->setPendingAppCaptureExe("");
                         ch->setInputSource(std::make_unique<NullInputSource>());
                     }
                     else if (devName.containsIgnoreCase("Primary In 1") || devName.containsIgnoreCase("Mic / L"))
                     {
+                        ch->setPendingAppCaptureExe("");
                         ch->setInputSource(std::make_unique<HardwareInputSource>(0, -1));
                     }
                     else if (devName.containsIgnoreCase("Primary In 2"))
                     {
+                        ch->setPendingAppCaptureExe("");
                         ch->setInputSource(std::make_unique<HardwareInputSource>(1, -1));
                     }
                     else if (devName.containsIgnoreCase("Stereo") && devName.containsIgnoreCase("Primary"))
                     {
+                        ch->setPendingAppCaptureExe("");
                         ch->setInputSource(std::make_unique<HardwareInputSource>(0, 1));
                     }
                     else if (devName.containsIgnoreCase("Sine"))
                     {
+                        ch->setPendingAppCaptureExe("");
                         auto s = std::make_unique<SineInputSource>(1000.0f);
                         s->setEnabled(true);
                         ch->setInputSource(std::move(s));
                     }
                     else if (devName.containsIgnoreCase("Noise"))
                     {
+                        ch->setPendingAppCaptureExe("");
                         ch->setInputSource(std::make_unique<NoiseInputSource>());
                     }
                     else
                     {
+                        const juce::String appTarget = pendingExeProp.isNotEmpty() ? pendingExeProp : devName;
+
                         // Check if it's an application (Window Audio Capture)
                         bool appFound = false;
                         for (const auto& app : runningApps)
                         {
-                            if (app.appName.equalsIgnoreCase(devName))
+                            if (WindowAudioCapture::normalizeExeName(app.appName)
+                                == WindowAudioCapture::normalizeExeName(appTarget))
                             {
+                                ch->setPendingAppCaptureExe(app.appName.toStdString());
                                 ch->setInputSource(std::make_unique<WindowAudioCapture>(app.processId, app.appName));
                                 appFound = true;
                                 break;
@@ -228,20 +287,37 @@ namespace dsd
 
                         if (!appFound)
                         {
+                            const juce::uint32 pid = WindowAudioCapture::findProcessIdByExeName(appTarget);
+                            if (pid != 0)
+                            {
+                                ch->setPendingAppCaptureExe(appTarget.toStdString());
+                                ch->setInputSource(std::make_unique<WindowAudioCapture>(pid, appTarget));
+                                appFound = true;
+                            }
+                        }
+
+                        if (!appFound)
+                        {
                             // Check if it's a Windows device
                             bool devFound = false;
-                            for (const auto& wDev : winInputs)
+                            if (pendingExeProp.isEmpty())
                             {
-                                if (wDev.equalsIgnoreCase(devName))
+                                for (const auto& wDev : winInputs)
                                 {
-                                    auto src = MultiDeviceManager::getInstance().createInputSourceFor(wDev);
-                                    ch->setInputSource(std::move(src));
-                                    devFound = true;
-                                    break;
+                                    if (wDev.equalsIgnoreCase(devName))
+                                    {
+                                        ch->setPendingAppCaptureExe("");
+                                        auto src = MultiDeviceManager::getInstance().createInputSourceFor(wDev);
+                                        ch->setInputSource(std::move(src));
+                                        devFound = true;
+                                        break;
+                                    }
                                 }
                             }
                             if (!devFound)
                             {
+                                // Preserve requested exe name so background polling rebinds when the app starts later (B10).
+                                ch->setPendingAppCaptureExe(appTarget.toStdString());
                                 ch->setInputSource(std::make_unique<NullInputSource>());
                             }
                         }

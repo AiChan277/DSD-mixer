@@ -2,6 +2,7 @@
 #include <iostream>
 #include <cassert>
 #include <cmath>
+#include <random>
 #include <vector>
 
 #include "Audio/AudioTypes.h"
@@ -141,6 +142,222 @@ void testGainProcessor()
     std::cout << "[PASS] GainProcessor tests passed." << std::endl;
 }
 
+void testLinearGainRampExactTargetAtBlockSizes()
+{
+    std::cout << "Testing M1-04: Linear gain ramps arrive at exact sample N across 4 block sizes..." << std::endl;
+
+    constexpr double kRate = 48000.0;
+    constexpr int kTotalSamples = 512;
+    constexpr int kExpectedRampSamples = 240; // default 5.0 ms @ 48 kHz
+    constexpr float kStartGain = 1.0f;
+    constexpr float kTargetGain = 0.25f;
+
+    const int blockSizes[] = {64, 128, 256, 512};
+    std::vector<float> referenceCurve;
+
+    for (int blockSize : blockSizes)
+    {
+        dsd::GainProcessor proc;
+        proc.prepare(kRate); // default 5 ms (BCAST 4.2)
+        CHECK(proc.getDefaultRampMs() == 5.0);
+        CHECK(proc.getRampSamples() == kExpectedRampSamples);
+        proc.reset(kStartGain);
+        proc.setTargetGainLinear(kTargetGain);
+
+        std::vector<float> rendered(kTotalSamples, 1.0f);
+        for (int offset = 0; offset < kTotalSamples; offset += blockSize)
+        {
+            float* ptrs[1] = {rendered.data() + offset};
+            proc.processBlock(ptrs, 1, blockSize);
+        }
+
+        // Exact sample index N-1 (sample 239 = 240th sample) must reach exact kTargetGain,
+        // while sample N-2 (238) must still be strictly before kTargetGain.
+        CHECK(rendered[kExpectedRampSamples - 2] > kTargetGain);
+        CHECK(rendered[kExpectedRampSamples - 1] == kTargetGain);
+        CHECK(rendered[kExpectedRampSamples] == kTargetGain);
+        CHECK(rendered[kTotalSamples - 1] == kTargetGain);
+        CHECK(!proc.isRamping());
+        CHECK(proc.getRemainingSamples() == 0);
+
+        // Verify linearity across the ramp steps
+        const float expectedStep = (kTargetGain - kStartGain) / static_cast<float>(kExpectedRampSamples);
+        for (int i = 1; i < kExpectedRampSamples - 1; ++i)
+            CHECK(std::abs((rendered[i] - rendered[i - 1]) - expectedStep) < 1.0e-6f);
+
+        if (referenceCurve.empty())
+            referenceCurve = rendered;
+        else
+        {
+            for (int i = 0; i < kTotalSamples; ++i)
+                CHECK(rendered[i] == referenceCurve[i]);
+        }
+
+        // Also test AudioChannel trim gain path with 5 ms default across the same 4 block sizes
+        dsd::AudioChannel ch(0, "RampTest");
+        ch.prepare(kRate, blockSize);
+        ch.setPan(-1.0f); // pan hard left so left output reads pure unity/trim
+        ch.setGainDb(0.0f);
+        ch.setFaderDb(0.0f);
+
+        class UnityInputSource : public dsd::AudioInputSource
+        {
+        public:
+            void prepare(double, int) override {}
+            void releaseResources() override {}
+            void readBlock(juce::AudioBuffer<float>& out, const juce::AudioBuffer<float>&, int numSamples) override
+            {
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    out.setSample(0, i, 1.0f);
+                    out.setSample(1, i, 1.0f);
+                }
+            }
+        };
+        ch.setInputSource(std::make_unique<UnityInputSource>());
+
+        juce::AudioBuffer<float> devIn(2, blockSize);
+        devIn.clear();
+        // Settle initial pan and state thoroughly across block sizes
+        for (int settleSamples = 0; settleSamples < 2048; settleSamples += blockSize)
+            ch.processBlock(devIn, blockSize);
+
+        // Change trim gain by -12 dB and capture 512 samples
+        const float minus12Db = -12.0f;
+        const float expectedTarget = dsd::GainProcessor::dbToLinear(minus12Db);
+        ch.setGainDb(minus12Db);
+
+        std::vector<float> chOut(kTotalSamples, 0.0f);
+        for (int offset = 0; offset < kTotalSamples; offset += blockSize)
+        {
+            ch.processBlock(devIn, blockSize);
+            const float* readL = ch.getOutputBuffer().getReadPointer(0);
+            for (int i = 0; i < blockSize; ++i)
+                chOut[offset + i] = readL[i];
+        }
+        CHECK(chOut[kExpectedRampSamples - 2] > expectedTarget);
+        CHECK(chOut[kExpectedRampSamples - 1] == expectedTarget);
+        CHECK(chOut[kTotalSamples - 1] == expectedTarget);
+    }
+
+    // Explicit rampMs override: 3 ms = 144 samples, 0 ms = instant jump on sample 0
+    dsd::GainProcessor customProc;
+    customProc.prepare(kRate);
+    customProc.reset(0.0f);
+    customProc.setTargetGainLinear(0.5f, 3.0);
+    std::vector<float> buf3ms(200, 1.0f);
+    float* p3 = buf3ms.data();
+    customProc.processBlock(&p3, 1, 200);
+    CHECK(buf3ms[142] < 0.5f);
+    CHECK(buf3ms[143] == 0.5f);
+
+    customProc.setTargetGainLinear(1.0f, 0.0);
+    std::vector<float> buf0ms(8, 1.0f);
+    float* p0 = buf0ms.data();
+    customProc.processBlock(&p0, 1, 8);
+    CHECK(buf0ms[0] == 1.0f);
+
+    std::cout << "[PASS] M1-04 Linear gain ramps arrive at exact sample 240 (5 ms @ 48 kHz) across 64/128/256/512." << std::endl;
+}
+
+void testFaderTaperAndMinusInfinity()
+{
+    std::cout << "Testing M1-05: Extracted fader taper table, continuous -inf tail, and v1.2 session load..." << std::endl;
+
+    // 1. Extracted printed-scale taper table has all 10 strip markings in descending order
+    CHECK(dsd::FaderTaper::kPrintedMarks.size() == 10);
+    for (size_t i = 0; i < dsd::FaderTaper::kPrintedMarks.size(); ++i)
+    {
+        const auto& mark = dsd::FaderTaper::kPrintedMarks[i];
+        CHECK(std::abs(dsd::FaderTaper::skewNormalizedPos(mark.db) - mark.normalizedPos) < 1.0e-12);
+        if (i > 0)
+        {
+            CHECK(mark.db < dsd::FaderTaper::kPrintedMarks[i - 1].db);
+            CHECK(mark.normalizedPos < dsd::FaderTaper::kPrintedMarks[i - 1].normalizedPos);
+        }
+    }
+
+    // Check key reference marks: +12 -> 1.0, 0 -> ~0.6445, -40 -> ~0.0457, -60 -> 0.0
+    CHECK(dsd::FaderTaper::kPrintedMarks.front().db == 12.0f);
+    CHECK(dsd::FaderTaper::kPrintedMarks.front().normalizedPos == 1.0);
+    CHECK(dsd::FaderTaper::kPrintedMarks.back().db == -60.0f);
+    CHECK(dsd::FaderTaper::kPrintedMarks.back().normalizedPos == 0.0);
+
+    // 2. Round-trip position <-> dB across all printed marks and interpolated intervals [+12..-40]
+    for (size_t i = 0; i < 9; ++i)
+    {
+        const float markDb = dsd::FaderTaper::kPrintedMarks[i].db;
+        const double markPos = dsd::FaderTaper::kPrintedMarks[i].normalizedPos;
+        CHECK(std::abs(dsd::FaderTaper::positionToDb(markPos) - markDb) < 1.0e-5f);
+        CHECK(std::abs(dsd::FaderTaper::dbToPosition(markDb) - markPos) < 1.0e-9);
+    }
+    const float midPosDb = dsd::FaderTaper::positionToDb(
+        0.5 * (dsd::FaderTaper::kPrintedMarks[2].normalizedPos + dsd::FaderTaper::kPrintedMarks[3].normalizedPos));
+    CHECK(std::abs(midPosDb - (-2.5f)) < 1.0e-4f); // midpoint between 0 and -5 dB interpolated in dB
+
+    // 3. Bottom end stop hits true 0.0 amplitude / -inf with NO jump anywhere along the tail (B7)
+    CHECK(dsd::FaderTaper::positionToLinear(0.0) == 0.0f);
+    CHECK(dsd::FaderTaper::positionToDb(0.0) == -std::numeric_limits<float>::infinity());
+    CHECK(dsd::GainProcessor::dbToLinear(-std::numeric_limits<float>::infinity()) == 0.0f);
+    CHECK(dsd::GainProcessor::dbToLinear(-60.0f) == 0.0f);
+
+    float prevPosAmp = 0.0f;
+    for (int step = 1; step <= 1000; ++step)
+    {
+        const double pos = static_cast<double>(step) / 10000.0; // 0.0001 .. 0.1000 spanning -inf..-33 dB
+        const float amp = dsd::FaderTaper::positionToLinear(pos);
+        CHECK(amp > prevPosAmp);
+        CHECK((amp - prevPosAmp) < 5.0e-4f);
+        prevPosAmp = amp;
+    }
+
+    // Verify GainProcessor::dbToLinear & linearToDb continuity across the [-60, -54] fade tail (B7)
+    float prevDbAmp = 0.0f;
+    for (int i = 1; i <= 400; ++i)
+    {
+        const float db = -60.0f + static_cast<float>(i) * 0.05f; // -59.95 .. -40.0 dB
+        const float amp = dsd::GainProcessor::dbToLinear(db);
+        CHECK(amp > prevDbAmp);
+        CHECK((amp - prevDbAmp) < 1.0e-4f); // no -60 dB cliff (v1.2 jumped 0.00101 -> 0.0)
+        CHECK(std::abs(dsd::GainProcessor::linearToDb(amp) - db) < 1.0e-3f);
+        prevDbAmp = amp;
+    }
+
+    // 4. v1.2 session compatibility: load v1.2 schema JSON and verify exact dB values preserved
+    const char* v12Json = R"JSON({
+        "channels": [
+            { "name": "Vocal", "gainDb": 6.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "Music", "gainDb": 0.0, "faderDb": -15.5, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "SFX",   "gainDb": -10.0, "faderDb": -40.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "Floor", "gainDb": 0.0, "faderDb": -60.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "Hot",   "gainDb": 12.0, "faderDb": 12.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 }
+        ],
+        "outputs": [
+            { "name": "Main", "faderDb": -2.5, "mute": false, "monitor": false, "deviceChannelOffset": 0, "outputDeviceName": "None" }
+        ]
+    })JSON";
+
+    juce::File v12File = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("test_v12_fader_taper_compat.dsd");
+    CHECK(v12File.replaceWithText(v12Json));
+
+    dsd::AudioEngine sessionEngine;
+    dsd::AudioDeviceManager sessionDevMgr;
+    CHECK(dsd::SessionManager::loadSessionFromFile(v12File, sessionEngine, sessionDevMgr));
+
+    auto& chMgr = sessionEngine.getChannelManager();
+    CHECK(std::abs(chMgr.getChannel(0)->getFaderDb() - 0.0f) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(1)->getFaderDb() - (-15.5f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(2)->getFaderDb() - (-40.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(3)->getFaderDb() - (-60.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(4)->getFaderDb() - 12.0f) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(0)->getGainDb() - 6.0f) < 1.0e-5f);
+    CHECK(std::abs(sessionEngine.getOutputManager().getOutput(0)->getFaderDb() - (-2.5f)) < 1.0e-5f);
+    v12File.deleteFile();
+
+    std::cout << "[PASS] M1-05 Fader taper table, continuous -inf tail, and v1.2 dB load compatibility passed." << std::endl;
+}
+
 void testPanProcessor()
 {
     std::cout << "[TEST] Running PanProcessor tests..." << std::endl;
@@ -192,6 +409,127 @@ void testMeterProcessor()
     CHECK(values.clipped.load() == true);
 
     std::cout << "[PASS] MeterProcessor tests passed." << std::endl;
+}
+
+void testMeterTimeBasedBallisticsBlockSizeInvariant()
+{
+    std::cout << "Testing M1-08: Time-based IEC 60268-18 ballistics (+/- 0.05 dB) at 64/128/256/512 for tone and pink noise..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kTotalSamples = 512 * 190; // 97280 samples (~2.03 s, divisible by 64, 128, 256, 512)
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    const int blockSizes[] = {64, 128, 256, 512};
+
+    // 1. Pre-generate deterministic 1 kHz -12 dBFS sine tone & Paul Kellet pink noise
+    std::vector<float> tone(kTotalSamples);
+    std::vector<float> pink(kTotalSamples);
+    {
+        const float amp = std::pow(10.0f, -12.0f / 20.0f);
+        double phase = 0.0;
+        const double inc = 2.0 * 3.14159265358979323846 * 1000.0 / kSampleRate;
+
+        // Deterministic Paul Kellet pink noise filter over uniform white noise
+        uint64_t rngState = 0x5EED108ULL;
+        double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0;
+
+        for (int i = 0; i < kTotalSamples; ++i)
+        {
+            tone[i] = amp * static_cast<float>(std::sin(phase));
+            phase += inc;
+
+            rngState = rngState * 6364136223846793005ULL + 1442695040888963407ULL;
+            const double white = (static_cast<double>(rngState >> 33) / 1073741824.0) - 1.0;
+            b0 = 0.99886 * b0 + white * 0.0555179;
+            b1 = 0.99332 * b1 + white * 0.0750759;
+            b2 = 0.96900 * b2 + white * 0.1538520;
+            b3 = 0.86650 * b3 + white * 0.3104856;
+            b4 = 0.55000 * b4 + white * 0.5329522;
+            b5 = -0.7616 * b5 - white * 0.0168980;
+            const double pinkRaw = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
+            b6 = white * 0.115926;
+            pink[i] = static_cast<float>(std::clamp(pinkRaw, -0.95, 0.95));
+        }
+    }
+
+    auto toDb = [](float lin) -> double
+    {
+        return 20.0 * std::log10(std::max<double>(lin, 1.0e-12));
+    };
+
+    auto verifySignalAcrossBlockSizes = [&](const std::vector<float>& sig, const char* label)
+    {
+        double refPeakDb = 0.0;
+        double refRmsDb = 0.0;
+        double refHoldDb = 0.0;
+        bool haveRef = false;
+
+        for (int blockSize : blockSizes)
+        {
+            dsd::MeterProcessor meter;
+            meter.prepare(kSampleRate);
+            dsd::MeterValues mv;
+
+            for (int off = 0; off < kTotalSamples; off += blockSize)
+                meter.processBlock(sig.data() + off, sig.data() + off, blockSize, mv);
+
+            const double peakDb = toDb(mv.peakL.load());
+            const double rmsDb  = toDb(mv.rmsL.load());
+            const double holdDb = toDb(mv.peakHoldL.load());
+
+            if (!haveRef)
+            {
+                refPeakDb = peakDb;
+                refRmsDb  = rmsDb;
+                refHoldDb = holdDb;
+                haveRef = true;
+            }
+            else
+            {
+                CHECK(std::abs(peakDb - refPeakDb) <= 0.05);
+                CHECK(std::abs(rmsDb  - refRmsDb)  <= 0.05);
+                CHECK(std::abs(holdDb - refHoldDb) <= 0.05);
+            }
+        }
+        std::cout << "  " << label << ": peak=" << refPeakDb << " dBFS, rms=" << refRmsDb
+                  << " dBFS, hold=" << refHoldDb << " dBFS (all within +/- 0.05 dB across 64..512)" << std::endl;
+    };
+
+    verifySignalAcrossBlockSizes(tone, "1 kHz -12 dBFS tone");
+    verifySignalAcrossBlockSizes(pink, "Pink noise");
+
+    // 2. Verify IEC 60268-18 ballistics: 2.0 s peak hold + 20 dB / 1.7 s logarithmic fall
+    {
+        dsd::MeterProcessor meter;
+        meter.prepare(kSampleRate);
+        dsd::MeterValues mv;
+
+        std::vector<float> impulse(256, 0.0f);
+        impulse[0] = 0.5f; // -6.0206 dBFS
+        meter.processBlock(impulse.data(), impulse.data(), 256, mv);
+        const float initialHold = mv.peakHoldL.load();
+        CHECK(std::abs(initialHold - 0.5f) < 1.0e-5f);
+
+        // Process silence for 1.7 s while hold is active: sample peak falls 20 dB, peakHold stays at 0.5f
+        std::vector<float> silence(256, 0.0f);
+        const int blocks17s = static_cast<int>((1.7 * kSampleRate - 255.0) / 256.0);
+        for (int b = 0; b < blocks17s; ++b)
+            meter.processBlock(silence.data(), silence.data(), 256, mv);
+
+        const double peakDropDb = toDb(mv.peakL.load()) - toDb(0.5f);
+        CHECK(std::abs(peakDropDb - (-20.0)) < 0.2);
+        CHECK(std::abs(mv.peakHoldL.load() - 0.5f) < 1.0e-5f); // still held during 2.0 s hold
+
+        // Advance past 2.0 s hold + another 1.7 s fall: peakHold drops -20 dB (not linearly to 0!)
+        const int blocks2sPlus17s = static_cast<int>(((0.3 + 1.7) * kSampleRate) / 256.0);
+        for (int b = 0; b < blocks2sPlus17s; ++b)
+            meter.processBlock(silence.data(), silence.data(), 256, mv);
+
+        const double holdDropDb = toDb(mv.peakHoldL.load()) - toDb(0.5f);
+        CHECK(std::abs(holdDropDb - (-20.0)) < 0.3);
+    }
+
+    (void)kTwoPi;
+    std::cout << "[PASS] M1-08 Time-based meter ballistics verified within +/- 0.05 dB across 64/128/256/512." << std::endl;
 }
 
 void test16x4RoutingAndOutputs()
@@ -1005,7 +1343,7 @@ void testPreFaderSends()
     CHECK(std::abs(pre - 0.5f) < 1.0e-3f); // PRE ignores fader and pan (pre-pan, unity)
 
     ch->setMute(true);
-    run(2);
+    run(3); // 3 * 128 = 384 samples > 3 ms (144 samples) PRE mute crossfade (ARCH RT-3)
     CHECK(outputMgr.getOutput(2)->getBuffer().getMagnitude(0, 0, n) < 1.0e-6f); // MUTE kills PRE too
 
     ch->setMute(false);
@@ -2080,18 +2418,22 @@ void testPreGainMetering()
     CHECK(postGain.peakL.load() > 0.40f);
     CHECK(postGain.peakL.load() > preGain.peakL.load() * 2.5f);
 
-    // Now test extreme cut: Gain = -60 dB
+    // Now test minimum trim cut: Gain = -20 dB (0.1x), settle IEC 20 dB / 1.7 s meter decay > 2.5 s
+    ch.setGainDb(-20.0f);
+    CHECK(std::abs(ch.getGainDb() - (-20.0f)) < 1.0e-5f);
     ch.setGainDb(-60.0f);
-    for (int b = 0; b < kSettleBlocks; ++b)
+    CHECK(std::abs(ch.getGainDb() - (-20.0f)) < 1.0e-5f);
+
+    for (int b = 0; b < 1500; ++b)
         ch.processBlock(devIn, 128);
 
     // Stage A Pre-Gain meter must STILL read ~0.12589f
     const auto& preGain2 = ch.getMeterPreGain();
     CHECK(std::abs(preGain2.peakL.load() - inputAmplitude) < 0.02f);
 
-    // Post-gain meter must be 0
+    // Post-gain meter must read ~0.012589f (-20 dB = 0.1x)
     const auto& postGain2 = ch.getMeterPostGain();
-    CHECK(postGain2.peakL.load() < 0.001f);
+    CHECK(std::abs(postGain2.peakL.load() - (inputAmplitude * 0.1f)) < 0.002f);
 
     std::cout << "[PASS] Pre-Gain Metering (Stage A) tests passed." << std::endl;
 }
@@ -2132,11 +2474,12 @@ void testGainAndFaderControls()
     CHECK(std::abs(postGain2 - 1.0f) < 0.05f);
     CHECK(std::abs(postFader2 - 0.5f * kCentrePan) < 0.05f);
 
-    // 3. Gain at -60 dB (silence)
-    ch.setGainDb(-60.0f);
-    for (int b = 0; b < kSettleBlocks; ++b)
+    // 3. Trim at -20 dB (0.1x -> 0.05f post-gain) and Fader at -60 dB (silence on post-fader)
+    ch.setGainDb(-20.0f);
+    ch.setFaderDb(-60.0f);
+    for (int b = 0; b < 2200; ++b)
         ch.processBlock(devIn, 128);
-    CHECK(ch.getMeterPostGain().peakL.load() < 0.001f);
+    CHECK(std::abs(ch.getMeterPostGain().peakL.load() - 0.05f) < 0.005f);
     CHECK(ch.getMeterPostFader().peakL.load() < 0.001f);
 
     std::cout << "[PASS] Gain and Fader controls tests passed." << std::endl;
@@ -2176,7 +2519,7 @@ void testOnOffVsMuteSemantics()
     CHECK(ch.getDisableOutput() == false);
     CHECK(ch.getMute() == true);
 
-    for (int b = 0; b < kSettleBlocks; ++b) // mute ramps down
+    for (int b = 0; b < 2200; ++b) // mute ramps down and IEC 20 dB / 1.7 s meter decays < -60 dBFS
         ch.processBlock(devIn, 128);
     // With Mute, PreGain is still active, but PostFader is 0.0f
     CHECK(ch.getMeterPreGain().peakL.load() > 0.4f);
@@ -2270,10 +2613,11 @@ void testPadDsp()
     CHECK(std::abs(preGainOff - 0.5f) < 0.02f);
     CHECK(std::abs(postGainOff - 0.5f) < 0.02f);
 
-    // 2. PAD ON: -20 dB attenuation (~0.1x linear, 0.5 * 0.1 = 0.05)
+    // 2. PAD ON: -20 dB attenuation (~0.1x linear, 0.5 * 0.1 = 0.05) settled after 3 ms crossfade & 20 dB/1.7 s meter decay
     // PRE-GAIN meter must STILL read raw input (~0.5f) before PAD!
     ch.setPadEnabled(true);
-    ch.processBlock(devIn, 128);
+    for (int b = 0; b < 750; ++b)
+        ch.processBlock(devIn, 128);
 
     float preGainOn = ch.getMeterPreGain().peakL.load();
     float postGainOn = ch.getMeterPostGain().peakL.load();
@@ -2451,9 +2795,10 @@ void testPhaseAndMono()
     juce::AudioBuffer<float> devIn(2, 128);
     devIn.clear();
 
-    // 1. Force Mono test: (0.6 + 0.2) * 0.5 = 0.4
+    // 1. Force Mono test: (0.6 + 0.2) * 0.5 = 0.4 after 3 ms crossfade (ARCH RT-3)
     ch.setForceMono(true);
-    ch.processBlock(devIn, 128);
+    for (int b = 0; b < 3; ++b)
+        ch.processBlock(devIn, 128);
 
     auto& bufMono = ch.getOutputBuffer();
     for (int i = 0; i < 128; ++i)
@@ -2462,9 +2807,10 @@ void testPhaseAndMono()
         CHECK(std::abs(bufMono.getSample(1, i) - 0.4f * kCentrePan) < 0.001f);
     }
 
-    // 2. Phase Invert test: -0.4f
+    // 2. Phase Invert test: -0.4f after 3 ms crossfade (ARCH RT-3)
     ch.setPhaseInvert(true);
-    ch.processBlock(devIn, 128);
+    for (int b = 0; b < 3; ++b)
+        ch.processBlock(devIn, 128);
 
     auto& bufPhase = ch.getOutputBuffer();
     for (int i = 0; i < 128; ++i)
@@ -2522,6 +2868,144 @@ static void testMultiDeviceSineFrequency()
     std::cout << "[PASS] MultiDeviceManager \"Sine Wave (1 kHz)\" produces 1000 Hz at -12 dBFS." << std::endl;
 }
 
+static void testEpochReclaimerAndOutputSinkSwapRace()
+{
+    std::cout << "[TEST] M1-01 EpochReclaimer and 1000+ concurrent OutputSink swaps..." << std::endl;
+
+    // 1. EpochReclaimer defers deletion while reader guard is held, then frees once exited
+    {
+        dsd::EpochReclaimer reclaimer;
+        std::atomic<int> aliveCount{0};
+
+        struct Probe
+        {
+            std::atomic<int>& alive;
+            explicit Probe(std::atomic<int>& a) : alive(a) { alive.fetch_add(1, std::memory_order_relaxed); }
+            ~Probe() { alive.fetch_sub(1, std::memory_order_relaxed); }
+        };
+
+        auto p1 = std::make_unique<Probe>(aliveCount);
+        CHECK(aliveCount.load() == 1);
+
+        {
+            dsd::EpochReclaimer::ReaderGuard guard(reclaimer);
+            reclaimer.retire(std::move(p1));
+            CHECK(aliveCount.load() == 1); // pinned while reader active
+            CHECK(reclaimer.reclaimReady() == 0);
+            CHECK(aliveCount.load() == 1);
+        }
+
+        CHECK(reclaimer.reclaimReady() == 1);
+        CHECK(aliveCount.load() == 0);
+        CHECK(reclaimer.getRetiredCount() == 0);
+    }
+
+    // 2. OutputBus stress test: swap sink 1200 times while audio thread renders continuously
+    {
+        std::atomic<int> aliveSinks{0};
+        std::atomic<int> destroyedReads{0};
+        std::atomic<uint64_t> totalWrites{0};
+
+        struct StressOutputSink final : public dsd::OutputSink
+        {
+            std::atomic<int>& aliveRef;
+            std::atomic<int>& errRef;
+            std::atomic<uint64_t>& writesRef;
+            std::atomic<uint32_t> magic{0x5A5A5A5Au};
+            std::atomic<bool> prepared{false};
+
+            StressOutputSink(std::atomic<int>& alive, std::atomic<int>& err, std::atomic<uint64_t>& writes)
+                : aliveRef(alive), errRef(err), writesRef(writes)
+            {
+                aliveRef.fetch_add(1, std::memory_order_relaxed);
+            }
+
+            ~StressOutputSink() override
+            {
+                magic.store(0xDEADDEADu, std::memory_order_release);
+                aliveRef.fetch_sub(1, std::memory_order_relaxed);
+            }
+
+            void prepare(double /*sampleRate*/, int /*maxBlockSize*/) override
+            {
+                prepared.store(true, std::memory_order_release);
+            }
+
+            void releaseResources() override
+            {
+                prepared.store(false, std::memory_order_release);
+            }
+
+            void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override
+            {
+                if (magic.load(std::memory_order_acquire) != 0x5A5A5A5Au || !prepared.load(std::memory_order_acquire))
+                    errRef.fetch_add(1, std::memory_order_relaxed);
+                volatile float sum = 0.0f;
+                if (numSamples > 0 && buffer.getNumChannels() > 0)
+                    sum = buffer.getSample(0, 0);
+                (void)sum;
+                writesRef.fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+
+        {
+            dsd::OutputBus bus(2, "HEADPHONES", -1);
+            bus.prepare(48000.0, 128);
+            bus.getBuffer().clear();
+
+            bus.setOutputSink(std::make_unique<StressOutputSink>(aliveSinks, destroyedReads, totalWrites));
+
+            std::atomic<bool> stopRender{false};
+            std::thread renderThread([&]()
+            {
+                while (!stopRender.load(std::memory_order_acquire))
+                {
+                    bus.processBlock(128);
+                }
+            });
+
+            // Wait until the render thread is actively calling sink->writeBlock before racing swaps.
+            while (totalWrites.load(std::memory_order_acquire) < 10)
+                std::this_thread::yield();
+
+            constexpr int kNumSwaps = 1200;
+            for (int i = 0; i < kNumSwaps; ++i)
+            {
+                if ((i % 10) == 9)
+                    bus.setOutputSink(nullptr);
+                else
+                    bus.setOutputSink(std::make_unique<StressOutputSink>(aliveSinks, destroyedReads, totalWrites));
+
+                if ((i % 25) == 0)
+                    bus.reclaimRetiredSinks();
+                if ((i % 4) == 0)
+                {
+                    const uint64_t before = totalWrites.load(std::memory_order_acquire);
+                    for (int spins = 0; spins < 50 && totalWrites.load(std::memory_order_acquire) == before; ++spins)
+                        std::this_thread::yield();
+                }
+            }
+
+            bus.setOutputSink(std::make_unique<StressOutputSink>(aliveSinks, destroyedReads, totalWrites));
+            const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (totalWrites.load(std::memory_order_acquire) < 200 && std::chrono::steady_clock::now() < waitDeadline)
+                std::this_thread::yield();
+
+            stopRender.store(true, std::memory_order_release);
+            renderThread.join();
+            bus.reclaimRetiredSinks();
+            CHECK(destroyedReads.load() == 0);
+            CHECK(totalWrites.load() > 0);
+        }
+
+        CHECK(aliveSinks.load() == 0);
+        std::cout << "  Completed 1200 concurrent OutputSink swaps, " << totalWrites.load()
+                  << " sink writeBlock calls, 0 invalid accesses, 0 leaks." << std::endl;
+    }
+
+    std::cout << "[PASS] M1-01 EpochReclaimer and OutputSink concurrent swap stress test passed." << std::endl;
+}
+
 static void testDefaultBlockSizeSelection()
 {
     std::cout << "[TEST] M0-08 Default block size selection and saved-setting preservation..." << std::endl;
@@ -2568,16 +3052,903 @@ static void testDefaultBlockSizeSelection()
     std::cout << "[PASS] M0-08 Default block size selection and saved-setting preservation passed." << std::endl;
 }
 
+static void testMutedOutputFeedsSilenceToSink()
+{
+    std::cout << "[TEST] M1-02 Muted OutputBus writes silence to keep sink FIFO stable (10 s)..." << std::endl;
+
+    struct FifoOutputSink final : public dsd::OutputSink
+    {
+        dsd::AdaptiveResamplingFifo fifo;
+
+        void prepare(double sampleRate, int /*maxBlockSize*/) override
+        {
+            fifo.prepare(sampleRate, sampleRate, 2);
+        }
+
+        void releaseResources() override { fifo.reset(); }
+
+        void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override
+        {
+            fifo.push(buffer.getArrayOfReadPointers(), buffer.getNumChannels(), numSamples);
+        }
+    };
+
+    auto ownedSink = std::make_unique<FifoOutputSink>();
+    auto* sinkPtr = ownedSink.get();
+
+    dsd::OutputBus bus(2, "HEADPHONES", -1);
+    bus.prepare(48000.0, 128);
+    bus.setOutputSink(std::move(ownedSink));
+
+    constexpr int kBlock = 128;
+    constexpr double kProducerRate = 48000.0;
+    constexpr double kConsumerDriftPpm = 150.0;
+    const double producerPeriod = static_cast<double>(kBlock) / kProducerRate;
+    const double consumerPeriod = static_cast<double>(kBlock) / (kProducerRate * (1.0 + kConsumerDriftPpm * 1.0e-6));
+
+    double tProducer = 0.0;
+    double tConsumer = 0.0;
+    double phase = 0.0;
+    const double phaseInc = 2.0 * 3.14159265358979323846 * 1000.0 / kProducerRate;
+
+    std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+    float* outPtrs[2] = { outL.data(), outR.data() };
+
+    auto stepBlock = [&](double durationSec, bool mutedAfterSettle, double& maxFillErr, float& tailMaxAbs, uint64_t& underrunStart)
+    {
+        const double startTime = tConsumer;
+        const double targetEnd = startTime + durationSec;
+        bool underrunSnapTaken = false;
+        while (tConsumer < targetEnd)
+        {
+            if (tProducer <= tConsumer)
+            {
+                auto& buf = bus.getBuffer();
+                float* l = buf.getWritePointer(0);
+                float* r = buf.getWritePointer(1);
+                for (int i = 0; i < kBlock; ++i)
+                {
+                    const float s = static_cast<float>(0.5 * std::sin(phase));
+                    l[i] = s;
+                    r[i] = s;
+                    phase += phaseInc;
+                }
+                bus.processBlock(kBlock);
+                tProducer += producerPeriod;
+            }
+            else
+            {
+                sinkPtr->fifo.pull(outPtrs, 2, kBlock);
+                tConsumer += consumerPeriod;
+                const double elapsed = tConsumer - startTime;
+                if (!underrunSnapTaken && elapsed >= 0.05)
+                {
+                    underrunSnapTaken = true;
+                    underrunStart = sinkPtr->fifo.getUnderrunCount();
+                }
+                if (elapsed >= 0.5)
+                {
+                    const double err = std::abs(sinkPtr->fifo.getAverageFillFrames() - sinkPtr->fifo.getTargetFillFrames());
+                    maxFillErr = std::max(maxFillErr, err);
+                }
+                if (mutedAfterSettle && elapsed >= 0.25)
+                {
+                    for (int i = 0; i < kBlock; ++i)
+                        tailMaxAbs = std::max(tailMaxAbs, std::max(std::abs(outL[i]), std::abs(outR[i])));
+                }
+                if (!mutedAfterSettle && elapsed >= 0.25)
+                {
+                    for (int i = 0; i < kBlock; ++i)
+                        tailMaxAbs = std::max(tailMaxAbs, std::abs(outL[i]));
+                }
+            }
+        }
+    };
+
+    // 1. Prime for 2 s unmuted
+    double warmupErr = 0.0;
+    float warmupPeak = 0.0f;
+    uint64_t warmupUnderruns = 0;
+    stepBlock(2.0, false, warmupErr, warmupPeak, warmupUnderruns);
+    CHECK(warmupPeak > 0.2f);
+    CHECK(sinkPtr->fifo.getUnderrunCount() == 0);
+
+    // 2. Mute for 10 full seconds
+    bus.setMute(true);
+    double muteFillErr = 0.0;
+    float muteTailPeak = 0.0f;
+    uint64_t underrunsAtMuteStart = 0;
+    stepBlock(10.0, true, muteFillErr, muteTailPeak, underrunsAtMuteStart);
+    const uint64_t underrunsDuringMute = sinkPtr->fifo.getUnderrunCount() - underrunsAtMuteStart;
+
+    std::cout << "  10 s mute: underruns=" << underrunsDuringMute
+              << ", maxFillErr=" << muteFillErr << " frames (limit < 128)"
+              << ", settledTailPeak=" << muteTailPeak << std::endl;
+
+    CHECK(underrunsDuringMute == 0);
+    CHECK(muteFillErr < 128.0);
+    CHECK(muteTailPeak < 1.0e-5f);
+
+    // 3. Unmute cleanly for 1 s
+    bus.setMute(false);
+    double resumeFillErr = 0.0;
+    float resumePeak = 0.0f;
+    uint64_t underrunsAtResume = 0;
+    stepBlock(1.0, false, resumeFillErr, resumePeak, underrunsAtResume);
+    CHECK(sinkPtr->fifo.getUnderrunCount() == 0);
+    CHECK(resumePeak > 0.2f);
+
+    std::cout << "[PASS] M1-02 Muted output wrote silence continuously for 10 s with 0 underruns." << std::endl;
+}
+
+void testClickFreeSwitchesAtRandomPhases()
+{
+    std::cout << "Testing M1-03: Click-free 3 ms switch crossfades across 20 random phases..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 64;
+    constexpr float kSineAmp = 0.50118723f; // 10^(-6/20) = -6 dBFS
+    constexpr double kTwoPi = 6.28318530717958647692;
+    constexpr double kPhaseInc = kTwoPi * 1000.0 / kSampleRate;
+
+    // Steady-state analytical max |sin(w(n)) - sin(w(n-1))| for verification and ratio checks
+    const float expectedSteadyMax = kSineAmp * 2.0f * static_cast<float>(std::sin(kPhaseInc * 0.5));
+
+    enum class SwitchKind
+    {
+        Pad,
+        Polarity,
+        Mono,
+        Hpf,
+        ChannelMute,
+        ChannelOnOff,
+        OutputMute
+    };
+
+    const SwitchKind kinds[] = {
+        SwitchKind::Pad,
+        SwitchKind::Polarity,
+        SwitchKind::Mono,
+        SwitchKind::Hpf,
+        SwitchKind::ChannelMute,
+        SwitchKind::ChannelOnOff,
+        SwitchKind::OutputMute
+    };
+
+    std::mt19937 rng(0xD5D1003u);
+    std::uniform_int_distribution<int> startSampleDist(0, 47);
+
+    float globalWorstRatio = 0.0f;
+
+    for (SwitchKind kind : kinds)
+    {
+        for (int trial = 0; trial < 20; ++trial)
+        {
+            dsd::ChannelManager chMgr;
+            dsd::OutputManager outMgr;
+            dsd::RoutingEngine router;
+
+            chMgr.initializeDefaultChannels(2);
+            outMgr.initializeDefaultOutputs(1);
+            chMgr.prepare(kSampleRate, kBlockSize);
+            outMgr.prepare(kSampleRate, kBlockSize);
+            router.prepare(kSampleRate, kBlockSize);
+
+            auto* ch = chMgr.getChannel(0);
+            auto* out0 = outMgr.getOutput(0);
+            CHECK(ch != nullptr && out0 != nullptr);
+
+            // Center-pan rule yields 1/sqrt(2) unless pan is hard or mono sums L/R;
+            // keep pan centered and normalize steadyMax against the actual channel/bus output.
+            ch->setGainDb(0.0f);
+            ch->setFaderDb(0.0f);
+            ch->setPan(0.0f);
+            out0->setFaderDb(0.0f);
+            router.setRouteEnabled(0, 0, true);
+            router.setRouteGainDb(0, 0, 0.0f);
+
+            const int phaseShift = startSampleDist(rng);
+            double phase = static_cast<double>(phaseShift) * kPhaseInc;
+
+            juce::AudioBuffer<float> inBuf(2, kBlockSize);
+            juce::AudioBuffer<float> emptyIn(2, kBlockSize);
+            emptyIn.clear();
+
+            auto fillInputBlock = [&](int samples)
+            {
+                float* inL = inBuf.getWritePointer(0);
+                float* inR = inBuf.getWritePointer(1);
+                for (int i = 0; i < samples; ++i)
+                {
+                    const float s = kSineAmp * static_cast<float>(std::sin(phase));
+                    phase += kPhaseInc;
+                    inL[i] = s;
+                    inR[i] = (kind == SwitchKind::Mono) ? 0.0f : s;
+                }
+            };
+
+            class BufferInputSource : public dsd::AudioInputSource
+            {
+            public:
+                explicit BufferInputSource(const juce::AudioBuffer<float>& src) : source(src) {}
+                void prepare(double, int) override {}
+                void releaseResources() override {}
+                void readBlock(juce::AudioBuffer<float>& outputBuffer,
+                               const juce::AudioBuffer<float>&,
+                               int numSamples) override
+                {
+                    outputBuffer.copyFrom(0, 0, source.getReadPointer(0), numSamples);
+                    outputBuffer.copyFrom(1, 0, source.getReadPointer(1), numSamples);
+                }
+            private:
+                const juce::AudioBuffer<float>& source;
+            };
+            ch->setInputSource(std::make_unique<BufferInputSource>(inBuf));
+
+            auto runOneBlock = [&](const float*& outPtrL,
+                                   const float*& outPtrR,
+                                   int& outCount)
+            {
+                fillInputBlock(kBlockSize);
+                ch->processBlock(emptyIn, kBlockSize);
+                if (kind == SwitchKind::ChannelOnOff || kind == SwitchKind::OutputMute)
+                {
+                    router.routeChannelsToOutputs(chMgr, outMgr, kBlockSize);
+                    out0->processBlock(kBlockSize);
+                    const auto& busBuf = out0->getBuffer();
+                    outPtrL = busBuf.getReadPointer(0);
+                    outPtrR = busBuf.getReadPointer(1);
+                }
+                else
+                {
+                    const auto& chOut = ch->getOutputBuffer();
+                    outPtrL = chOut.getReadPointer(0);
+                    outPtrR = chOut.getReadPointer(1);
+                }
+                outCount = kBlockSize;
+            };
+
+            auto measureMaxDiff = [](const float* ptr, int count, float& prevSample, bool& havePrev) -> float
+            {
+                float m = 0.0f;
+                for (int i = 0; i < count; ++i)
+                {
+                    if (havePrev)
+                        m = std::max(m, std::abs(ptr[i] - prevSample));
+                    prevSample = ptr[i];
+                    havePrev = true;
+                }
+                return m;
+            };
+
+            // Warm up 4 blocks (256 samples > 5 ms) and capture steady-state max sample-to-sample diff.
+            const float* outL = nullptr;
+            const float* outR = nullptr;
+            int outN = 0;
+            float steadyMax = 0.0f;
+            float prevL = 0.0f;
+            float prevR = 0.0f;
+            bool havePrevL = false;
+            bool havePrevR = false;
+
+            for (int b = 0; b < 4; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                if (b >= 2)
+                {
+                    steadyMax = std::max(steadyMax, measureMaxDiff(outL, outN, prevL, havePrevL));
+                    if (kind == SwitchKind::Mono)
+                        measureMaxDiff(outR, outN, prevR, havePrevR);
+                }
+                else
+                {
+                    prevL = outL[outN - 1];
+                    prevR = outR[outN - 1];
+                    havePrevL = true;
+                    havePrevR = true;
+                }
+            }
+            CHECK(steadyMax > expectedSteadyMax * 0.4f);
+
+            auto setSwitchState = [&](bool engage)
+            {
+                switch (kind)
+                {
+                    case SwitchKind::Pad:          ch->setPadEnabled(engage); break;
+                    case SwitchKind::Polarity:     ch->setPhaseInvert(engage); break;
+                    case SwitchKind::Mono:         ch->setForceMono(engage); break;
+                    case SwitchKind::Hpf:          ch->setHpfEnabled(engage); break;
+                    case SwitchKind::ChannelMute:  ch->setMute(engage); break;
+                    case SwitchKind::ChannelOnOff: ch->setDisableOutput(engage); break;
+                    case SwitchKind::OutputMute:   out0->setMute(engage); break;
+                }
+            };
+
+            // Toggle ON and measure 4 blocks (256 samples = 5.33 ms, spanning the entire 3 ms crossfade).
+            setSwitchState(true);
+            float transitionMaxOn = 0.0f;
+            for (int b = 0; b < 4; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                transitionMaxOn = std::max(transitionMaxOn, measureMaxDiff(outL, outN, prevL, havePrevL));
+                if (kind == SwitchKind::Mono)
+                    transitionMaxOn = std::max(transitionMaxOn, measureMaxDiff(outR, outN, prevR, havePrevR));
+            }
+            const float ratioOn = transitionMaxOn / steadyMax;
+            globalWorstRatio = std::max(globalWorstRatio, ratioOn);
+            CHECK(ratioOn < 1.5f);
+
+            // Advance continuously across 1-3 steady blocks so the un-toggle occurs at a fresh phase
+            const int preOffBlocks = 1 + (startSampleDist(rng) % 3);
+            for (int b = 0; b < preOffBlocks; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                prevL = outL[outN - 1];
+                prevR = outR[outN - 1];
+            }
+
+            setSwitchState(false);
+            float transitionMaxOff = 0.0f;
+            for (int b = 0; b < 4; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                transitionMaxOff = std::max(transitionMaxOff, measureMaxDiff(outL, outN, prevL, havePrevL));
+                if (kind == SwitchKind::Mono)
+                    transitionMaxOff = std::max(transitionMaxOff, measureMaxDiff(outR, outN, prevR, havePrevR));
+            }
+            const float ratioOff = transitionMaxOff / steadyMax;
+            globalWorstRatio = std::max(globalWorstRatio, ratioOff);
+            CHECK(ratioOff < 1.5f);
+        }
+    }
+
+    std::cout << "[PASS] M1-03 All 7 switch paths x 20 random phases (ON+OFF) stayed below 1.5x steadyMax "
+              << "(worst ratio = " << globalWorstRatio << "x)." << std::endl;
+}
+
+void testRcuSourceSwapNoDropoutsAndCrossfades()
+{
+    std::cout << "Testing M1-06: RCU input source swap without try_lock (1000+ swaps, off-RT prepare, 3 ms crossfade)..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 128;
+
+    // 1. Crossfade check: live swap between +0.5f and -0.5f sources must transition smoothly over 3 ms
+    {
+        dsd::AudioChannel ch(0, "Crossfade");
+        ch.prepare(kSampleRate, kBlockSize);
+        ch.setPan(-1.0f);
+        ch.setGainDb(0.0f);
+        ch.setFaderDb(0.0f);
+
+        juce::AudioBuffer<float> devIn(2, kBlockSize);
+        devIn.clear();
+
+        ch.setInputSource(std::make_unique<ConstantInputSource>(0.5f));
+        for (int b = 0; b < 4; ++b)
+            ch.processBlock(devIn, kBlockSize);
+        const float preSwap = ch.getOutputBuffer().getSample(0, kBlockSize - 1);
+        CHECK(std::abs(preSwap - 0.5f) < 1.0e-4f);
+
+        ch.setInputSource(std::make_unique<ConstantInputSource>(-0.5f));
+        float prev = preSwap;
+        float maxStep = 0.0f;
+        std::vector<float> rampSamples(512, 0.0f);
+        for (int b = 0; b < 4; ++b)
+        {
+            ch.processBlock(devIn, kBlockSize);
+            const float* outL = ch.getOutputBuffer().getReadPointer(0);
+            for (int i = 0; i < kBlockSize; ++i)
+            {
+                rampSamples[b * kBlockSize + i] = outL[i];
+                maxStep = std::max(maxStep, std::abs(outL[i] - prev));
+                prev = outL[i];
+            }
+        }
+        // Must crossfade monotonically across 144 samples (3 ms) without a hard 1.0 step
+        CHECK(maxStep < 0.015f);
+        CHECK(std::abs(rampSamples[143] - (-0.5f)) < 1.0e-4f);
+        CHECK(std::abs(rampSamples[511] - (-0.5f)) < 1.0e-4f);
+    }
+
+    // 2. Concurrent RCU swap stress: 1100 swaps on CH 0 with slow/allocating prepare() off-RT
+    // while CH 1..3 render continuously without ANY silent block or dropout.
+    std::atomic<int> liveSources{0};
+    std::atomic<int> invalidPrepareCount{0};
+    std::atomic<int> unpreparedReadCount{0};
+
+    class TrackingSource final : public dsd::AudioInputSource
+    {
+    public:
+        TrackingSource(float val, std::thread::id ownerTid,
+                       std::atomic<int>& live,
+                       std::atomic<int>& badPrepare,
+                       std::atomic<int>& unread)
+            : value(val), expectedPrepareThread(ownerTid), liveCounter(live),
+              badPrepCounter(badPrepare), unreadCounter(unread)
+        {
+            liveCounter.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        ~TrackingSource() override
+        {
+            liveCounter.fetch_sub(1, std::memory_order_relaxed);
+        }
+
+        void prepare(double, int) override
+        {
+            if (std::this_thread::get_id() != expectedPrepareThread)
+                badPrepCounter.fetch_add(1, std::memory_order_relaxed);
+            scratchBuffer.assign(256, value);
+            std::this_thread::yield();
+            prepared.store(true, std::memory_order_release);
+        }
+
+        void releaseResources() override
+        {
+            prepared.store(false, std::memory_order_release);
+        }
+
+        void readBlock(juce::AudioBuffer<float>& outputBuffer,
+                       const juce::AudioBuffer<float>&,
+                       int numSamples) override
+        {
+            if (!prepared.load(std::memory_order_acquire))
+                unreadCounter.fetch_add(1, std::memory_order_relaxed);
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                outputBuffer.setSample(0, i, value);
+                outputBuffer.setSample(1, i, value);
+            }
+        }
+
+    private:
+        float value;
+        std::thread::id expectedPrepareThread;
+        std::atomic<int>& liveCounter;
+        std::atomic<int>& badPrepCounter;
+        std::atomic<int>& unreadCounter;
+        std::atomic<bool> prepared{false};
+        std::vector<float> scratchBuffer;
+    };
+
+    {
+        dsd::AudioEngine engine;
+        engine.prepare(kSampleRate, kBlockSize, 2);
+
+        auto& chMgr = engine.getChannelManager();
+        for (int c = 1; c <= 3; ++c)
+        {
+            auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+            sine->setEnabled(true);
+            chMgr.getChannel(c)->setInputSource(std::move(sine));
+        }
+
+        const std::thread::id mainThreadId = std::this_thread::get_id();
+        chMgr.getChannel(0)->setInputSource(std::make_unique<TrackingSource>(
+            0.5f, mainThreadId, liveSources, invalidPrepareCount, unpreparedReadCount));
+
+        engine.getRoutingEngine().setRouteEnabled(1, 0, true);
+
+        juce::AudioBuffer<float> devIn(2, kBlockSize);
+        juce::AudioBuffer<float> devOut(2, kBlockSize);
+        devIn.clear();
+        devOut.clear();
+        juce::AudioIODeviceCallbackContext dummyCtx;
+
+        for (int b = 0; b < 10; ++b)
+        {
+            engine.audioDeviceIOCallbackWithContext(devIn.getArrayOfReadPointers(), 2,
+                                                    devOut.getArrayOfWritePointers(), 2,
+                                                    kBlockSize, dummyCtx);
+        }
+
+        std::atomic<bool> stopAudio{false};
+        std::atomic<int> audioBlocks{0};
+        std::atomic<int> silentOtherChannelBlocks{0};
+        std::atomic<int> silentCh0Blocks{0};
+
+        std::thread audioThread([&]()
+        {
+            while (!stopAudio.load(std::memory_order_acquire))
+            {
+                engine.audioDeviceIOCallbackWithContext(devIn.getArrayOfReadPointers(), 2,
+                                                        devOut.getArrayOfWritePointers(), 2,
+                                                        kBlockSize, dummyCtx);
+                audioBlocks.fetch_add(1, std::memory_order_relaxed);
+
+                for (int c = 1; c <= 3; ++c)
+                {
+                    if (chMgr.getChannel(c)->getOutputBuffer().getMagnitude(0, 0, kBlockSize) < 0.1f)
+                        silentOtherChannelBlocks.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (chMgr.getChannel(0)->getOutputBuffer().getMagnitude(0, 0, kBlockSize) < 0.1f)
+                    silentCh0Blocks.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        constexpr int kSwaps = 1100;
+        for (int i = 0; i < kSwaps; ++i)
+        {
+            chMgr.getChannel(0)->setInputSource(std::make_unique<TrackingSource>(
+                0.5f, mainThreadId, liveSources, invalidPrepareCount, unpreparedReadCount));
+            if ((i & 31) == 0)
+            {
+                engine.reclaimRetiredResources();
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            if ((i & 7) == 0)
+                std::this_thread::yield();
+        }
+
+        const int blocksBeforeStop = audioBlocks.load(std::memory_order_relaxed);
+        while (audioBlocks.load(std::memory_order_relaxed) < blocksBeforeStop + 16)
+            std::this_thread::yield();
+
+        stopAudio.store(true, std::memory_order_release);
+        audioThread.join();
+        engine.reclaimRetiredResources();
+
+        std::cout << "  Swaps=" << kSwaps << ", audioBlocks=" << audioBlocks.load()
+                  << ", silentOther=" << silentOtherChannelBlocks.load()
+                  << ", silentCh0=" << silentCh0Blocks.load()
+                  << ", unpreparedReads=" << unpreparedReadCount.load() << std::endl;
+
+        CHECK(audioBlocks.load() > 0);
+        CHECK(invalidPrepareCount.load() == 0);
+        CHECK(unpreparedReadCount.load() == 0);
+        CHECK(silentOtherChannelBlocks.load() == 0);
+        CHECK(silentCh0Blocks.load() == 0);
+        CHECK(liveSources.load() == 1);
+    }
+
+    CHECK(liveSources.load() == 0);
+    std::cout << "[PASS] M1-06 1100 concurrent RCU source swaps: 0 silent blocks, 0 audio-thread prepares, 0 leaks." << std::endl;
+}
+
+void testAppCaptureRebindAfterSessionLoad()
+{
+    std::cout << "Testing M1-09: App capture rebinds by exe name when target process starts after session load..." << std::endl;
+
+    const juce::File dummyExe = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                    .getSiblingFile("dsd_dummy_capture_app.exe");
+    CHECK(dummyExe.existsAsFile());
+    CHECK(dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app") == 0);
+
+    const juce::File sessFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                    .getChildFile("test_m109_app_rebind.dsd");
+    const char* sessJson = R"JSON({
+        "channels": [
+            {
+                "name": "Game Audio",
+                "gainDb": 0.0,
+                "faderDb": 0.0,
+                "pan": 0.0,
+                "mute": false,
+                "solo": false,
+                "directMonitor": false,
+                "disableOutput": false,
+                "phaseInvert": false,
+                "forceMono": false,
+                "inputDeviceName": "dsd_dummy_capture_app",
+                "inputChannelIndex": 0
+            }
+        ]
+    })JSON";
+    CHECK(sessFile.replaceWithText(sessJson));
+
+    dsd::AudioEngine engine;
+    dsd::AudioDeviceManager devMgr;
+    engine.prepare(48000.0, 128, 2);
+
+    CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, engine, devMgr));
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    CHECK(ch0->getInputDeviceName() == "dsd_dummy_capture_app");
+    CHECK(dsd::WindowAudioCapture::normalizeExeName(juce::String(ch0->getPendingAppCaptureExe()))
+          == "dsd_dummy_capture_app");
+
+    // Process is not running yet -> remains NullInputSource and pollAppCaptureRebind() returns 0
+    bool hasCaptureBeforeStart = false;
+    ch0->withInputSource([&hasCaptureBeforeStart](const dsd::AudioInputSource* src)
+    {
+        hasCaptureBeforeStart = (dynamic_cast<const dsd::WindowAudioCapture*>(src) != nullptr);
+    });
+    CHECK(!hasCaptureBeforeStart);
+    CHECK(engine.pollAppCaptureRebind() == 0);
+
+    // 1. Start the dummy process AFTER session load and verify automatic rebind
+    juce::ChildProcess proc1;
+    CHECK(proc1.start(dummyExe.getFullPathName()));
+    juce::uint32 pid1 = 0;
+    for (int i = 0; i < 40 && pid1 == 0; ++i)
+    {
+        pid1 = dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app.exe");
+        if (pid1 == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    CHECK(pid1 != 0);
+
+    const int rebound1 = engine.pollAppCaptureRebind();
+    CHECK(rebound1 == 1);
+
+    juce::uint32 boundPid1 = 0;
+    juce::String boundName1;
+    ch0->withInputSource([&](const dsd::AudioInputSource* src)
+    {
+        if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+        {
+            boundPid1 = wac->getTargetPid();
+            boundName1 = wac->getProcessName();
+        }
+    });
+    CHECK(boundPid1 == pid1);
+    CHECK(boundName1.equalsIgnoreCase("dsd_dummy_capture_app"));
+    CHECK(engine.pollAppCaptureRebind() == 0); // already bound and alive
+
+    // 2. Kill first process and launch a second instance -> must rebind to the new PID
+    proc1.kill();
+    proc1.waitForProcessToFinish(2000);
+    for (int i = 0; i < 40 && dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app") != 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    juce::ChildProcess proc2;
+    CHECK(proc2.start(dummyExe.getFullPathName()));
+    juce::uint32 pid2 = 0;
+    for (int i = 0; i < 40 && pid2 == 0; ++i)
+    {
+        pid2 = dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app");
+        if (pid2 == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    CHECK(pid2 != 0 && pid2 != pid1);
+
+    const int rebound2 = engine.pollAppCaptureRebind();
+    CHECK(rebound2 == 1);
+
+    juce::uint32 boundPid2 = 0;
+    ch0->withInputSource([&boundPid2](const dsd::AudioInputSource* src)
+    {
+        if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+            boundPid2 = wac->getTargetPid();
+    });
+    CHECK(boundPid2 == pid2);
+
+    ch0->setInputSource(std::make_unique<dsd::NullInputSource>());
+    engine.reclaimRetiredResources();
+    proc2.kill();
+    proc2.waitForProcessToFinish(2000);
+    sessFile.deleteFile();
+
+    std::cout << "[PASS] M1-09 Rebound app capture across delayed launch (pid1=" << pid1
+              << ") and process restart (pid2=" << pid2 << ")." << std::endl;
+}
+
+void testV12SessionFixtureRenderMatchesBaseline()
+{
+    std::cout << "Testing M1-10: v1.2 session fixture renders identically without dead buses..." << std::endl;
+
+    auto findFixtureFile = [](const juce::String& rel) -> juce::File
+    {
+        juce::File cwd = juce::File::getCurrentWorkingDirectory().getChildFile(rel);
+        if (cwd.existsAsFile()) return cwd;
+        juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int up = 0; up < 5; ++up)
+        {
+            juce::File cand = dir.getChildFile(rel);
+            if (cand.existsAsFile()) return cand;
+            dir = dir.getParentDirectory();
+        }
+        return cwd;
+    };
+
+    const juce::File sessFile = findFixtureFile("Tests/fixtures/v1_2_session.dsd");
+    CHECK(sessFile.existsAsFile());
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 128;
+    constexpr int kNumBlocks = 160; // 20480 samples (~427 ms, exceeds 400 ms momentary loudness window)
+    constexpr int kTotalFloats = kBlockSize * kNumBlocks * 2;
+
+    dsd::AudioEngine engine;
+    dsd::AudioDeviceManager devMgr;
+    engine.prepare(kSampleRate, kBlockSize, 2);
+    CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, engine, devMgr));
+
+    auto* out0 = engine.getOutputManager().getOutput(0);
+    CHECK(out0 != nullptr);
+    out0->getLimiter().prepare(kSampleRate);
+    out0->getLoudnessMeter().prepare(kSampleRate);
+
+    juce::AudioBuffer<float> inBuf(2, kBlockSize);
+    juce::AudioBuffer<float> outBuf(2, kBlockSize);
+    juce::AudioIODeviceCallbackContext dummyCtx;
+
+    std::vector<float> rendered(kTotalFloats, 0.0f);
+    double phaseL = 0.0;
+    double phaseR = 0.0;
+    const double incL = 2.0 * 3.14159265358979323846 * 440.0 / kSampleRate;
+    const double incR = 2.0 * 3.14159265358979323846 * 660.0 / kSampleRate;
+
+    for (int b = 0; b < kNumBlocks; ++b)
+    {
+        float* inL = inBuf.getWritePointer(0);
+        float* inR = inBuf.getWritePointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            inL[i] = 0.31622777f * static_cast<float>(std::sin(phaseL)); // -10 dBFS @ 440 Hz
+            inR[i] = 0.25118864f * static_cast<float>(std::sin(phaseR)); // -12 dBFS @ 660 Hz
+            phaseL += incL;
+            phaseR += incR;
+        }
+        outBuf.clear();
+        engine.audioDeviceIOCallbackWithContext(inBuf.getArrayOfReadPointers(), 2,
+                                                outBuf.getArrayOfWritePointers(), 2,
+                                                kBlockSize, dummyCtx);
+
+        const float* outL = outBuf.getReadPointer(0);
+        const float* outR = outBuf.getReadPointer(1);
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            const int idx = (b * kBlockSize + i) * 2;
+            rendered[idx]     = outL[i];
+            rendered[idx + 1] = outR[i];
+        }
+    }
+
+    // Verify limiter and loudness meter still actively run on OutputBus
+    CHECK(out0->getLimiter().isEnabled());
+    CHECK(out0->getLoudnessMeter().getMomentaryLufs() > -40.0f);
+
+    const juce::File refFile = sessFile.getSiblingFile("v1_2_session_ref.f32");
+    CHECK(refFile.existsAsFile());
+
+    juce::MemoryBlock refData;
+    CHECK(refFile.loadFileAsData(refData));
+    CHECK(refData.getSize() == rendered.size() * sizeof(float));
+
+    const float* refFloats = static_cast<const float*>(refData.getData());
+    float maxDiff = 0.0f;
+    for (int i = 0; i < kTotalFloats; ++i)
+        maxDiff = std::max(maxDiff, std::abs(rendered[i] - refFloats[i]));
+
+    CHECK(maxDiff < 1.0e-6f);
+    std::cout << "[PASS] M1-10 v1.2 session fixture matched reference within " << maxDiff
+              << " (< 1e-6), output M=" << out0->getLoudnessMeter().getMomentaryLufs() << " LUFS." << std::endl;
+}
+
+void testGainRangeClampMigrationAndStageADClip()
+{
+    std::cout << "[TEST] M1-11 Gain range [-20, +20], session/scene migration clamp & log, and stage A-D clip detection..." << std::endl;
+
+    CHECK(dsd::MIN_GAIN_DB == -20.0f);
+    CHECK(dsd::MAX_GAIN_DB == 20.0f);
+
+    // 1. Legacy session with gainDb=-60.0 (CH 01) and gainDb=+24.0 (CH 02) migrates by clamping + logging warnings
+    const juce::File tmpSession = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                      .getChildFile("dsd_m111_legacy_gain_migration.dsd");
+    tmpSession.deleteFile();
+    const juce::String sessionJson = R"({
+        "product": "DSD Mixer Level 1",
+        "version": "1.2",
+        "sampleRate": 48000.0,
+        "bufferSize": 128,
+        "channels": [
+            { "id": 1, "name": "LowTrim",  "gainDb": -60.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "id": 2, "name": "HighTrim", "gainDb":  24.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "id": 3, "name": "ValidTrim","gainDb":   6.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 }
+        ],
+        "routes": [],
+        "outputs": []
+    })";
+    CHECK(tmpSession.replaceWithText(sessionJson));
+
+    dsd::AudioDeviceManager devMgr;
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+    CHECK(dsd::SessionManager::loadSessionFromFile(tmpSession, engine, devMgr));
+    tmpSession.deleteFile();
+
+    auto& chMgr = engine.getChannelManager();
+    CHECK(std::abs(chMgr.getChannel(0)->getGainDb() - (-20.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(1)->getGainDb() - 20.0f) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(2)->getGainDb() - 6.0f) < 1.0e-5f);
+
+    const auto sessionWarnings = dsd::SessionManager::getLastMigrationWarnings();
+    CHECK(sessionWarnings.size() == 2);
+    CHECK(sessionWarnings[0].contains("LowTrim") && sessionWarnings[0].contains("-60.0"));
+    CHECK(sessionWarnings[1].contains("HighTrim") && sessionWarnings[1].contains("24.0"));
+
+    // Scene mix state migration also clamps and records warnings
+    dsd::SessionManager::clearMigrationWarnings();
+    const juce::var sceneVar = juce::JSON::parse(R"({
+        "channels": [
+            { "gainDb": -35.0, "faderDb": 0.0 },
+            { "gainDb":  22.5, "faderDb": 0.0 }
+        ]
+    })");
+    dsd::SceneManager::applyMixState(engine, sceneVar);
+    CHECK(std::abs(chMgr.getChannel(0)->getGainDb() - (-20.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(1)->getGainDb() - 20.0f) < 1.0e-5f);
+    CHECK(dsd::SessionManager::getLastMigrationWarnings().size() == 2);
+
+    // 2. Stage A..D clip aggregation & resetAllStageClips()
+    dsd::AudioChannel ch(0, "ClipTest");
+    ch.prepare(48000.0, 128);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f); // -6 dBFS
+    sine->setEnabled(true);
+    ch.setInputSource(std::move(sine));
+
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+
+    // Advance past 250 ms MeterProcessor clip warmup at safe level
+    ch.setGainDb(0.0f);
+    ch.setFaderDb(0.0f);
+    for (int b = 0; b < 110; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.hasAnyStageClipped());
+
+    // Stage B clip (Stage A stays -6 dBFS unclipped; +12 dB gain yields ~2.0f peak post-gain)
+    ch.setGainDb(12.0f);
+    ch.setFaderDb(-20.0f);
+    for (int b = 0; b < 10; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.getMeterPreGain().clipped.load());
+    CHECK(ch.getMeterPostGain().clipped.load());
+    CHECK(ch.hasAnyStageClipped());
+    ch.resetAllStageClips();
+    CHECK(!ch.hasAnyStageClipped());
+
+    // Stage C clip (Stages A & B at 0 dB = 0.5f; plugin boosts 4x -> ~2.0f post-VST)
+    ch.setGainDb(0.0f);
+    for (int b = 0; b < 20; ++b)
+        ch.processBlock(devIn, 128);
+    ch.resetAllStageClips();
+    const auto pluginId = ch.getPluginRack().addPlugin(
+        std::make_unique<MockAudioPluginInstance>("Boost4x", 4.0f, 0.0f), "Boost4x");
+    CHECK(pluginId != 0);
+    for (int b = 0; b < 10; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.getMeterPreGain().clipped.load());
+    CHECK(!ch.getMeterPostGain().clipped.load());
+    CHECK(ch.getMeterPostVST().clipped.load());
+    CHECK(ch.hasAnyStageClipped());
+    ch.getPluginRack().removePluginById(pluginId);
+    ch.resetAllStageClips();
+    CHECK(!ch.hasAnyStageClipped());
+
+    // Stage D clip (Stages A..C at 0.5f; fader +12 dB boosts post-pan ~1.407f >= 1.0f)
+    ch.setFaderDb(12.0f);
+    for (int b = 0; b < 10; ++b)
+        ch.processBlock(devIn, 128);
+    CHECK(!ch.getMeterPreGain().clipped.load());
+    CHECK(!ch.getMeterPostGain().clipped.load());
+    CHECK(!ch.getMeterPostVST().clipped.load());
+    CHECK(ch.getMeterPostFader().clipped.load());
+    CHECK(ch.hasAnyStageClipped());
+    ch.resetAllStageClips();
+    CHECK(!ch.hasAnyStageClipped());
+
+    std::cout << "[PASS] M1-11 Gain range clamp, migration log, and stage A-D clip visibility verified." << std::endl;
+}
+
 int main()
 {
+    juce::ScopedJuceInitialiser_GUI juceGui;
+
     std::cout << "=================================================" << std::endl;
     std::cout << " DSD Mixer Level 1 - Complete Core Verification  " << std::endl;
     std::cout << "=================================================" << std::endl;
 
     testDeviceEnumeration();
     testGainProcessor();
+    testLinearGainRampExactTargetAtBlockSizes();
+    testFaderTaperAndMinusInfinity();
     testPanProcessor();
     testMeterProcessor();
+    testMeterTimeBasedBallisticsBlockSizeInvariant();
     test16x4RoutingAndOutputs();
     testMulticoreScheduler();
     testSchedulerExactlyOnceStress();
@@ -2611,6 +3982,15 @@ int main()
     testPhaseAndMono();
     testMultiDeviceSineFrequency();
     testDefaultBlockSizeSelection();
+    testEpochReclaimerAndOutputSinkSwapRace();
+    testMutedOutputFeedsSilenceToSink();
+    testClickFreeSwitchesAtRandomPhases();
+    testRcuSourceSwapNoDropoutsAndCrossfades();
+    testAppCaptureRebindAfterSessionLoad();
+    testV12SessionFixtureRenderMatchesBaseline();
+    testGainRangeClampMigrationAndStageADClip();
+
+    dsd::MultiDeviceManager::getInstance().shutdown();
 
     std::cout << "=================================================" << std::endl;
     std::cout << " All Level 1 Engine Tests Successfully Passed!   " << std::endl;

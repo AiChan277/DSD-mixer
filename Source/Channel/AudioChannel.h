@@ -3,13 +3,16 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Audio/AudioTypes.h"
 #include "Audio/AudioInputSource.h"
+#include "Audio/EpochReclaimer.h"
 #include "DSP/GainProcessor.h"
+#include "DSP/LinearSwitchRamp.h"
 #include "DSP/PanProcessor.h"
 #include "DSP/MeterProcessor.h"
 #include "DSP/BiquadFilter.h"
 #include "DSP/CompensationDelay.h"
 #include "Plugin/PluginRack.h"
 #include <memory>
+#include <mutex>
 #include <string>
 #include <atomic>
 
@@ -27,7 +30,7 @@ namespace dsd
     {
     public:
         AudioChannel(ChannelID id, const std::string& channelName);
-        ~AudioChannel() = default;
+        ~AudioChannel();
 
         void prepare(double sampleRate, int maxBlockSize);
         void releaseResources();
@@ -81,8 +84,28 @@ namespace dsd
         int getInputChannelIndex() const noexcept { return inputChannelIndex; }
         void setInputChannelIndex(int idx) { inputChannelIndex = idx; }
 
+        void setPendingAppCaptureExe(const std::string& exeName);
+        std::string getPendingAppCaptureExe() const;
+
         void setInputSource(std::unique_ptr<AudioInputSource> source);
-        AudioInputSource* getInputSource() const noexcept { return inputSource.get(); }
+        AudioInputSource* getInputSource() const noexcept { return activeSource.load(std::memory_order_acquire); }
+
+        template <typename Fn>
+        void withInputSource(Fn&& fn) const
+        {
+            EpochReclaimer::ReaderGuard guard(sourceReclaimer);
+            fn(activeSource.load(std::memory_order_seq_cst));
+        }
+
+        template <typename Fn>
+        void withInputSource(Fn&& fn)
+        {
+            EpochReclaimer::ReaderGuard guard(sourceReclaimer);
+            fn(activeSource.load(std::memory_order_seq_cst));
+        }
+
+        void reclaimRetiredSources();
+        size_t getRetiredSourceCount() const;
 
         // Plugin delay compensation: extra delay applied right after the plugin
         // rack so this channel lines up with slower (higher-latency) channels.
@@ -122,6 +145,24 @@ namespace dsd
         const MeterValues& getMeter(MeterStage stage) const noexcept;
         MeterValues& getMeter(MeterStage stage) noexcept;
 
+        // Returns true if any channel metering stage (A..D) has latched a clip.
+        bool hasAnyStageClipped() const noexcept
+        {
+            return meterInputValues.clipped.load(std::memory_order_relaxed)
+                || meterPostGainValues.clipped.load(std::memory_order_relaxed)
+                || meterPostVSTValues.clipped.load(std::memory_order_relaxed)
+                || meterValues.clipped.load(std::memory_order_relaxed);
+        }
+
+        // Clears the clip latch on all channel metering stages (A..D).
+        void resetAllStageClips() noexcept
+        {
+            meterInputValues.resetClip();
+            meterPostGainValues.resetClip();
+            meterPostVSTValues.resetClip();
+            meterValues.resetClip();
+        }
+
         // Audio thread: scale the post-fader output (program and DM taps) by a
         // linear ramp g0 -> g1 across the block. Used by the auto-ducker.
         void applyOutputGainRamp(float g0, float g1, int numSamples) noexcept;
@@ -135,6 +176,7 @@ namespace dsd
         ChannelID channelID;
         std::string name;
         std::string inputDeviceName{"None"};
+        std::string pendingAppCaptureExe;
         int inputChannelIndex{-1};
 
         std::atomic<float> gainDb{0.0f};
@@ -154,6 +196,12 @@ namespace dsd
         GainProcessor faderProcessor;
         PanProcessor panProcessor;
         BiquadFilter hpfFilter;
+        LinearSwitchRamp padRamp;
+        LinearSwitchRamp polarityRamp;
+        LinearSwitchRamp monoRamp;
+        LinearSwitchRamp hpfMixRamp;
+        LinearSwitchRamp muteRamp;
+        juce::AudioBuffer<float> hpfDryBuffer;
 
         // Stage Processors
         MeterProcessor meterInputProc;    // Stage A: Raw Input
@@ -170,15 +218,22 @@ namespace dsd
         CompensationDelay compensationDelay;
         std::atomic<int> compensationTarget{0};
 
-        std::unique_ptr<AudioInputSource> inputSource;
-        mutable std::mutex sourceMutex;
+        std::atomic<AudioInputSource*> activeSource{nullptr};
+        mutable EpochReclaimer sourceReclaimer;
+        mutable std::mutex sourceControlMutex;
+        const AudioInputSource* lastRenderedSource{nullptr};
+        LinearSwitchRamp sourceSwapRamp;
+        float lastSourceSampleL{0.0f};
+        float lastSourceSampleR{0.0f};
+        float swapStartSampleL{0.0f};
+        float swapStartSampleR{0.0f};
         juce::AudioBuffer<float> channelBuffer;
         juce::AudioBuffer<float> pflBuffer; // PFL tap: post-VST, pre-fader
         juce::AudioBuffer<float> dmBuffer;  // DM tap: post-fader
         juce::MidiBuffer midiBuffer;
 
-        double currentSampleRate{48000.0};
-        int currentBlockSize{128};
-        bool isPrepared{false};
+        std::atomic<double> currentSampleRate{48000.0};
+        std::atomic<int> currentBlockSize{128};
+        std::atomic<bool> isPrepared{false};
     };
 } // namespace dsd

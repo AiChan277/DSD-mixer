@@ -33,14 +33,20 @@ namespace dsd::control
         explicit ControlServer(AudioEngine& engine, int port = DSDCP_DEFAULT_PORT);
         ~ControlServer() override;
 
-        // Server lifecycle
-        bool start(int port = DSDCP_DEFAULT_PORT, const std::string& host = "0.0.0.0");
+        // Server lifecycle & interface selection (CTRL SEC-1)
+        bool start(int port = DSDCP_DEFAULT_PORT, const std::string& host = "127.0.0.1");
         void stop();
         bool isRunning() const;
         int getPort() const;
+        std::string getBoundHost() const;
 
-        // PIN Pairing
-        void setPin(const juce::String& pin);
+        static bool isPrivateLanIPv4(const juce::IPAddress& ip) noexcept;
+        static std::vector<std::string> getPrivateLanIPv4Addresses();
+        static std::string getDefaultLanBindAddress();
+        static std::string sanitizeBindInterface(const std::string& host);
+
+        // PIN Pairing (CTRL SEC-4)
+        bool setPin(const juce::String& pin);
         juce::String getPin() const;
 
         // Client metrics
@@ -64,6 +70,7 @@ namespace dsd::control
                              const ix::WebSocketMessagePtr& msg);
 
         void handleHello(const std::string& connectionId,
+                         const std::string& remoteIp,
                          ix::WebSocket& ws,
                          const ParseResult& frame);
 

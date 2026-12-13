@@ -34,6 +34,8 @@ namespace dsd
         FaderComponent& getFader() noexcept { return fader; }
         DSDKnob& getGainKnob() noexcept { return gainKnob; }
         DSDKnob& getPanKnob() noexcept { return panKnob; }
+        MeterComponent& getTopMeter() noexcept { return topMeter; }
+        juce::Label& getPreGainReadoutLabel() noexcept { return preGainDbfsReadout; }
         void resized() override;
         void paint(juce::Graphics& g) override;
 

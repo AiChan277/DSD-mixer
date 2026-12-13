@@ -7,7 +7,6 @@
 #include "Scheduler/DSPScheduler.h"
 #include "Routing/RoutingEngine.h"
 #include "Routing/AutoDucker.h"
-#include "Bus/BusManager.h"
 #include "Output/OutputManager.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
@@ -43,9 +42,6 @@ namespace dsd
 
         AutoDucker& getAutoDucker() noexcept { return autoDucker; }
         const AutoDucker& getAutoDucker() const noexcept { return autoDucker; }
-
-        BusManager& getBusManager() noexcept { return busManager; }
-        const BusManager& getBusManager() const noexcept { return busManager; }
 
         OutputManager& getOutputManager() noexcept { return outputManager; }
         const OutputManager& getOutputManager() const noexcept { return outputManager; }
@@ -83,12 +79,22 @@ namespace dsd
             blockTimingHistogram.reset();
         }
 
+        void reclaimRetiredResources()
+        {
+            outputManager.reclaimRetiredSinks();
+            channelManager.reclaimRetiredSources();
+            pollAppCaptureRebindIfDue(500);
+        }
+
+        // Rebind any channel waiting for a delayed/restarted application capture target (M1-09, B10)
+        int pollAppCaptureRebind();
+        int pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs = 500);
+
     private:
         ChannelManager channelManager;
         DSPScheduler   dspScheduler;
         RoutingEngine  routingEngine;
         AutoDucker     autoDucker;
-        BusManager     busManager;
         OutputManager  outputManager;
 
         EnginePerformanceStats perfStats;
@@ -97,6 +103,7 @@ namespace dsd
 
         void updateDelayCompensation() noexcept;
         BlockTimingHistogram blockTimingHistogram;
+        std::atomic<juce::uint32> lastRebindPollMs{0};
 
         double currentSampleRate{DEFAULT_SAMPLE_RATE};
         int currentBlockSize{DEFAULT_BUFFER_SIZE};

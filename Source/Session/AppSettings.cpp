@@ -67,6 +67,22 @@ namespace dsd
         }
     }
 
+    juce::String AppSettings::getRemoteServerBindInterface() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getValue("remoteServerBindInterface", "");
+        return {};
+    }
+
+    void AppSettings::setRemoteServerBindInterface(const juce::String& bindHost)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("remoteServerBindInterface", bindHost);
+            saveIfNeeded();
+        }
+    }
+
     bool AppSettings::getMinimizeToTray() const
     {
         if (auto* props = appProperties.getUserSettings())

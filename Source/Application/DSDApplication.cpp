@@ -57,9 +57,15 @@ namespace dsd
         const int serverPort = settings.getRemoteServerPort();
         controlServer = std::make_unique<control::ControlServer>(*audioEngine, serverPort);
 
-        if (settings.getStartRemoteServerAuto())
+        if (isSnapshotMode || settings.getStartRemoteServerAuto())
         {
-            bool started = controlServer->start(serverPort, "0.0.0.0");
+            std::string bindHost = isSnapshotMode
+                ? control::ControlServer::getDefaultLanBindAddress()
+                : control::ControlServer::sanitizeBindInterface(
+                      settings.getRemoteServerBindInterface().trim().toStdString());
+            bool started = controlServer->start(serverPort, bindHost);
+            if (!started && bindHost != "127.0.0.1")
+                started = controlServer->start(serverPort, "127.0.0.1");
             if (!started)
             {
                 DBG("[DSDApplication] Warning: Remote Control Server failed to bind to port " << serverPort);

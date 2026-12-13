@@ -20,7 +20,8 @@ namespace dsd::control
         stop();
 
         port_ = port;
-        server_ = std::make_unique<ix::WebSocketServer>(port, host);
+        host_ = host.empty() ? "127.0.0.1" : host;
+        server_ = std::make_unique<ix::WebSocketServer>(port_, host_);
         server_->disablePerMessageDeflate();
 
         if (messageCallback_)

@@ -264,7 +264,7 @@ void testParameterValidationHelpers()
         // Wrong type (string)
         auto params = juce::JSON::parse("{\"value\":\"loud\"}");
         float val = 0.0f;
-        auto err = requireFloatValue(params, "x", -60.0f, 24.0f, val);
+        auto err = requireFloatValue(params, "x", MIN_GAIN_DB, MAX_GAIN_DB, val);
         CHECK(err.has_value());
         CHECK(err->errorCode == ErrorCode::InvalidParameterType);
     }
@@ -607,24 +607,36 @@ void testDispatcherGainRange()
     CHECK(resp.success);
     CHECK(std::abs(engine->getChannelManager().getChannel(0)->getGainDb() - 0.0f) < 0.001f);
 
-    // Valid: boundary values
+    // Valid: boundary values ([-20, +20] dB trim range per BCAST 4.2 / H3)
     resp = disp.execute(makeCommand("g2", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":-60.0}"));
+                                    "{\"channel\":0,\"value\":-20.0}"));
     CHECK(resp.success);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getGainDb() - (-20.0f)) < 0.001f);
 
     resp = disp.execute(makeCommand("g3", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":24.0}"));
+                                    "{\"channel\":0,\"value\":20.0}"));
     CHECK(resp.success);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getGainDb() - 20.0f) < 0.001f);
 
-    // Invalid: above max
+    // Invalid: above max (and old +24 dB bound)
     resp = disp.execute(makeCommand("g4", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":24.1}"));
+                                    "{\"channel\":0,\"value\":20.1}"));
     CHECK(!resp.success);
     CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
 
-    // Invalid: below min
+    resp = disp.execute(makeCommand("g4b", CommandMethod::ChannelGain,
+                                    "{\"channel\":0,\"value\":24.0}"));
+    CHECK(!resp.success);
+    CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
+
+    // Invalid: below min (and old -60 dB bound)
     resp = disp.execute(makeCommand("g5", CommandMethod::ChannelGain,
-                                    "{\"channel\":0,\"value\":-60.1}"));
+                                    "{\"channel\":0,\"value\":-20.1}"));
+    CHECK(!resp.success);
+    CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
+
+    resp = disp.execute(makeCommand("g5b", CommandMethod::ChannelGain,
+                                    "{\"channel\":0,\"value\":-60.0}"));
     CHECK(!resp.success);
     CHECK(resp.errorCode == ErrorCode::ParameterOutOfRange);
 
@@ -1259,9 +1271,10 @@ void testClientManagerRegistrationAndAuth()
     std::cout << "[TEST] ClientManager registration and auth..." << std::endl;
 
     ClientManager mgr;
-    mgr.setPin("987654");
-    CHECK(mgr.getPin() == "987654");
-    CHECK(mgr.verifyPin("987654") == true);
+    CHECK(ClientManager::isValidPin(mgr.getPin()));
+    CHECK(mgr.setPin("482917"));
+    CHECK(mgr.getPin() == "482917");
+    CHECK(mgr.verifyPin("482917") == true);
     CHECK(mgr.verifyPin("111111") == false);
 
     // Register with invalid PIN
@@ -1272,7 +1285,7 @@ void testClientManagerRegistrationAndAuth()
     CHECK(mgr.getAuthenticatedCount() == 0);
 
     // Register with valid PIN
-    auto c2 = mgr.registerClient("conn_2", nullptr, "Web", "monitor", "987654");
+    auto c2 = mgr.registerClient("conn_2", nullptr, "Web", "monitor", "482917");
     CHECK(c2 != nullptr);
     CHECK(c2->authenticated == true);
     CHECK(c2->clientId == "c_2");
@@ -1334,7 +1347,7 @@ void testControlServerClientConnectAndHandshake()
     const int port = 9188;
     auto engine = makeTestEngine();
     ControlServer server(*engine, port);
-    server.setPin("654321");
+    CHECK(server.setPin("619482"));
     bool serverStarted = server.start(port);
     CHECK(serverStarted);
 
@@ -1383,7 +1396,7 @@ void testControlServerClientConnectAndHandshake()
     CHECK(static_cast<int>(pErr["error"]["code"]) == static_cast<int>(ErrorCode::NotAuthenticated));
 
     // 2. Send hello with valid PIN
-    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"Samsung A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"654321\"}}");
+    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"Samsung A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"619482\"}}");
 
     std::vector<std::string> msgs;
     for (int i = 0; i < 200; ++i) {
@@ -1422,7 +1435,7 @@ void testControlServerCommandExecutionOverWebSocket()
     const int port = 9189;
     auto engine = makeTestEngine();
     ControlServer server(*engine, port);
-    server.setPin("123456");
+    CHECK(server.setPin("842719"));
     bool serverStarted = server.start(port);
     CHECK(serverStarted);
 
@@ -1449,7 +1462,7 @@ void testControlServerCommandExecutionOverWebSocket()
     CHECK(connected);
 
     // Handshake
-    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"123456\"}}");
+    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
 
     // Wait for welcome & sync
     for (int i = 0; i < 200; ++i) {
@@ -1525,7 +1538,7 @@ void testControlServerRestrictionOnSessionOperations()
     const int port = 9190;
     auto engine = makeTestEngine();
     ControlServer server(*engine, port);
-    server.setPin("123456");
+    CHECK(server.setPin("395821"));
     bool serverStarted = server.start(port);
     CHECK(serverStarted);
 
@@ -1552,7 +1565,7 @@ void testControlServerRestrictionOnSessionOperations()
     CHECK(connected);
 
     // Authenticate
-    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"123456\"}}");
+    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"395821\"}}");
     for (int i = 0; i < 200; ++i) {
         {
             std::lock_guard<std::mutex> lock(clientMutex);
@@ -1615,7 +1628,7 @@ void testControlServerMeteringSubscription()
     const int port = 9191;
     auto engine = makeTestEngine();
     ControlServer server(*engine, port);
-    server.setPin("123456");
+    CHECK(server.setPin("572946"));
     bool serverStarted = server.start(port);
     CHECK(serverStarted);
 
@@ -1642,7 +1655,7 @@ void testControlServerMeteringSubscription()
     CHECK(connected);
 
     // Authenticate
-    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"123456\"}}");
+    client.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"572946\"}}");
     for (int i = 0; i < 200; ++i) {
         {
             std::lock_guard<std::mutex> lock(clientMutex);
@@ -1697,8 +1710,9 @@ void testControlServerDesktopIntegration()
     auto engine = makeTestEngine();
     ControlServer server(*engine, port);
 
-    // Default PIN check
-    CHECK(server.getPin() == "123456");
+    // Default PIN check (CTRL SEC-4: random non-empty non-weak 6+ digit PIN)
+    CHECK(ClientManager::isValidPin(server.getPin().toStdString()));
+    CHECK(server.getPin() != "123456");
 
     // Change PIN
     server.setPin("849201");
@@ -1853,6 +1867,251 @@ void testControlServerUsbAdbTransportEndpoint()
     std::cout << "[PASS] ControlServer USB/ADB loopback transport and security (Stage U)." << std::endl;
 }
 
+void testAuthHardeningPinRulesAndConstantTime()
+{
+    std::cout << "[TEST] M1-07 PIN validation, random default, empty/weak rejection, constant-time compare..." << std::endl;
+
+    ClientManager mgr;
+    const std::string defaultPin = mgr.getPin();
+    CHECK(defaultPin.size() == 6);
+    CHECK(ClientManager::isValidPin(defaultPin));
+    CHECK(defaultPin != "123456");
+
+    // Empty, length-invalid, non-digit, all-same, and sequential PINs must all be rejected
+    const std::vector<std::string> weakOrInvalidPins = {
+        "",
+        "1",
+        "12345",
+        "1234567890123",
+        "12ab56",
+        "000000",
+        "7777777",
+        "999999999999",
+        "123456",
+        "012345",
+        "456789",
+        "654321",
+        "987654",
+        "789012",
+        "210987"
+    };
+    for (const auto& bad : weakOrInvalidPins)
+    {
+        CHECK(!ClientManager::isValidPin(bad));
+        CHECK(!mgr.setPin(bad));
+        CHECK(mgr.getPin() == defaultPin); // untouched
+        CHECK(!mgr.verifyPin(bad));
+    }
+
+    // Valid 6-digit and 12-digit PINs accepted
+    CHECK(mgr.setPin("482915"));
+    CHECK(mgr.getPin() == "482915");
+    CHECK(mgr.verifyPin("482915"));
+    CHECK(!mgr.verifyPin("482916"));
+    CHECK(!mgr.verifyPin("48291"));
+    CHECK(!mgr.verifyPin(""));
+
+    CHECK(mgr.setPin("849201736251"));
+    CHECK(mgr.getPin() == "849201736251");
+    CHECK(mgr.verifyPin("849201736251"));
+    CHECK(!mgr.verifyPin("849201736250"));
+
+    // Constant-time equality checks
+    CHECK(ClientManager::constantTimeEquals("482915", "482915"));
+    CHECK(!ClientManager::constantTimeEquals("482915", "482916"));
+    CHECK(!ClientManager::constantTimeEquals("482915", "48291"));
+    CHECK(!ClientManager::constantTimeEquals("", "482915"));
+    CHECK(ClientManager::constantTimeEquals("", ""));
+
+    std::cout << "[PASS] M1-07 PIN rules & constant-time comparison passed." << std::endl;
+}
+
+void testAuthHardeningLockoutAndLog()
+{
+    std::cout << "[TEST] M1-07 Per-address exponential lockout (5 fails -> 1,2,4,...,900s) & failed log..." << std::endl;
+
+    ClientManager mgr;
+    CHECK(mgr.setPin("739204"));
+    mgr.clearFailedAuthLog();
+
+    using Clock = ClientManager::Clock;
+    auto t = Clock::time_point(std::chrono::seconds(1000));
+    const std::string attacker = "192.168.1.77";
+    const std::string bystander = "192.168.1.88";
+
+    // Failures 1..4 do not lock out yet
+    for (int attempt = 1; attempt <= 4; ++attempt)
+    {
+        auto res = mgr.authenticateAddress(attacker, "000000", t);
+        CHECK(res.status == AuthAttemptStatus::InvalidPin);
+        CHECK(res.retryAfterSeconds == 0);
+        CHECK(res.consecutiveFailures == attempt);
+    }
+    CHECK(mgr.getLockedOutAddressCount(t) == 0);
+
+    // 5th failure locks for 1 second
+    {
+        auto res = mgr.authenticateAddress(attacker, "000000", t);
+        CHECK(res.status == AuthAttemptStatus::InvalidPin);
+        CHECK(res.retryAfterSeconds == 1);
+        CHECK(res.consecutiveFailures == 5);
+        CHECK(mgr.getLockedOutAddressCount(t) == 1);
+
+        // Even correct PIN inside lockout window is rejected with LockedOut
+        auto blocked = mgr.authenticateAddress(attacker, "739204", t + std::chrono::milliseconds(500));
+        CHECK(blocked.status == AuthAttemptStatus::LockedOut);
+        CHECK(blocked.retryAfterSeconds == 1);
+
+        // Bystander address is NOT affected and authenticates cleanly
+        auto okOther = mgr.authenticateAddress(bystander, "739204", t + std::chrono::milliseconds(500));
+        CHECK(okOther.status == AuthAttemptStatus::Success);
+    }
+
+    // Exponential schedule after waiting out each window: 2, 4, 8, 16, 32, 64, 128, 256, 512, 900, 900
+    const int expectedWaits[] = { 2, 4, 8, 16, 32, 64, 128, 256, 512, 900, 900 };
+    t += std::chrono::seconds(1);
+    for (int waitSec : expectedWaits)
+    {
+        auto res = mgr.authenticateAddress(attacker, "000000", t);
+        CHECK(res.status == AuthAttemptStatus::InvalidPin);
+        CHECK(res.retryAfterSeconds == waitSec);
+
+        // Locked inside the new window
+        auto stillLocked = mgr.authenticateAddress(attacker, "739204", t + std::chrono::seconds(waitSec) - std::chrono::milliseconds(100));
+        CHECK(stillLocked.status == AuthAttemptStatus::LockedOut);
+
+        t += std::chrono::seconds(waitSec);
+    }
+
+    // Once lockout expires, correct PIN succeeds and resets failure streak
+    auto okAfter = mgr.authenticateAddress(attacker, "739204", t);
+    CHECK(okAfter.status == AuthAttemptStatus::Success);
+    CHECK(mgr.getLockedOutAddressCount(t) == 0);
+
+    // Failed log recorded every failed & locked attempt with address and metadata
+    const auto logEntries = mgr.getFailedAuthLog();
+    CHECK(logEntries.size() >= 16);
+    CHECK(logEntries.back().address == attacker);
+    CHECK(!logEntries.back().timestampUtc.empty());
+
+    // End-to-end WebSocket handshake lockout returning ErrorCode::LockedOut (4290)
+    const int port = 9194;
+    auto engine = makeTestEngine();
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("482915"));
+    CHECK(server.start(port, "127.0.0.1"));
+
+    ix::WebSocket wsClient;
+    wsClient.setUrl("ws://127.0.0.1:9194");
+    std::mutex mu;
+    std::vector<std::string> msgs;
+    std::atomic<bool> opened{false};
+    wsClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open) opened = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            msgs.push_back(m->str);
+        }
+    });
+    wsClient.start();
+    for (int i = 0; i < 200 && !opened; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(opened);
+
+    for (int i = 0; i < 6; ++i)
+    {
+        wsClient.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":1,\"client\":{\"name\":\"BruteForce\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"999999\"}}");
+        for (int w = 0; w < 200; ++w)
+        {
+            size_t count = 0;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                count = msgs.size();
+            }
+            if (static_cast<int>(count) > i) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+
+    CHECK(msgs.size() >= 6);
+    auto sixth = juce::JSON::parse(juce::String(msgs[5]));
+    CHECK(sixth["type"].toString() == "error");
+    CHECK(static_cast<int>(sixth["error"]["code"]) == static_cast<int>(ErrorCode::LockedOut));
+    CHECK(server.getClientManager().getFailedAuthLog().size() >= 6);
+
+    wsClient.stop();
+    server.stop();
+    std::cout << "[PASS] M1-07 Lockout schedule (1..900s), failed log, and WebSocket LockedOut passed." << std::endl;
+}
+
+void testControlServerBindInterfaceIsolation()
+{
+    std::cout << "[TEST] M1-07 Bind interface selection & never defaulting to 0.0.0.0..." << std::endl;
+
+    auto engine = makeTestEngine();
+    ControlServer server(*engine, 9195);
+
+    // 1. Default start(port) binds 127.0.0.1, NEVER 0.0.0.0
+    CHECK(server.start(9195));
+    CHECK(server.getBoundHost() == "127.0.0.1");
+    CHECK(server.getBoundHost() != "0.0.0.0");
+    server.stop();
+
+    // 2. Default LAN helper picks first private IPv4 (or 127.0.0.1 if offline), never 0.0.0.0
+    const std::string defLan = ControlServer::getDefaultLanBindAddress();
+    CHECK(defLan != "0.0.0.0");
+    const auto lans = ControlServer::getPrivateLanIPv4Addresses();
+    if (!lans.empty())
+    {
+        const std::string& lanIp = lans.front();
+        CHECK(defLan == lanIp);
+
+        // Bind to private LAN interface only: LAN IP succeeds, loopback is not bound
+        ControlServer lanServer(*engine, 9196);
+        CHECK(lanServer.setPin("829417"));
+        CHECK(lanServer.start(9196, lanIp));
+        CHECK(lanServer.getBoundHost() == lanIp);
+
+        ix::WebSocket lanClient;
+        lanClient.setUrl("ws://" + lanIp + ":9196");
+        std::atomic<bool> lanOk{false};
+        lanClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+        {
+            if (m->type == ix::WebSocketMessageType::Open) lanOk = true;
+        });
+        lanClient.start();
+        for (int i = 0; i < 150 && !lanOk; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(lanOk);
+        lanClient.stop();
+
+        // Loopback probe must fail because server is bound ONLY to lanIp
+        ix::WebSocket loopbackProbe;
+        loopbackProbe.setUrl("ws://127.0.0.1:9196");
+        std::atomic<bool> loConnected{false};
+        loopbackProbe.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+        {
+            if (m->type == ix::WebSocketMessageType::Open) loConnected = true;
+        });
+        loopbackProbe.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(!loConnected);
+        loopbackProbe.stop();
+
+        lanServer.stop();
+    }
+
+    // 3. Explicit sanitizeBindInterface rejects unknown hosts back to safe default, keeps explicit 0.0.0.0
+    CHECK(ControlServer::sanitizeBindInterface("") != "0.0.0.0");
+    CHECK(ControlServer::sanitizeBindInterface("8.8.8.8") != "8.8.8.8");
+    CHECK(ControlServer::sanitizeBindInterface("127.0.0.1") == "127.0.0.1");
+    CHECK(ControlServer::sanitizeBindInterface("0.0.0.0") == "0.0.0.0");
+
+    std::cout << "[PASS] M1-07 Bind interface selection & isolation verified (default LAN=" << defLan << ")." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -1915,6 +2174,11 @@ int main()
 
     // --- USB / ADB Transport (Stage U) ---
     testControlServerUsbAdbTransportEndpoint();
+
+    // --- Authentication Hardening (M1-07) ---
+    testAuthHardeningPinRulesAndConstantTime();
+    testAuthHardeningLockoutAndLog();
+    testControlServerBindInterfaceIsolation();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

@@ -6,9 +6,11 @@
 #include "Session/AppSettings.h"
 #include "UI/ChannelStrip.h"
 #include "UI/DSDKnob.h"
+#include "UI/DSDLookAndFeel.h"
 #include "UI/FaderComponent.h"
 #include "UI/MainView.h"
 #include "UI/MainWindow.h"
+#include "UI/MeterComponent.h"
 #include "UI/PerformanceMonitorDialog.h"
 #include "UI/WindowBounds.h"
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -22,6 +24,15 @@ static juce::MouseEvent makeWheelMouseEvent(juce::Component& target, juce::Modif
     const juce::Time t(++nextTimeMs);
     const auto source = juce::Desktop::getInstance().getMainMouseSource();
     const juce::Point<float> pt(10.0f, 10.0f);
+    return juce::MouseEvent(source, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            &target, &target, t, pt, t, 0, false);
+}
+
+static juce::MouseEvent makeDragMouseEvent(juce::Component& target, juce::Point<float> pt, juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier)
+{
+    static juce::int64 nextDragTimeMs = 20000;
+    const juce::Time t(++nextDragTimeMs);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
     return juce::MouseEvent(source, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                             &target, &target, t, pt, t, 0, false);
 }
@@ -47,7 +58,7 @@ static void testMouseWheelHandling()
         fader.getSlider().mouseWheelMove(makeWheelMouseEvent(fader.getSlider(), juce::ModifierKeys::ctrlModifier), wheelUp);
         CHECK(fader.getValue() > 0.05f);
 
-        dsd::DSDKnob gain("GAIN", dsd::KnobStyle::GainKnob, -60.0, 24.0, 0.0);
+        dsd::DSDKnob gain("GAIN", dsd::KnobStyle::GainKnob, dsd::MIN_GAIN_DB, dsd::MAX_GAIN_DB, 0.0);
         gain.setSize(60, 60);
         gain.mouseWheelMove(makeWheelMouseEvent(gain, juce::ModifierKeys()), wheelUp);
         CHECK(std::abs(gain.getValue() - 0.0) < 0.001);
@@ -384,6 +395,124 @@ static void testDeterministicSnapshotDeviceState()
     std::cout << "[PASS] M0-03 Snapshot device state fixed at Reference Audio, 48000 Hz, 128 smp." << std::endl;
 }
 
+static void testFaderComponentTaperMatchesPrintedScale()
+{
+    std::cout << "[TEST] M1-05 FaderComponent printed-scale pixel positions match FaderTaper..." << std::endl;
+
+    dsd::FaderComponent fader("TestFader");
+    fader.setBounds(0, 0, 72, 240);
+    fader.resized();
+
+    auto& slider = fader.getSlider();
+    const double topY = slider.getPositionOfValue(dsd::FaderTaper::kMaxScaleDb);
+    const double botY = slider.getPositionOfValue(dsd::FaderTaper::kMinScaleDb);
+    const double trackSpan = botY - topY;
+    CHECK(trackSpan > 50.0);
+
+    for (const auto& mark : dsd::FaderTaper::kPrintedMarks)
+    {
+        const double prop = slider.valueToProportionOfLength(mark.db);
+        CHECK(std::abs(prop - mark.normalizedPos) < 1.0e-6);
+
+        const double expectedY = botY - mark.normalizedPos * trackSpan;
+        const double actualY = slider.getPositionOfValue(mark.db);
+        CHECK(std::abs(actualY - expectedY) < 0.01);
+    }
+
+    std::cout << "[PASS] M1-05 All 10 FaderComponent printed marks align with FaderTaper (< 0.01 px)." << std::endl;
+}
+
+static void testGainKnobRangeSensitivityAndStageADClipVisibility()
+{
+    std::cout << "[TEST] M1-11 Gain knob range [-20, +20], drag sensitivity, and stage A-D clip indicator..." << std::endl;
+
+    dsd::AudioDeviceManager devMgr;
+    CHECK(devMgr.initializeForSnapshot());
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+
+    dsd::MainView mainView(devMgr, engine, nullptr);
+    mainView.setSize(1280, 720);
+
+    auto* strip0 = mainView.getFirstChannelStrip();
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(strip0 != nullptr);
+    CHECK(ch0 != nullptr);
+    if (strip0 == nullptr || ch0 == nullptr)
+        return;
+
+    auto& gainKnob = strip0->getGainKnob();
+    gainKnob.setSize(80, 64);
+
+    // 1. Gain bounds [-20, +20] dB matching printed scale; -20 dB prints "-20.0 dB" (not "-inf")
+    gainKnob.setValue(-25.0, true);
+    CHECK(std::abs(gainKnob.getValue() - (-20.0)) < 0.001);
+    CHECK(gainKnob.formatValue(-20.0) == "-20.0 dB");
+    gainKnob.setValue(25.0, true);
+    CHECK(std::abs(gainKnob.getValue() - 20.0) < 0.001);
+    CHECK(gainKnob.formatValue(20.0) == "+20.0 dB");
+
+    // 2. Drag up 40 px from 0 dB moves modestly (~5.6 dB, well below +20 dB; fixes H3)
+    gainKnob.setValue(0.0, true);
+    const juce::Point<float> dragStart(40.0f, 50.0f);
+    const juce::Point<float> drag40px(40.0f, 10.0f);
+    gainKnob.mouseDown(makeDragMouseEvent(gainKnob, dragStart));
+    gainKnob.mouseDrag(makeDragMouseEvent(gainKnob, drag40px));
+    const double after40px = gainKnob.getValue();
+    CHECK(after40px > 4.0 && after40px < 8.0);
+    CHECK(std::abs(ch0->getGainDb() - static_cast<float>(after40px)) < 0.05f);
+
+    // 3. Stage B / C / D clip lights topMeter clip LED and turns IN dBFS readout red
+    auto& topMeter = strip0->getTopMeter();
+    auto& preReadout = strip0->getPreGainReadoutLabel();
+    topMeter.setBounds(0, 0, 106, 22);
+
+    auto paintTopMeterAndCheckRedClip = [&topMeter]() -> bool
+    {
+        juce::Image img(juce::Image::ARGB, 106, 22, true);
+        {
+            juce::Graphics g(img);
+            topMeter.paint(g);
+        }
+        int redPixels = 0;
+        for (int y = 0; y < 8; ++y)
+        {
+            for (int x = 96; x < 106; ++x)
+            {
+                const auto c = img.getPixelAt(x, y);
+                if (c.getAlpha() >= 240 && c.getRed() >= 230 && c.getGreen() <= 50 && c.getBlue() <= 90)
+                    ++redPixels;
+            }
+        }
+        return redPixels > 0;
+    };
+
+    // Baseline unclipped state: raw input -12 dBFS (0.25f)
+    ch0->getMeterPreGain().peakL.store(0.25f, std::memory_order_relaxed);
+    ch0->getMeterPreGain().peakR.store(0.25f, std::memory_order_relaxed);
+    ch0->resetAllStageClips();
+    strip0->updateMeterFromAudio();
+    CHECK(!topMeter.isClipState());
+    CHECK(!paintTopMeterAndCheckRedClip());
+
+    for (dsd::MeterStage stage : { dsd::MeterStage::PostGain, dsd::MeterStage::PostVST, dsd::MeterStage::PostFader })
+    {
+        ch0->getMeter(stage).clipped.store(true, std::memory_order_relaxed);
+        strip0->updateMeterFromAudio();
+        CHECK(topMeter.isClipState());
+        CHECK(preReadout.findColour(juce::Label::textColourId) == dsd::DSDLookAndFeel::getMeterRed());
+        CHECK(paintTopMeterAndCheckRedClip());
+
+        // Clicking topMeter resets clip state across all stages A..D
+        topMeter.mouseDown(makeDragMouseEvent(topMeter, { 50.0f, 5.0f }));
+        CHECK(!ch0->hasAnyStageClipped());
+        CHECK(!topMeter.isClipState());
+        CHECK(!paintTopMeterAndCheckRedClip());
+    }
+
+    std::cout << "[PASS] M1-11 Gain range [-20, +20], drag sensitivity, and stage A-D clip LED verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -398,6 +527,8 @@ int main()
     testPerformanceMonitorCaptureLabelRefresh();
     testDefaultBlockSizeOnWasapiAndSettingsPersistence();
     testDeterministicSnapshotDeviceState();
+    testFaderComponentTaperMatchesPrintedScale();
+    testGainKnobRangeSensitivityAndStageADClipVisibility();
 
     dsd::AppSettings::getInstance().shutdown();
 

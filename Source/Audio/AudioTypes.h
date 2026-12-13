@@ -20,8 +20,8 @@ namespace dsd
     constexpr int NUM_OUTPUT_BUSES_LEVEL1 = 4;
     constexpr int NUM_SUBMIX_BUSES = 4;
 
-    constexpr float MIN_GAIN_DB = -60.0f;
-    constexpr float MAX_GAIN_DB = 24.0f;
+    constexpr float MIN_GAIN_DB = -20.0f;
+    constexpr float MAX_GAIN_DB = 20.0f;
     constexpr float MIN_FADER_DB = -60.0f;
     constexpr float MAX_FADER_DB = 12.0f;
 

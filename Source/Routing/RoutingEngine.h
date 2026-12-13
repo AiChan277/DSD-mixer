@@ -4,6 +4,7 @@
 #include "Audio/AudioTypes.h"
 #include "Channel/ChannelManager.h"
 #include "Output/OutputManager.h"
+#include "DSP/LinearSwitchRamp.h"
 #include <vector>
 
 namespace dsd
@@ -41,14 +42,17 @@ namespace dsd
         RouteMatrixCell matrix[NUM_CHANNELS_LEVEL1][NUM_OUTPUT_BUSES_LEVEL1];
 
         // Audio-thread-only smoothing state for each send. Level changes ramp
-        // across one block; a route that (re)activates starts at its target, so
-        // ON/OFF, solo and enable keep their immediate behaviour.
+        // across one block; channel ON/OFF and PRE-fader mute crossfade over 3 ms
+        // (ARCH RT-3); solo and matrix route enable keep immediate transitions.
         struct SendSmoothingState
         {
             float appliedGain{0.0f};
             bool activeLastBlock{false};
             bool preFaderLastBlock{false};
+            LinearSwitchRamp onOffRamp;
+            LinearSwitchRamp preMuteRamp;
         };
         SendSmoothingState sendState[NUM_CHANNELS_LEVEL1][NUM_OUTPUT_BUSES_LEVEL1];
+        double preparedSampleRate{DEFAULT_SAMPLE_RATE};
     };
 } // namespace dsd
