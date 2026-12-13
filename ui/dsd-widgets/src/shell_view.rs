@@ -4,8 +4,8 @@ use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
     build_command_registry, calc_snapped_strip_bay_layout, dispatch_keyboard_shortcut,
     filter_palette_actions, find_first_overlap, ActiveSurfaceView, BankTab, DesktopShellState,
-    LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback, ShortcutKey,
-    ShortcutModifiers, SidePanelId,
+    ErrorKind, LabeledRect, MeterDisplayMode, MixFocus, ShellCommand, ShellCommandCallback,
+    ShortcutKey, ShortcutModifiers, SidePanelId, WIZARD_LOUDNESS_OPTIONS,
 };
 use crate::side_panel::{build_side_panel_host, sync_side_panel_host_ui, SidePanelHostTarget};
 use crate::snapshot::{render_offscreen_snapshot_png, SnapshotResult};
@@ -13,7 +13,7 @@ use crate::strip::{ConsoleStripView, StripInteractionEvent};
 use crate::strip_geom::strip_geometry;
 use crate::strip_output::{BusBankView, OutputBayStripView};
 use crate::topbar::{topbar_overflow_menu_ids, topbar_total_height, DhdTopBarView};
-use crate::{to_skia_color, to_vizia_color};
+use crate::{to_skia_color, to_skia_color_alpha, to_vizia_color};
 use dsd_tokens::shell;
 use std::cell::RefCell;
 use std::path::Path;
@@ -766,6 +766,730 @@ impl ShellOverlayPopover {
     }
 }
 
+fn wizard_card_rect(bounds: BoundingBox, scale: f32) -> Rect {
+    let cw = (580.0 * scale)
+        .min(bounds.w - 32.0 * scale)
+        .max(320.0 * scale);
+    let ch = (448.0 * scale)
+        .min(bounds.h - 48.0 * scale)
+        .max(300.0 * scale);
+    let cx = bounds.x + (bounds.w - cw) * 0.5;
+    let cy = bounds.y + (bounds.h - ch) * 0.5;
+    Rect::from_xywh(cx, cy, cw, ch)
+}
+
+fn wizard_step_tab_rects(card: Rect, scale: f32) -> [Rect; 4] {
+    let tab_y = card.top + 44.0 * scale;
+    let tab_gap = 6.0 * scale;
+    let inner_w = card.width() - 32.0 * scale;
+    let tab_w = ((inner_w - 3.0 * tab_gap) * 0.25).max(60.0 * scale);
+    [0, 1, 2, 3].map(|i| {
+        Rect::from_xywh(
+            card.left + 16.0 * scale + (i as f32) * (tab_w + tab_gap),
+            tab_y,
+            tab_w,
+            24.0 * scale,
+        )
+    })
+}
+
+fn wizard_footer_rects(card: Rect, scale: f32) -> (Rect, Rect, Rect) {
+    let fy = card.bottom - 42.0 * scale;
+    let skip_r = Rect::from_xywh(card.left + 16.0 * scale, fy, 96.0 * scale, 28.0 * scale);
+    let next_r = Rect::from_xywh(card.right - 144.0 * scale, fy, 128.0 * scale, 28.0 * scale);
+    let back_r = Rect::from_xywh(next_r.left - 84.0 * scale, fy, 76.0 * scale, 28.0 * scale);
+    (skip_r, back_r, next_r)
+}
+
+fn error_banner_row_rects(
+    bounds: BoundingBox,
+    scale: f32,
+    count: usize,
+) -> Vec<(Rect, Rect, Rect)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let bw = (bounds.w - 32.0 * scale).clamp(320.0 * scale, 860.0 * scale);
+    let row_h = 34.0 * scale;
+    let gap = 6.0 * scale;
+    let total_h = (count as f32) * row_h + (count.saturating_sub(1) as f32) * gap;
+    let bx = bounds.x + 16.0 * scale;
+    let top_y = (bounds.y + bounds.h - 36.0 * scale - total_h).max(bounds.y + 8.0 * scale);
+    (0..count)
+        .map(|i| {
+            let y = top_y + (i as f32) * (row_h + gap);
+            let row_r = Rect::from_xywh(bx, y, bw, row_h);
+            let dismiss_r = Rect::from_xywh(
+                row_r.right - 34.0 * scale,
+                y + 5.0 * scale,
+                26.0 * scale,
+                24.0 * scale,
+            );
+            let act_r = Rect::from_xywh(
+                dismiss_r.left - 124.0 * scale,
+                y + 5.0 * scale,
+                118.0 * scale,
+                24.0 * scale,
+            );
+            (row_r, act_r, dismiss_r)
+        })
+        .collect()
+}
+
+pub fn handle_error_banner_click(
+    st: &mut DesktopShellState,
+    bounds: BoundingBox,
+    pt: Point,
+    scale: f32,
+) -> Option<Vec<ShellCommand>> {
+    if st.error_banners.is_empty() {
+        return None;
+    }
+    let rows = error_banner_row_rects(bounds, scale, st.error_banners.len());
+    for (idx, (_, act_r, dismiss_r)) in rows.into_iter().enumerate() {
+        if act_r.contains(pt) {
+            return Some(st.resolve_error_banner(idx));
+        }
+        if dismiss_r.contains(pt) {
+            st.error_banners.remove(idx);
+            return Some(Vec::new());
+        }
+    }
+    None
+}
+
+pub fn handle_first_run_wizard_click(
+    st: &mut DesktopShellState,
+    bounds: BoundingBox,
+    pt: Point,
+    scale: f32,
+) -> Option<Vec<ShellCommand>> {
+    if !st.first_run_wizard.open {
+        return None;
+    }
+    let card = wizard_card_rect(bounds, scale);
+    let tabs = wizard_step_tab_rects(card, scale);
+    for (idx, tr) in tabs.iter().enumerate() {
+        if tr.contains(pt) {
+            st.first_run_wizard.step = idx as u8;
+            return Some(Vec::new());
+        }
+    }
+    let (skip_r, back_r, next_r) = wizard_footer_rects(card, scale);
+    if skip_r.contains(pt) {
+        st.first_run_wizard.open = false;
+        return Some(Vec::new());
+    }
+    if back_r.contains(pt) && st.first_run_wizard.step > 0 {
+        st.first_run_wizard.step -= 1;
+        return Some(Vec::new());
+    }
+    if next_r.contains(pt) {
+        if st.first_run_wizard.step < 3 {
+            st.first_run_wizard.step += 1;
+            return Some(Vec::new());
+        } else {
+            return Some(st.finish_first_run_wizard(true));
+        }
+    }
+
+    let body_x = card.left + 16.0 * scale;
+    let body_w = card.width() - 32.0 * scale;
+    let row_y0 = card.top + 110.0 * scale;
+    match st.first_run_wizard.step {
+        0 => {
+            let devs: Vec<String> = st
+                .available_input_devices
+                .iter()
+                .filter(|d| !d.eq_ignore_ascii_case("None"))
+                .take(4)
+                .cloned()
+                .collect();
+            for (idx, dev) in devs.into_iter().enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 36.0 * scale,
+                    body_w,
+                    30.0 * scale,
+                );
+                if r.contains(pt) {
+                    st.first_run_wizard.selected_mic_device = dev;
+                    return Some(Vec::new());
+                }
+            }
+        }
+        1 => {
+            let outs: Vec<String> = st
+                .available_output_devices
+                .iter()
+                .take(4)
+                .cloned()
+                .collect();
+            for (idx, dev) in outs.into_iter().enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 36.0 * scale,
+                    body_w,
+                    30.0 * scale,
+                );
+                if r.contains(pt) {
+                    st.first_run_wizard.selected_output_device = dev;
+                    return Some(Vec::new());
+                }
+            }
+        }
+        2 => {
+            for (idx, (_, lufs)) in WIZARD_LOUDNESS_OPTIONS.iter().enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 44.0 * scale,
+                    body_w,
+                    36.0 * scale,
+                );
+                if r.contains(pt) {
+                    st.first_run_wizard.loudness_target_lufs = *lufs;
+                    return Some(Vec::new());
+                }
+            }
+        }
+        _ => {}
+    }
+    Some(Vec::new())
+}
+
+fn draw_error_banner_stack(
+    canvas: &Canvas,
+    bounds: BoundingBox,
+    scale: f32,
+    st: &DesktopShellState,
+) {
+    let tf = embedded_typefaces();
+    let font_sm = make_font(&tf.inter_semibold, 11.0 * scale);
+    let font_mono = make_font(&tf.mono_medium, 10.5 * scale);
+    let r_px = (dsd_tokens::layout::CORNER_RADIUS_PX as f32) * scale;
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    let mut stroke = Paint::default();
+    stroke.set_anti_alias(true);
+    stroke.set_style(PaintStyle::Stroke);
+    let mut tp = Paint::default();
+    tp.set_anti_alias(true);
+
+    let rows = error_banner_row_rects(bounds, scale, st.error_banners.len());
+    for (banner, (row_r, act_r, dismiss_r)) in st.error_banners.iter().zip(rows.iter()) {
+        let sev_col = match banner.kind {
+            ErrorKind::DeviceLost { .. } | ErrorKind::PluginCrash { .. } => shell::STATE_ALARM,
+            ErrorKind::PortInUse { .. } => shell::STATE_WARN,
+        };
+        fill.set_color(to_skia_color(shell::BG_PANEL));
+        canvas.draw_rrect(RRect::new_rect_xy(*row_r, r_px, r_px), &fill);
+        stroke.set_stroke_width(1.0 * scale);
+        stroke.set_color(to_skia_color(sev_col));
+        canvas.draw_rrect(RRect::new_rect_xy(*row_r, r_px, r_px), &stroke);
+
+        fill.set_color(to_skia_color(sev_col));
+        canvas.draw_rect(
+            Rect::from_xywh(
+                row_r.left,
+                row_r.top + 2.0 * scale,
+                4.0 * scale,
+                row_r.height() - 4.0 * scale,
+            ),
+            &fill,
+        );
+
+        let text_clip = Rect::from_xywh(
+            row_r.left + 12.0 * scale,
+            row_r.top + 2.0 * scale,
+            (act_r.left - row_r.left - 18.0 * scale).max(60.0),
+            row_r.height() - 4.0 * scale,
+        );
+        canvas.save();
+        canvas.clip_rect(text_clip, None, true);
+        tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+        canvas.draw_str(
+            &banner.headline,
+            Point::new(row_r.left + 12.0 * scale, row_r.center_y() + 4.0 * scale),
+            &font_sm,
+            &tp,
+        );
+        canvas.restore();
+
+        fill.set_color(to_skia_color(shell::ACCENT));
+        canvas.draw_rrect(RRect::new_rect_xy(*act_r, r_px, r_px), &fill);
+        tp.set_color(to_skia_color(shell::TEXT_ON_ACCENT));
+        let (_, ab) = font_mono.measure_str(&banner.action_label, Some(&tp));
+        canvas.draw_str(
+            &banner.action_label,
+            Point::new(
+                act_r.center_x() - ab.width() * 0.5,
+                act_r.center_y() + 3.5 * scale,
+            ),
+            &font_mono,
+            &tp,
+        );
+
+        fill.set_color(to_skia_color(shell::SURFACE_KEY));
+        canvas.draw_rrect(RRect::new_rect_xy(*dismiss_r, r_px, r_px), &fill);
+        tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+        let (_, xb) = font_mono.measure_str("X", Some(&tp));
+        canvas.draw_str(
+            "X",
+            Point::new(
+                dismiss_r.center_x() - xb.width() * 0.5,
+                dismiss_r.center_y() + 3.5 * scale,
+            ),
+            &font_mono,
+            &tp,
+        );
+    }
+}
+
+fn draw_first_run_wizard_overlay(
+    canvas: &Canvas,
+    bounds: BoundingBox,
+    scale: f32,
+    st: &DesktopShellState,
+) {
+    let tf = embedded_typefaces();
+    let font_title = make_font(&tf.inter_semibold, 15.0 * scale);
+    let font_sm = make_font(&tf.inter_semibold, 11.5 * scale);
+    let font_reg = make_font(&tf.inter_regular, 11.0 * scale);
+    let font_mono = make_font(&tf.mono_medium, 10.5 * scale);
+    let r_px = (dsd_tokens::layout::CORNER_RADIUS_PX as f32) * scale;
+
+    let mut fill = Paint::default();
+    fill.set_anti_alias(true);
+    fill.set_color(to_skia_color_alpha(shell::BG_BASE, 0.78));
+    canvas.draw_rect(
+        Rect::from_xywh(bounds.x, bounds.y, bounds.w, bounds.h),
+        &fill,
+    );
+
+    let card = wizard_card_rect(bounds, scale);
+    fill.set_color(to_skia_color(shell::BG_PANEL));
+    canvas.draw_rrect(RRect::new_rect_xy(card, r_px, r_px), &fill);
+    let mut stroke = Paint::default();
+    stroke.set_anti_alias(true);
+    stroke.set_style(PaintStyle::Stroke);
+    stroke.set_stroke_width(1.0 * scale);
+    stroke.set_color(to_skia_color(shell::LINE));
+    canvas.draw_rrect(RRect::new_rect_xy(card, r_px, r_px), &stroke);
+
+    let mut tp = Paint::default();
+    tp.set_anti_alias(true);
+    tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+    canvas.draw_str(
+        "First-Run Setup Wizard",
+        Point::new(card.left + 16.0 * scale, card.top + 28.0 * scale),
+        &font_title,
+        &tp,
+    );
+    let blk = format!(
+        "Default block: {} smp / 48 kHz",
+        st.first_run_wizard.block_size
+    );
+    tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+    let (_, bb) = font_mono.measure_str(&blk, Some(&tp));
+    canvas.draw_str(
+        &blk,
+        Point::new(
+            card.right - 16.0 * scale - bb.width(),
+            card.top + 26.0 * scale,
+        ),
+        &font_mono,
+        &tp,
+    );
+
+    let step_titles = [
+        "1. Main Mic",
+        "2. Stream Out",
+        "3. Loudness",
+        "4. Four Modes",
+    ];
+    let tabs = wizard_step_tab_rects(card, scale);
+    for (idx, (tr, lbl)) in tabs.iter().zip(step_titles.iter()).enumerate() {
+        let active = idx as u8 == st.first_run_wizard.step;
+        fill.set_color(to_skia_color(if active {
+            shell::ACCENT
+        } else {
+            shell::SURFACE_KEY
+        }));
+        canvas.draw_rrect(RRect::new_rect_xy(*tr, r_px, r_px), &fill);
+        tp.set_color(to_skia_color(if active {
+            shell::TEXT_ON_ACCENT
+        } else {
+            shell::TEXT_SECONDARY
+        }));
+        let (_, lb) = font_mono.measure_str(lbl, Some(&tp));
+        canvas.draw_str(
+            lbl,
+            Point::new(
+                tr.center_x() - lb.width() * 0.5,
+                tr.center_y() + 3.5 * scale,
+            ),
+            &font_mono,
+            &tp,
+        );
+    }
+
+    let body_x = card.left + 16.0 * scale;
+    let body_w = card.width() - 32.0 * scale;
+    let head_y = card.top + 96.0 * scale;
+    let row_y0 = card.top + 110.0 * scale;
+
+    match st.first_run_wizard.step {
+        0 => {
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Pick main mic and check speaking RMS level (target -18 dBFS)",
+                Point::new(body_x, head_y),
+                &font_reg,
+                &tp,
+            );
+            let devs: Vec<String> = st
+                .available_input_devices
+                .iter()
+                .filter(|d| !d.eq_ignore_ascii_case("None"))
+                .take(4)
+                .cloned()
+                .collect();
+            for (idx, dev) in devs.iter().enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 36.0 * scale,
+                    body_w,
+                    30.0 * scale,
+                );
+                let sel = *dev == st.first_run_wizard.selected_mic_device;
+                fill.set_color(to_skia_color(shell::BG_RAISED));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                if sel {
+                    stroke.set_color(to_skia_color(shell::ACCENT));
+                    canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &stroke);
+                }
+                tp.set_color(to_skia_color(if sel {
+                    shell::ACCENT
+                } else {
+                    shell::TEXT_PRIMARY
+                }));
+                canvas.draw_str(
+                    dev,
+                    Point::new(r.left + 10.0 * scale, r.center_y() + 4.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+            }
+            let meter_y = row_y0 + 154.0 * scale;
+            let bar_r = Rect::from_xywh(body_x, meter_y, body_w, 18.0 * scale);
+            fill.set_color(to_skia_color(shell::BG_BASE));
+            canvas.draw_rrect(RRect::new_rect_xy(bar_r, r_px, r_px), &fill);
+            let norm = ((st.first_run_wizard.mic_rms_dbfs + 60.0) / 60.0).clamp(0.0, 1.0);
+            fill.set_color(to_skia_color(shell::STATE_OK));
+            canvas.draw_rrect(
+                RRect::new_rect_xy(
+                    Rect::from_xywh(bar_r.left, bar_r.top, bar_r.width() * norm, bar_r.height()),
+                    r_px,
+                    r_px,
+                ),
+                &fill,
+            );
+            // Target -18 dBFS speaking zone marker (-21..-15 dBFS)
+            let z0 = ((60.0 - 21.0) / 60.0) * bar_r.width();
+            let z1 = ((60.0 - 15.0) / 60.0) * bar_r.width();
+            stroke.set_stroke_width(2.0 * scale);
+            stroke.set_color(to_skia_color(shell::ACCENT));
+            canvas.draw_rect(
+                Rect::from_xywh(bar_r.left + z0, bar_r.top, z1 - z0, bar_r.height()),
+                &stroke,
+            );
+            stroke.set_stroke_width(1.0 * scale);
+            let rms_line = format!(
+                "Speaking level: {:.1} dBFS RMS (target -18.0 dBFS)",
+                st.first_run_wizard.mic_rms_dbfs
+            );
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                &rms_line,
+                Point::new(body_x, meter_y + 34.0 * scale),
+                &font_mono,
+                &tp,
+            );
+        }
+        1 => {
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Pick stream output hardware or the DSD Virtual Audio Device",
+                Point::new(body_x, head_y),
+                &font_reg,
+                &tp,
+            );
+            for (idx, dev) in st.available_output_devices.iter().take(4).enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 36.0 * scale,
+                    body_w,
+                    30.0 * scale,
+                );
+                let sel = *dev == st.first_run_wizard.selected_output_device;
+                fill.set_color(to_skia_color(shell::BG_RAISED));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                if sel {
+                    stroke.set_color(to_skia_color(shell::ACCENT));
+                    canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &stroke);
+                }
+                tp.set_color(to_skia_color(if sel {
+                    shell::ACCENT
+                } else {
+                    shell::TEXT_PRIMARY
+                }));
+                canvas.draw_str(
+                    dev,
+                    Point::new(r.left + 10.0 * scale, r.center_y() + 4.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+            }
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                "Buffer size defaults to 128 samples for live broadcast monitoring",
+                Point::new(body_x, row_y0 + 168.0 * scale),
+                &font_reg,
+                &tp,
+            );
+        }
+        2 => {
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Pick platform loudness target (-1.0 dBTP limiter ceiling)",
+                Point::new(body_x, head_y),
+                &font_reg,
+                &tp,
+            );
+            for (idx, (plat, lufs)) in WIZARD_LOUDNESS_OPTIONS.iter().enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 44.0 * scale,
+                    body_w,
+                    36.0 * scale,
+                );
+                let sel = (st.first_run_wizard.loudness_target_lufs - *lufs).abs() < 0.25;
+                fill.set_color(to_skia_color(shell::BG_RAISED));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                if sel {
+                    stroke.set_color(to_skia_color(shell::ACCENT));
+                    canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &stroke);
+                }
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                canvas.draw_str(
+                    plat,
+                    Point::new(r.left + 10.0 * scale, r.center_y() + 4.0 * scale),
+                    &font_sm,
+                    &tp,
+                );
+                let tgt = format!("{lufs:.0} LUFS");
+                tp.set_color(to_skia_color(if sel {
+                    shell::ACCENT
+                } else {
+                    shell::TEXT_SECONDARY
+                }));
+                let (_, tb) = font_mono.measure_str(&tgt, Some(&tp));
+                canvas.draw_str(
+                    &tgt,
+                    Point::new(
+                        r.right - 10.0 * scale - tb.width(),
+                        r.center_y() + 4.0 * scale,
+                    ),
+                    &font_mono,
+                    &tp,
+                );
+            }
+        }
+        _ => {
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                "Ready to create the 4 built-in show modes (Singing, Chat, Narrator, Radio)",
+                Point::new(body_x, head_y),
+                &font_reg,
+                &tp,
+            );
+            let rows = [
+                ("Main Mic", st.first_run_wizard.selected_mic_device.clone()),
+                (
+                    "Stream Output",
+                    st.first_run_wizard.selected_output_device.clone(),
+                ),
+                (
+                    "Target & Block",
+                    format!(
+                        "{:.0} LUFS | {} samples",
+                        st.first_run_wizard.loudness_target_lufs, st.first_run_wizard.block_size
+                    ),
+                ),
+            ];
+            for (idx, (k, v)) in rows.iter().enumerate() {
+                let r = Rect::from_xywh(
+                    body_x,
+                    row_y0 + (idx as f32) * 40.0 * scale,
+                    body_w,
+                    32.0 * scale,
+                );
+                fill.set_color(to_skia_color(shell::BG_RAISED));
+                canvas.draw_rrect(RRect::new_rect_xy(r, r_px, r_px), &fill);
+                tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+                canvas.draw_str(
+                    k,
+                    Point::new(r.left + 10.0 * scale, r.center_y() + 4.0 * scale),
+                    &font_reg,
+                    &tp,
+                );
+                tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+                let (_, vb) = font_mono.measure_str(v, Some(&tp));
+                canvas.draw_str(
+                    v,
+                    Point::new(
+                        r.right - 10.0 * scale - vb.width(),
+                        r.center_y() + 4.0 * scale,
+                    ),
+                    &font_mono,
+                    &tp,
+                );
+            }
+            tp.set_color(to_skia_color(shell::STATE_OK));
+            canvas.draw_str(
+                "Built-in modes: SINGING | CHAT | NARRATOR | RADIO",
+                Point::new(body_x, row_y0 + 144.0 * scale),
+                &font_mono,
+                &tp,
+            );
+        }
+    }
+
+    let (skip_r, back_r, next_r) = wizard_footer_rects(card, scale);
+    fill.set_color(to_skia_color(shell::SURFACE_KEY));
+    canvas.draw_rrect(RRect::new_rect_xy(skip_r, r_px, r_px), &fill);
+    tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+    let (_, skb) = font_sm.measure_str("Skip Setup", Some(&tp));
+    canvas.draw_str(
+        "Skip Setup",
+        Point::new(
+            skip_r.center_x() - skb.width() * 0.5,
+            skip_r.center_y() + 4.0 * scale,
+        ),
+        &font_sm,
+        &tp,
+    );
+
+    fill.set_color(to_skia_color(shell::SURFACE_KEY));
+    canvas.draw_rrect(RRect::new_rect_xy(back_r, r_px, r_px), &fill);
+    tp.set_color(to_skia_color(if st.first_run_wizard.step > 0 {
+        shell::TEXT_PRIMARY
+    } else {
+        shell::TEXT_DISABLED
+    }));
+    let (_, bkb) = font_sm.measure_str("Back", Some(&tp));
+    canvas.draw_str(
+        "Back",
+        Point::new(
+            back_r.center_x() - bkb.width() * 0.5,
+            back_r.center_y() + 4.0 * scale,
+        ),
+        &font_sm,
+        &tp,
+    );
+
+    let next_lbl = if st.first_run_wizard.step >= 3 {
+        "Finish Setup"
+    } else {
+        "Next Step"
+    };
+    fill.set_color(to_skia_color(shell::ACCENT));
+    canvas.draw_rrect(RRect::new_rect_xy(next_r, r_px, r_px), &fill);
+    tp.set_color(to_skia_color(shell::TEXT_ON_ACCENT));
+    let (_, nxb) = font_sm.measure_str(next_lbl, Some(&tp));
+    canvas.draw_str(
+        next_lbl,
+        Point::new(
+            next_r.center_x() - nxb.width() * 0.5,
+            next_r.center_y() + 4.0 * scale,
+        ),
+        &font_sm,
+        &tp,
+    );
+}
+
+pub fn verify_first_run_wizard_and_error_bounds(
+    phys_w: f32,
+    phys_h: f32,
+    scale: f32,
+    st: &DesktopShellState,
+) -> Option<String> {
+    let bounds = BoundingBox {
+        x: 0.0,
+        y: 0.0,
+        w: phys_w,
+        h: phys_h,
+    };
+    let card = wizard_card_rect(bounds, scale);
+    let mut items = Vec::new();
+    for (idx, tr) in wizard_step_tab_rects(card, scale).iter().enumerate() {
+        items.push(LabeledRect {
+            name: format!("wiz_tab_{idx}"),
+            x: tr.left,
+            y: tr.top,
+            w: tr.width(),
+            h: tr.height(),
+        });
+    }
+    let (skip_r, back_r, next_r) = wizard_footer_rects(card, scale);
+    for (name, r) in [
+        ("wiz_skip", skip_r),
+        ("wiz_back", back_r),
+        ("wiz_next", next_r),
+    ] {
+        items.push(LabeledRect {
+            name: name.to_string(),
+            x: r.left,
+            y: r.top,
+            w: r.width(),
+            h: r.height(),
+        });
+    }
+    if let Some((a, b)) = find_first_overlap(&items) {
+        return Some(format!("wizard overlap {} vs {}", a.name, b.name));
+    }
+
+    let err_rows = error_banner_row_rects(bounds, scale, st.error_banners.len().max(3));
+    let mut err_items = Vec::new();
+    for (idx, (row_r, act_r, dismiss_r)) in err_rows.iter().enumerate() {
+        err_items.push(LabeledRect {
+            name: format!("err_txt_{idx}"),
+            x: row_r.left + 8.0 * scale,
+            y: row_r.top + 4.0 * scale,
+            w: (act_r.left - row_r.left - 14.0 * scale).max(20.0),
+            h: row_r.height() - 8.0 * scale,
+        });
+        err_items.push(LabeledRect {
+            name: format!("err_act_{idx}"),
+            x: act_r.left,
+            y: act_r.top,
+            w: act_r.width(),
+            h: act_r.height(),
+        });
+        err_items.push(LabeledRect {
+            name: format!("err_x_{idx}"),
+            x: dismiss_r.left,
+            y: dismiss_r.top,
+            w: dismiss_r.width(),
+            h: dismiss_r.height(),
+        });
+    }
+    if let Some((a, b)) = find_first_overlap(&err_items) {
+        return Some(format!("error banner overlap {} vs {}", a.name, b.name));
+    }
+    None
+}
+
 impl View for ShellOverlayPopover {
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
         event.map(|win_ev, _| {
@@ -774,6 +1498,26 @@ impl View for ShellOverlayPopover {
                 let scale = cx.scale_factor().max(1.0);
                 let pt = Point::new(cx.mouse().cursor_x, cx.mouse().cursor_y);
                 let mut st = self.state.borrow_mut();
+                if let Some(cmds) = handle_first_run_wizard_click(&mut st, bounds, pt, scale) {
+                    drop(st);
+                    for cmd in cmds {
+                        if let Some(ref cb) = self.on_cmd {
+                            cb(cmd);
+                        }
+                    }
+                    cx.needs_redraw();
+                    return;
+                }
+                if let Some(cmds) = handle_error_banner_click(&mut st, bounds, pt, scale) {
+                    drop(st);
+                    for cmd in cmds {
+                        if let Some(ref cb) = self.on_cmd {
+                            cb(cmd);
+                        }
+                    }
+                    cx.needs_redraw();
+                    return;
+                }
                 if st.command_palette.open {
                     let pw = (540.0 * scale).min(bounds.w - 32.0 * scale);
                     let filtered = filter_palette_actions(
@@ -893,6 +1637,13 @@ impl View for ShellOverlayPopover {
         let bounds = cx.bounds();
         let scale = cx.scale_factor().max(1.0);
         let st = self.state.borrow();
+        if !st.error_banners.is_empty() {
+            draw_error_banner_stack(canvas, bounds, scale, &st);
+        }
+        if st.first_run_wizard.open {
+            draw_first_run_wizard_overlay(canvas, bounds, scale, &st);
+            return;
+        }
         if let Some((is_preset_list, rect)) = Self::panel_rect(bounds, scale, &st) {
             let _ = (is_preset_list, rect);
         } else if st.command_palette.open {
@@ -2199,12 +2950,13 @@ pub fn run_m517_desktop_snapshots(
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all: {e}"))?;
 
     let mut results = Vec::new();
-    let specs: [(&str, u32, u32, f64, ActiveSurfaceView); 4] = [
+    let mut specs: Vec<(&str, u32, u32, f64, DesktopShellState, ActiveSurfaceView)> = Vec::new();
+    for (name, w, h, scale, surface) in [
         (
             "desktop_main_1280x720_100.png",
-            1280,
-            720,
-            1.0,
+            1280_u32,
+            720_u32,
+            1.0_f64,
             ActiveSurfaceView::MainConsole,
         ),
         (
@@ -2228,13 +2980,36 @@ pub fn run_m517_desktop_snapshots(
             1.5,
             ActiveSurfaceView::RoutingMatrix,
         ),
-    ];
-
-    for (file_name, w, h, scale, surface) in specs {
+    ] {
         let mut st = base_state.clone();
         if matches!(surface, ActiveSurfaceView::RoutingMatrix) {
             st.active_panel = "ROUTING".to_string();
         }
+        specs.push((name, w, h, scale, st, surface));
+    }
+
+    let wizard_state = DesktopShellState::empty_console_profile();
+    specs.push((
+        "first_run_wizard.png",
+        1280,
+        720,
+        1.0,
+        wizard_state,
+        ActiveSurfaceView::MainConsole,
+    ));
+
+    let mut err_state = DesktopShellState::empty_console_profile().with_error_showcase();
+    err_state.first_run_wizard.open = false;
+    specs.push((
+        "empty_and_error_states.png",
+        1280,
+        720,
+        1.0,
+        err_state,
+        ActiveSurfaceView::MainConsole,
+    ));
+
+    for (file_name, w, h, scale, st, surface) in specs {
         let shared = Rc::new(RefCell::new(st));
         let res =
             render_offscreen_snapshot_png(&out_dir.join(file_name), w, h, scale, move |cx| {

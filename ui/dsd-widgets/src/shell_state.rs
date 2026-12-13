@@ -255,6 +255,146 @@ pub enum ShellCommand {
         ch_1_based: usize,
         slot_1_based: usize,
     },
+    AssignChannelSource {
+        ch_1_based: usize,
+        device_name: String,
+    },
+    SetLoudnessTarget {
+        target_lufs: f32,
+    },
+    ResolveErrorAction {
+        kind: ErrorKind,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    DeviceLost {
+        device_name: String,
+    },
+    PluginCrash {
+        ch_1_based: usize,
+        slot_1_based: usize,
+        plugin_name: String,
+    },
+    PortInUse {
+        port: u16,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorBannerState {
+    pub kind: ErrorKind,
+    pub headline: String,
+    pub action_label: String,
+}
+
+impl ErrorBannerState {
+    pub fn device_lost(device_name: impl Into<String>) -> Self {
+        let dev = device_name.into();
+        Self {
+            kind: ErrorKind::DeviceLost {
+                device_name: dev.clone(),
+            },
+            headline: format!("Audio device lost: {dev}"),
+            action_label: "Reopen Device".to_string(),
+        }
+    }
+
+    pub fn plugin_crash(
+        ch_1_based: usize,
+        slot_1_based: usize,
+        plugin_name: impl Into<String>,
+    ) -> Self {
+        let pname = plugin_name.into();
+        Self {
+            kind: ErrorKind::PluginCrash {
+                ch_1_based,
+                slot_1_based,
+                plugin_name: pname.clone(),
+            },
+            headline: format!("Plugin bypassed after fault on CH {ch_1_based:02}: {pname}"),
+            action_label: "Reload Rack".to_string(),
+        }
+    }
+
+    pub fn port_in_use(port: u16) -> Self {
+        Self {
+            kind: ErrorKind::PortInUse { port },
+            headline: format!("Remote server port {port} already in use"),
+            action_label: "Change Port".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirstRunWizardState {
+    pub open: bool,
+    pub step: u8,
+    pub selected_mic_device: String,
+    pub mic_rms_dbfs: f32,
+    pub selected_output_device: String,
+    pub loudness_target_lufs: f32,
+    pub block_size: u32,
+    pub modes_created: bool,
+    pub profile_saved_path: Option<String>,
+}
+
+impl Default for FirstRunWizardState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            step: 0,
+            selected_mic_device: "Microphone (Shure MV7)".to_string(),
+            mic_rms_dbfs: -18.2,
+            selected_output_device: "DSD Virtual Input (Broadcast Out)".to_string(),
+            loudness_target_lufs: -14.0,
+            block_size: 128,
+            modes_created: false,
+            profile_saved_path: None,
+        }
+    }
+}
+
+pub const WIZARD_LOUDNESS_OPTIONS: [(&str, f32); 4] = [
+    ("YouTube / Twitch", -14.0),
+    ("Apple Podcasts / Music", -16.0),
+    ("EBU R128 Broadcast", -23.0),
+    ("ATSC A/85 Film / TV", -24.0),
+];
+
+/// Resolves profile persistence directory (`DSD_MIXER_PROFILE_DIR` overrides `%APPDATA%\DSDMixer` for isolated tests per R-16).
+pub fn resolve_ui_profile_dir() -> Option<std::path::PathBuf> {
+    if let Some(ov) = std::env::var_os("DSD_MIXER_PROFILE_DIR") {
+        if !ov.is_empty() {
+            return Some(std::path::PathBuf::from(ov));
+        }
+    }
+    std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("DSDMixer"))
+}
+
+pub fn is_fresh_ui_profile() -> bool {
+    let Some(dir) = resolve_ui_profile_dir() else {
+        return false;
+    };
+    !dir.join("ui_profile.json").is_file()
+}
+
+pub fn save_ui_profile(w: &FirstRunWizardState) -> Result<std::path::PathBuf, String> {
+    let dir =
+        resolve_ui_profile_dir().ok_or_else(|| "profile directory unavailable".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all: {e}"))?;
+    let path = dir.join("ui_profile.json");
+    let body = format!(
+        "{{\n  \"firstRunComplete\": true,\n  \"mainMic\": \"{}\",\n  \"streamOutput\": \"{}\",\n  \"loudnessTargetLufs\": {:.1},\n  \"blockSize\": {},\n  \"modesCreated\": {}\n}}\n",
+        w.selected_mic_device.replace('"', "\\\""),
+        w.selected_output_device.replace('"', "\\\""),
+        w.loudness_target_lufs,
+        w.block_size,
+        w.modes_created,
+    );
+    std::fs::write(&path, body).map_err(|e| format!("write ui_profile.json: {e}"))?;
+    Ok(path)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,6 +517,7 @@ pub enum PaletteActionId {
     ExportEventLogObs,
     ExportEventLogCsv,
     RequestRefresh,
+    OpenFirstRunWizard,
 }
 
 #[derive(Clone, Debug)]
@@ -525,6 +666,12 @@ pub fn build_command_registry(state: &DesktopShellState) -> Vec<CommandAction> {
         id: PaletteActionId::RequestRefresh,
         category: "System",
         label: "Refresh Engine State & Telemetry".to_string(),
+        shortcut: "",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::OpenFirstRunWizard,
+        category: "System",
+        label: "Open First-Run Setup Wizard".to_string(),
         shortcut: "",
     });
     actions
@@ -1809,6 +1956,8 @@ pub struct DesktopShellState {
     pub analyzer_panel: AnalyzerPanelState,
     pub recording_panel: RecordingPanelState,
     pub routing: RoutingMatrixState,
+    pub first_run_wizard: FirstRunWizardState,
+    pub error_banners: Vec<ErrorBannerState>,
 }
 
 impl Default for DesktopShellState {
@@ -2147,6 +2296,8 @@ impl Default for DesktopShellState {
             analyzer_panel: AnalyzerPanelState::default(),
             recording_panel: RecordingPanelState::default(),
             routing: RoutingMatrixState::sample_default(),
+            first_run_wizard: FirstRunWizardState::default(),
+            error_banners: Vec::new(),
         }
     }
 }
@@ -2446,8 +2597,204 @@ impl DesktopShellState {
             PaletteActionId::RequestRefresh => {
                 out.commands.push(ShellCommand::RequestStateRefresh);
             }
+            PaletteActionId::OpenFirstRunWizard => {
+                self.first_run_wizard.open = true;
+                self.first_run_wizard.step = 0;
+            }
         }
         out
+    }
+
+    pub fn empty_console_profile() -> Self {
+        let mut st = Self::default();
+        st.strips = (0..16)
+            .map(|idx| StripWidgetState {
+                channel_number: idx + 1,
+                name: format!("CH {:02}", idx + 1),
+                source_label: "None".to_string(),
+                gain_db: 0.0,
+                fader_db: -60.0,
+                pan: 0.0,
+                muted: false,
+                solo: false,
+                on: false,
+                eq_active: false,
+                dyn_active: false,
+                pre_gain_dbfs: -90.0,
+                meter: MeterState::default(),
+                ..Default::default()
+            })
+            .collect();
+        st.mic_live = false;
+        st.on_air = false;
+        st.echo_risk = false;
+        st.first_run_wizard = FirstRunWizardState {
+            open: true,
+            step: 0,
+            selected_mic_device: st
+                .available_input_devices
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Microphone (Shure MV7)".to_string()),
+            mic_rms_dbfs: -18.0,
+            selected_output_device: st
+                .available_output_devices
+                .last()
+                .cloned()
+                .unwrap_or_else(|| "DSD Virtual Input (Broadcast Out)".to_string()),
+            loudness_target_lufs: -14.0,
+            block_size: 128,
+            modes_created: false,
+            profile_saved_path: None,
+        };
+        st
+    }
+
+    pub fn with_error_showcase(&self) -> Self {
+        let mut st = self.clone();
+        st.device_healthy = false;
+        st.error_banners = vec![
+            ErrorBannerState::device_lost("Microphone (Shure MV7)"),
+            ErrorBannerState::plugin_crash(1, 4, "VST3 Reverb"),
+            ErrorBannerState::port_in_use(st.remote_port),
+        ];
+        st
+    }
+
+    pub fn resolve_error_banner(&mut self, idx: usize) -> Vec<ShellCommand> {
+        if idx >= self.error_banners.len() {
+            return Vec::new();
+        }
+        let banner = self.error_banners.remove(idx);
+        let mut cmds = Vec::new();
+        match &banner.kind {
+            ErrorKind::DeviceLost { .. } => {
+                self.device_healthy = true;
+                self.panel_host.open_panel(SidePanelId::Audio);
+                self.active_panel = SidePanelId::Audio.key().to_string();
+                self.log_event(EventCategory::System, "Requested audio device reopen");
+                cmds.push(ShellCommand::ResolveErrorAction {
+                    kind: banner.kind.clone(),
+                });
+            }
+            ErrorKind::PluginCrash {
+                ch_1_based,
+                slot_1_based,
+                plugin_name,
+            } => {
+                self.panel_host.open_panel(SidePanelId::Plugins);
+                self.active_panel = SidePanelId::Plugins.key().to_string();
+                self.plugin_panel.selected_ch = ch_1_based.saturating_sub(1);
+                if let Some(s) = self
+                    .plugin_panel
+                    .slots
+                    .get_mut(slot_1_based.saturating_sub(1))
+                {
+                    s.bypassed = false;
+                }
+                self.log_event(
+                    EventCategory::System,
+                    format!("Reloading plugin {plugin_name} on CH {ch_1_based:02}"),
+                );
+                cmds.push(ShellCommand::ResolveErrorAction {
+                    kind: banner.kind.clone(),
+                });
+            }
+            ErrorKind::PortInUse { port } => {
+                let next_port = if *port == u16::MAX { 8443 } else { port + 1 };
+                self.remote_port = next_port;
+                self.panel_host.open_panel(SidePanelId::Remote);
+                self.active_panel = SidePanelId::Remote.key().to_string();
+                self.log_event(
+                    EventCategory::Remote,
+                    format!("Switched remote port to {next_port}"),
+                );
+                cmds.push(ShellCommand::ResolveErrorAction {
+                    kind: ErrorKind::PortInUse { port: next_port },
+                });
+            }
+        }
+        cmds
+    }
+
+    pub fn finish_first_run_wizard(&mut self, persist: bool) -> Vec<ShellCommand> {
+        let mic = self.first_run_wizard.selected_mic_device.clone();
+        let out_dev = self.first_run_wizard.selected_output_device.clone();
+        let target = self.first_run_wizard.loudness_target_lufs;
+        if let Some(s) = self.strips.first_mut() {
+            s.source_label = mic.clone();
+            s.name = "Main Mic".to_string();
+            s.on = true;
+            s.muted = false;
+            s.fader_db = 0.0;
+        }
+        if let Some(o) = self.outputs.first_mut() {
+            o.device_name = out_dev.clone();
+        }
+        for bus in self.loudness_panel.buses.iter_mut().take(2) {
+            bus.target_lufs = target;
+        }
+        self.audio_panel.block_size = 128;
+        self.block_size = 128;
+
+        let defaults = [
+            ("mode.singing", "SINGING"),
+            ("mode.chat", "CHAT"),
+            ("mode.narrator", "NARRATOR"),
+            ("mode.radio", "RADIO"),
+        ];
+        if self.presets.len() < 4 {
+            self.presets = defaults
+                .iter()
+                .enumerate()
+                .map(|(i, (id, lbl))| PresetButtonState {
+                    id: (*id).to_string(),
+                    label: (*lbl).to_string(),
+                    active: i == 1,
+                    modified: false,
+                    recall_ms: 2.2,
+                    scope: "All".to_string(),
+                    fade_ms: 5.0,
+                })
+                .collect();
+        }
+        self.first_run_wizard.modes_created = true;
+        self.first_run_wizard.open = false;
+        if persist {
+            if let Ok(p) = save_ui_profile(&self.first_run_wizard) {
+                self.first_run_wizard.profile_saved_path = Some(p.to_string_lossy().to_string());
+            }
+        }
+        self.refresh_live_flags();
+        self.log_event(
+            EventCategory::Session,
+            format!("First-run wizard completed (target {target:.0} LUFS, 128 smp)"),
+        );
+        vec![
+            ShellCommand::AssignChannelSource {
+                ch_1_based: 1,
+                device_name: mic,
+            },
+            ShellCommand::SetOutputDevice {
+                output_idx: 0,
+                device: out_dev,
+            },
+            ShellCommand::SetLoudnessTarget {
+                target_lufs: target,
+            },
+            ShellCommand::StorePreset {
+                name: "Singing".to_string(),
+            },
+            ShellCommand::StorePreset {
+                name: "Chat".to_string(),
+            },
+            ShellCommand::StorePreset {
+                name: "Narrator".to_string(),
+            },
+            ShellCommand::StorePreset {
+                name: "Radio".to_string(),
+            },
+        ]
     }
 }
 
@@ -2763,6 +3110,51 @@ mod tests {
         // 5.8 block >= 256 triggers 10ms warning
         st.audio_panel.block_size = 256;
         assert!(st.audio_panel.block_size >= 256);
+    }
+
+    #[test]
+    fn empty_profile_and_error_banners_and_wizard_state_work_r16() {
+        let mut st = DesktopShellState::empty_console_profile();
+        assert!(st.first_run_wizard.open);
+        assert_eq!(st.first_run_wizard.block_size, 128);
+        assert_eq!(st.strips.len(), 16);
+        assert!(st.strips.iter().all(|s| s.source_label == "None"));
+
+        st.first_run_wizard.loudness_target_lufs = -16.0;
+        let cmds = st.finish_first_run_wizard(false);
+        assert!(!st.first_run_wizard.open);
+        assert!(st.first_run_wizard.modes_created);
+        assert_eq!(st.loudness_panel.buses[0].target_lufs, -16.0);
+        assert_eq!(st.block_size, 128);
+        assert!(cmds
+            .iter()
+            .any(|c| matches!(c, ShellCommand::AssignChannelSource { ch_1_based: 1, .. })));
+        assert!(cmds.iter().any(|c| matches!(c, ShellCommand::SetLoudnessTarget { target_lufs } if (*target_lufs + 16.0).abs() < 0.01)));
+
+        let mut errs = st.with_error_showcase();
+        assert_eq!(errs.error_banners.len(), 3);
+        let c1 = errs.resolve_error_banner(0);
+        assert!(matches!(
+            c1.first(),
+            Some(ShellCommand::ResolveErrorAction {
+                kind: ErrorKind::DeviceLost { .. }
+            })
+        ));
+        let c2 = errs.resolve_error_banner(0);
+        assert!(matches!(
+            c2.first(),
+            Some(ShellCommand::ResolveErrorAction {
+                kind: ErrorKind::PluginCrash { ch_1_based: 1, .. }
+            })
+        ));
+        let c3 = errs.resolve_error_banner(0);
+        assert!(matches!(
+            c3.first(),
+            Some(ShellCommand::ResolveErrorAction {
+                kind: ErrorKind::PortInUse { port: 8444 }
+            })
+        ));
+        assert!(errs.error_banners.is_empty());
     }
 }
 

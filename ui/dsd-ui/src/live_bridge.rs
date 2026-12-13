@@ -387,6 +387,51 @@ fn handle_outgoing_command(
                 timeout,
             );
         }
+        ShellCommand::AssignChannelSource {
+            ch_1_based,
+            device_name,
+        } => {
+            let source = if device_name.eq_ignore_ascii_case("None") || device_name.is_empty() {
+                json!({ "kind": "none" })
+            } else {
+                json!({ "kind": "device", "deviceName": device_name })
+            };
+            let _ = client.send_command(
+                "source.assign",
+                json!({ "ch": ch_1_based, "source": source }),
+                timeout,
+            );
+        }
+        ShellCommand::SetLoudnessTarget { target_lufs } => {
+            let _ = client.send_command(
+                "loudness.target",
+                json!({ "bus": "master", "target": target_lufs }),
+                timeout,
+            );
+        }
+        ShellCommand::ResolveErrorAction { kind } => {
+            use dsd_widgets::shell_state::ErrorKind;
+            match kind {
+                ErrorKind::DeviceLost { .. } | ErrorKind::PortInUse { .. } => {
+                    let _ = client.send_command("sync.request", json!({}), timeout);
+                }
+                ErrorKind::PluginCrash {
+                    ch_1_based,
+                    slot_1_based,
+                    ..
+                } => {
+                    let _ = client.send_command(
+                        "plugin.bypass",
+                        json!({
+                            "ch": ch_1_based,
+                            "slot": slot_1_based,
+                            "bypassed": false
+                        }),
+                        timeout,
+                    );
+                }
+            }
+        }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
         | ShellCommand::Undo

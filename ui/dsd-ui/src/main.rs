@@ -233,15 +233,29 @@ fn main() -> Result<(), ApplicationError> {
     let pipe_arg = parse_arg_value(&args, "--pipe=");
     let shm_arg = parse_arg_value(&args, "--telemetry-shm=");
     let standalone = args.iter().any(|a| a == "--standalone");
+    let first_run_flag = args.iter().any(|a| a == "--first-run");
+    let no_first_run = args.iter().any(|a| a == "--no-first-run");
     let quit_after_secs = parse_arg_value(&args, "--quit-after=")
         .and_then(|s| s.parse::<f32>().ok())
         .filter(|&v| v > 0.0);
 
     Application::new(move |cx| {
         dsd_widgets::register_embedded_fonts(cx);
-        let state = Rc::new(RefCell::new(
-            dsd_widgets::shell_state::DesktopShellState::default(),
-        ));
+        let isolated_fresh = std::env::var_os("DSD_MIXER_PROFILE_DIR").is_some()
+            && dsd_widgets::shell_state::is_fresh_ui_profile();
+        let interactive_fresh = !standalone
+            && quit_after_secs.is_none()
+            && dsd_widgets::shell_state::is_fresh_ui_profile();
+        let start_wizard = !no_first_run && (first_run_flag || isolated_fresh || interactive_fresh);
+        let state = Rc::new(RefCell::new(if first_run_flag || isolated_fresh {
+            dsd_widgets::shell_state::DesktopShellState::empty_console_profile()
+        } else {
+            let mut st = dsd_widgets::shell_state::DesktopShellState::default();
+            if start_wizard {
+                st.first_run_wizard.open = true;
+            }
+            st
+        }));
         let (hms, sec) = live_bridge::format_local_hms_now();
         {
             let mut st = state.borrow_mut();

@@ -788,17 +788,23 @@ fn draw_tx2_display_panel(
         TextAlign::Right(0.0),
     );
 
-    // Row 2: DHD TX2 slate name pill with live red underline
+    // Row 2: DHD TX2 slate name pill with live red underline (or empty guidance hint per UI 7)
+    let is_unassigned =
+        state.source_label.trim().is_empty() || state.source_label.eq_ignore_ascii_case("None");
     let name_pill = RectPx::new(oled.x + 6.0, oled.y + 21.0, oled.w - 12.0, 18.0);
     fill.set_color(to_skia_color(shell::BG_RAISED));
     canvas.draw_rrect(RRect::new_rect_xy(name_pill.to_skia(), 2.5, 2.5), fill);
-    let font_name = make_font(&tf.inter_semibold, 9.5);
-    text_paint.set_color(to_skia_color(if state.on {
+    let font_name = make_font(&tf.inter_semibold, if is_unassigned { 8.5 } else { 9.5 });
+    text_paint.set_color(to_skia_color(if is_unassigned {
+        shell::TEXT_SECONDARY
+    } else if state.on {
         shell::TEXT_PRIMARY
     } else {
         shell::TEXT_DISABLED
     }));
-    let display_name = if state.name.len() > 12 {
+    let display_name = if is_unassigned {
+        "Choose a source"
+    } else if state.name.len() > 12 {
         &state.name[..12]
     } else {
         state.name.as_str()
@@ -862,13 +868,19 @@ fn draw_tx2_display_panel(
     }
 
     let in_rect = RectPx::new(oled.x + 6.0, oled.y + 51.0, oled.w - 12.0, 11.0);
-    let in_text = if state.pre_gain_dbfs <= -80.0 {
+    let in_text = if is_unassigned {
+        "Click source above".to_string()
+    } else if state.pre_gain_dbfs <= -80.0 {
         "IN: -inf dBFS".to_string()
     } else {
         format!("IN: {:+.1} dBFS", state.pre_gain_dbfs)
     };
-    let font_in = make_font(&tf.mono_regular, 7.5);
-    text_paint.set_color(to_skia_color(shell::TEXT_SECONDARY));
+    let font_in = make_font(&tf.mono_regular, if is_unassigned { 7.0 } else { 7.5 });
+    text_paint.set_color(to_skia_color(if is_unassigned {
+        shell::TEXT_DISABLED
+    } else {
+        shell::TEXT_SECONDARY
+    }));
     draw_text_in_rect(
         canvas,
         &in_text,

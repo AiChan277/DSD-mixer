@@ -196,4 +196,67 @@ mod tests {
             shell_state::CrosspointMark::Empty
         );
     }
+
+    #[test]
+    fn first_run_wizard_and_error_states_render_and_fit_without_overlap() {
+        let mut wizard_st = shell_state::DesktopShellState::empty_console_profile();
+        let err_st = wizard_st.with_error_showcase();
+        for &scale in &[1.0_f32, 1.5, 2.0] {
+            for &(lw, lh) in &[(1280.0_f32, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+                let msg = shell_view::verify_first_run_wizard_and_error_bounds(
+                    lw * scale,
+                    lh * scale,
+                    scale,
+                    &err_st,
+                );
+                assert!(
+                    msg.is_none(),
+                    "M5-13 bounds check failed at {lw}x{lh}@{scale}: {msg:?}"
+                );
+            }
+        }
+
+        // Simulate wizard footer Next -> Next -> Next -> Finish click geometry at 1280x720
+        let prof_tmp =
+            std::env::temp_dir().join(format!("dsd_m513_wizard_click_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&prof_tmp);
+        std::env::set_var("DSD_MIXER_PROFILE_DIR", &prof_tmp);
+        assert!(shell_state::is_fresh_ui_profile());
+        let box_b = vizia::prelude::BoundingBox {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 720.0,
+        };
+        let next_pt = vizia::vg::Point::new(850.0, 556.0);
+        for expected_step in 1..=3_u8 {
+            assert!(
+                shell_view::handle_first_run_wizard_click(&mut wizard_st, box_b, next_pt, 1.0)
+                    .is_some()
+            );
+            assert_eq!(wizard_st.first_run_wizard.step, expected_step);
+        }
+        assert!(
+            shell_view::handle_first_run_wizard_click(&mut wizard_st, box_b, next_pt, 1.0)
+                .is_some()
+        );
+        assert!(!wizard_st.first_run_wizard.open);
+        assert!(wizard_st.first_run_wizard.modes_created);
+        assert!(!shell_state::is_fresh_ui_profile());
+        assert!(prof_tmp.join("ui_profile.json").is_file());
+        let _ = std::fs::remove_dir_all(&prof_tmp);
+        std::env::remove_var("DSD_MIXER_PROFILE_DIR");
+
+        let tmp_dir = std::env::temp_dir().join("dsd_m513_snapshot_smoke");
+        let rendered = shell_view::run_m517_desktop_snapshots(
+            &tmp_dir,
+            &shell_state::DesktopShellState::default(),
+        )
+        .expect("M5-13 wizard and error gallery snapshots render");
+        assert!(rendered.iter().any(|(f, _)| f == "first_run_wizard.png"));
+        assert!(rendered
+            .iter()
+            .any(|(f, _)| f == "empty_and_error_states.png"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }
