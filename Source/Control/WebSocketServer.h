@@ -26,10 +26,13 @@ namespace dsd::control
         WebSocketServer();
         ~WebSocketServer();
 
-        bool start(int port = 9100, const std::string& host = "0.0.0.0");
+        bool start(int port = 9100, const std::string& host = "127.0.0.1");
+        void setTlsConfig(bool enabled, const std::string& certPath, const std::string& keyPath);
+        bool isTlsEnabled() const noexcept { return tlsEnabled_.load(); }
         void stop();
         bool isRunning() const noexcept { return isRunning_.load(); }
         int getPort() const noexcept { return port_; }
+        std::string getHost() const { return host_; }
 
         void setMessageCallback(MessageCallback cb);
 
@@ -44,7 +47,11 @@ namespace dsd::control
         std::unique_ptr<ix::WebSocketServer> server_;
         MessageCallback messageCallback_;
         int port_ { 9100 };
+        std::string host_ { "127.0.0.1" };
         std::atomic<bool> isRunning_ { false };
+        std::atomic<bool> tlsEnabled_ { false };
+        std::string certPath_;
+        std::string keyPath_;
     };
 
 } // namespace dsd::control

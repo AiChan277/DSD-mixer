@@ -17,11 +17,21 @@ namespace dsd
         int getRemoteServerPort() const;
         void setRemoteServerPort(int port);
 
+        juce::String getRemoteServerBindInterface() const;
+        void setRemoteServerBindInterface(const juce::String& bindHost);
+
+        bool getRemoteServerUseTls() const;
+        void setRemoteServerUseTls(bool useTls);
+
         bool getMinimizeToTray() const;
         void setMinimizeToTray(bool minimize);
 
         int getCaptureLatencyMode() const;
         void setCaptureLatencyMode(int mode);
+
+        std::unique_ptr<juce::XmlElement> getAudioDeviceSetupXml() const;
+        void setAudioDeviceSetupXml(const juce::XmlElement& xml);
+        void clearAudioDeviceSetupXml();
 
         void saveIfNeeded();
 

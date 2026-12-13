@@ -5,15 +5,17 @@
 #include "Audio/AudioInputSource.h"
 #include "Audio/MultiDeviceManager.h"
 #include "Audio/AudioTypes.h"
+#include "Params/ParamStore.h"
 
 namespace dsd
 {
     // =========================================================================
     // Constructor
     // =========================================================================
-    ChannelStrip::ChannelStrip(AudioChannel& channel, juce::AudioDeviceManager& deviceManager)
+    ChannelStrip::ChannelStrip(AudioChannel& channel, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore)
         : channelRef(channel),
           devMgrRef(deviceManager),
+          paramStoreRef(paramStore),
           topMeter(false, true)
     {
         // 1. Input device selector
@@ -57,7 +59,11 @@ namespace dsd
         channelNameLabel.setTooltip("Click to rename channel");
         channelNameLabel.onTextChange = [this]()
         {
-            channelRef.setName(channelNameLabel.getText().toStdString());
+            const std::string txt = channelNameLabel.getText().toStdString();
+            if (paramStoreRef != nullptr)
+                writeStringParam("name", txt);
+            else
+                channelRef.setName(txt);
         };
         addAndMakeVisible(channelNameLabel);
 
@@ -69,27 +75,31 @@ namespace dsd
         preGainDbfsReadout.setTooltip("Pre-gain peak level (dBFS)");
         addAndMakeVisible(preGainDbfsReadout);
 
-        // 6. PRE-GAIN meter (Stage A) - horizontal segmented LED bar
+        // 6. PRE-GAIN meter (Stage A) + stage A-D clip indication - horizontal segmented LED bar
         topMeter.setClipResetCallback([this]()
         {
-            channelRef.getMeterInput().resetClip();
+            channelRef.resetAllStageClips();
+            updateMeterFromAudio();
         });
-        topMeter.setTooltip("PRE-GAIN: raw input before gain and fader");
+        topMeter.setTooltip("PRE-GAIN meter with stage A-D clip indicator (click to clear clip)");
         addAndMakeVisible(topMeter);
 
         // 7. GAIN knob
         gainKnob.setValue(channelRef.getGainDb(), false);
         gainKnob.formatValue = [](double v)
         {
-            if (v <= -59.5)
-                return juce::String("-inf");
-            return (v > 0 ? "+" : "") + juce::String(v, 1) + " dB";
+            const double rounded = std::abs(v) < 0.05 ? 0.0 : v;
+            return (rounded > 0.0 ? "+" : "") + juce::String(rounded, 1) + " dB";
         };
         gainKnob.onValueChanged = [this](double db)
         {
-            channelRef.setGainDb(static_cast<float>(db));
+            const float val = static_cast<float>(db);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("gain", val);
+            else
+                channelRef.setGainDb(val);
         };
-        gainKnob.setTooltip("GAIN: channel pre-gain (-60 dB to +24 dB)");
+        gainKnob.setTooltip("GAIN: channel pre-gain (-20 dB to +20 dB)");
         addAndMakeVisible(gainKnob);
 
         // 8. PAN knob
@@ -105,7 +115,11 @@ namespace dsd
         };
         panKnob.onValueChanged = [this](double panVal)
         {
-            channelRef.setPan(static_cast<float>(panVal));
+            const float val = static_cast<float>(panVal);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("pan", val);
+            else
+                channelRef.setPan(val);
         };
         panKnob.setTooltip("PAN: constant-power stereo pan (-1 = L, 0 = C, +1 = R)");
         addAndMakeVisible(panKnob);
@@ -117,7 +131,10 @@ namespace dsd
         fader.setValue(channelRef.getFaderDb(), juce::dontSendNotification);
         fader.setOnValueChanged([this](float db)
         {
-            channelRef.setFaderDb(db);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("fader", db);
+            else
+                channelRef.setFaderDb(db);
             faderReadout.setText(
                 db <= -59.5f ? "-inf dB" : (juce::String(db, 1) + " dB"),
                 juce::dontSendNotification);
@@ -240,6 +257,11 @@ namespace dsd
         padBtn.setToggled(channelRef.getPadEnabled(), false);
     }
 
+    void ChannelStrip::selectInputSourceById(int itemId)
+    {
+        inputDeviceSelector.setSelectedId(itemId, juce::sendNotificationSync);
+    }
+
     // =========================================================================
     // Device selection
     // =========================================================================
@@ -251,6 +273,7 @@ namespace dsd
         {
             channelRef.setInputChannelIndex(-1);
             channelRef.setInputDeviceName("None");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<NullInputSource>());
         }
         else if (id == 10)
@@ -258,6 +281,7 @@ namespace dsd
             // Primary In 1 (Mic / L centered to stereo) - Direct Hardware
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Primary In 1 (Mic / L)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(0, -1));
         }
         else if (id == 11)
@@ -265,6 +289,7 @@ namespace dsd
             // Primary In 2 (Right channel centered to stereo) - Direct Hardware
             channelRef.setInputChannelIndex(1);
             channelRef.setInputDeviceName("Primary In 2 (R)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(1, -1));
         }
         else if (id == 12)
@@ -272,18 +297,23 @@ namespace dsd
             // Primary In 1+2 (Stereo pair) - Direct Hardware
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Primary In 1+2 (Stereo)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(0, 1));
         }
         else if (id == 50)
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Sine Wave (1 kHz)");
-            channelRef.setInputSource(std::make_unique<SineInputSource>(1000.0f));
+            channelRef.setPendingAppCaptureExe("");
+            auto sine = std::make_unique<SineInputSource>(1000.0f);
+            sine->setEnabled(true);
+            channelRef.setInputSource(std::move(sine));
         }
         else if (id == 51)
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Pink Noise");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<NoiseInputSource>());
         }
         else if (id >= 500 && id < 500 + static_cast<int>(runningApps.size()))
@@ -293,6 +323,7 @@ namespace dsd
             const auto& app = runningApps[appIdx];
             channelRef.setInputChannelIndex(static_cast<int>(appIdx));
             channelRef.setInputDeviceName(app.appName.toStdString());
+            channelRef.setPendingAppCaptureExe(app.appName.toStdString());
             channelRef.setInputSource(std::make_unique<WindowAudioCapture>(app.processId, app.appName));
         }
         else if (id >= 100 && id < 500)
@@ -300,6 +331,7 @@ namespace dsd
             const juce::String selectedName = inputDeviceSelector.getText();
             channelRef.setInputChannelIndex(id - 100);
             channelRef.setInputDeviceName(selectedName.toStdString());
+            channelRef.setPendingAppCaptureExe("");
 
             const juce::String primaryName = MultiDeviceManager::getInstance().getPrimaryInputDeviceName();
             if (primaryName.isNotEmpty() && selectedName.equalsIgnoreCase(primaryName))
@@ -314,6 +346,30 @@ namespace dsd
         }
     }
 
+    void ChannelStrip::writeFloatParam(const char* suffix, float value) noexcept
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "ch." + std::to_string(channelRef.getChannelID()) + "." + suffix;
+        paramStoreRef->setFloatById(id, value, ParamWriteSource::UI);
+    }
+
+    void ChannelStrip::writeBoolParam(const char* suffix, bool value) noexcept
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "ch." + std::to_string(channelRef.getChannelID()) + "." + suffix;
+        paramStoreRef->setBoolById(id, value, ParamWriteSource::UI);
+    }
+
+    void ChannelStrip::writeStringParam(const char* suffix, const std::string& value)
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "ch." + std::to_string(channelRef.getChannelID()) + "." + suffix;
+        paramStoreRef->setStringById(id, value, ParamWriteSource::UI);
+    }
+
     // =========================================================================
     // Button setup
     // =========================================================================
@@ -326,7 +382,10 @@ namespace dsd
         onBtn.setTooltip("ON: activates channel output. Uses supplied illuminated button.");
         onBtn.onClick = [this]()
         {
-            channelRef.setDisableOutput(false);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("on", true);
+            else
+                channelRef.setDisableOutput(false);
             onBtn.setToggled(true, false);
             offBtn.setToggled(false, false);
         };
@@ -337,7 +396,10 @@ namespace dsd
         offBtn.setTooltip("OFF: deactivates channel output. Uses supplied unlit/illuminated button.");
         offBtn.onClick = [this]()
         {
-            channelRef.setDisableOutput(true);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("on", false);
+            else
+                channelRef.setDisableOutput(true);
             onBtn.setToggled(false, false);
             offBtn.setToggled(true, false);
         };
@@ -348,7 +410,10 @@ namespace dsd
         muteBtn.setTooltip("MUTE: mutes post-fader output. Independent of ON/OFF.");
         muteBtn.onToggled = [this](bool state)
         {
-            channelRef.setMute(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("mute", state);
+            else
+                channelRef.setMute(state);
         };
         addAndMakeVisible(muteBtn);
 
@@ -357,7 +422,10 @@ namespace dsd
         phaseInvertBtn.setTooltip("PH: phase / polarity invert (180 deg)");
         phaseInvertBtn.onToggled = [this](bool state)
         {
-            channelRef.setPhaseInvert(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("phase", state);
+            else
+                channelRef.setPhaseInvert(state);
         };
         addAndMakeVisible(phaseInvertBtn);
 
@@ -366,7 +434,10 @@ namespace dsd
         monoBtn.setTooltip("MONO: force mono sum (L+R)*0.5");
         monoBtn.onToggled = [this](bool state)
         {
-            channelRef.setForceMono(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("mono", state);
+            else
+                channelRef.setForceMono(state);
         };
         addAndMakeVisible(monoBtn);
 
@@ -375,7 +446,10 @@ namespace dsd
         pflBtn.setTooltip("PFL: Pre-Fader Listen - routes pre-fader / post-VST signal to monitor output. Mutually exclusive with DM.");
         pflBtn.onToggled = [this](bool state)
         {
-            channelRef.setPfl(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("pfl", state);
+            else
+                channelRef.setPfl(state);
             if (state)
                 directMonitorBtn.setToggled(false, false);
         };
@@ -387,7 +461,10 @@ namespace dsd
         hpfBtn.setTooltip("HPF: 80 Hz 2nd-order Butterworth high-pass filter");
         hpfBtn.onToggled = [this](bool state)
         {
-            channelRef.setHpfEnabled(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("hpf.on", state);
+            else
+                channelRef.setHpfEnabled(state);
         };
         addAndMakeVisible(hpfBtn);
 
@@ -397,7 +474,10 @@ namespace dsd
         padBtn.setTooltip("PAD: -20 dB input attenuation");
         padBtn.onToggled = [this](bool state)
         {
-            channelRef.setPadEnabled(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("pad", state);
+            else
+                channelRef.setPadEnabled(state);
         };
         addAndMakeVisible(padBtn);
 
@@ -412,7 +492,10 @@ namespace dsd
         directMonitorBtn.setTooltip("DM: Direct Monitor - routes post-fader / post-VST signal to monitor output. Mutually exclusive with PFL.");
         directMonitorBtn.onToggled = [this](bool state)
         {
-            channelRef.setDirectMonitor(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("dm", state);
+            else
+                channelRef.setDirectMonitor(state);
             if (state)
                 pflBtn.setToggled(false, false);
         };
@@ -431,7 +514,8 @@ namespace dsd
         }
         activeRackWindow = new PluginRackWindow(
             "DSD Mixer - " + channelNameLabel.getText() + " VST3 Rack",
-            channelRef);
+            channelRef,
+            getTopLevelComponent());
     }
 
     // =========================================================================
@@ -445,7 +529,7 @@ namespace dsd
         const float peakMax = juce::jmax(pL, pR);
         const float hL = mv.peakHoldL.load(std::memory_order_relaxed);
         const float hR = mv.peakHoldR.load(std::memory_order_relaxed);
-        const bool  clip = mv.clipped.load(std::memory_order_relaxed);
+        const bool  clip = channelRef.hasAnyStageClipped();
 
         topMeter.setMeterValues(pL, pR, hL, hR, clip);
 
@@ -453,14 +537,15 @@ namespace dsd
         {
             preGainDbfsReadout.setText("IN: -oo dBFS", juce::dontSendNotification);
             preGainDbfsReadout.setColour(juce::Label::textColourId,
-                                         DSDLookAndFeel::getTextSecondary());
+                                         clip ? DSDLookAndFeel::getMeterRed()
+                                              : DSDLookAndFeel::getTextSecondary());
         }
         else
         {
             const float db = GainProcessor::linearToDb(peakMax);
             preGainDbfsReadout.setText("IN: " + juce::String(db, 1) + " dBFS",
                                        juce::dontSendNotification);
-            if (db >= -0.5f)
+            if (clip || db >= -0.5f)
                 preGainDbfsReadout.setColour(juce::Label::textColourId,
                                              DSDLookAndFeel::getMeterRed());
             else if (db >= -6.0f)

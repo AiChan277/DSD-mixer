@@ -28,7 +28,11 @@ ducking. Node types are ARCHITECTURE section 5.
 Typical v2 default session (created by the first-run wizard, SPEC_UI_REWORK 7): Matrix 1 "Stream"
 (Master, delay-capable), Matrix 2 "Record" (Master, unlicensed music allowed), Matrix 3 "Monitor"
 (Monitor section), Matrix 4 "Guest return" (mix-minus). Sends are pre or post fader, with level and
-pan (fixes COMPATIBILITY D2). Mute groups: 8, any channel or bus can belong to several.
+pan (fixes COMPATIBILITY D2); mute groups: 8, any channel or bus can belong to several.
+
+Send pan law (`[-1.0, +1.0]`): 0 dB center cosine stereo balance (`gainL = (pan <= 0) ? 1.0 : cos(pan * pi / 2)`,
+`gainR = (pan >= 0) ? 1.0 : cos(-pan * pi / 2)`), linearly ramped across each block on change so centered
+sends remain unity while panned sends steer stereo L/R cleanly without clipping or zipper noise.
 
 ## 3. Loudness
 
@@ -71,7 +75,10 @@ TPmax`) at 1 Hz in the session folder.
 
 ### 4.1 HPF
 
-Variable 20 to 400 Hz, slopes 12, 18, 24 dB/oct (Butterworth), on/off crossfaded (fixes D7, B4).
+Variable 20 to 400 Hz (default 80 Hz), slopes 6, 12, 18, 24 dB/oct (Butterworth 1st through 4th order,
+default 12 dB/oct), on/off crossfaded over 3 ms (fixes D7, B4). Exposed in the parameter store as
+`ch.<n>.hpf.on` (bool), `ch.<n>.hpf.freq` (20..400 Hz, LogFreq), and `ch.<n>.hpf.slope`
+(6, 12, 18, or 24 dB/oct).
 
 ### 4.2 Fader and gain
 

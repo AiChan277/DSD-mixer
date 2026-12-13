@@ -31,6 +31,15 @@ namespace dsd
         void startWorkers(int numThreads = 8);
         void stopWorkers();
 
+        using StageTaskFn = void (*)(void* userContext, int taskIndex) noexcept;
+
+        // Dispatches `taskCount` independent stage items [0..taskCount-1] across the active workers
+        // and the calling audio thread. Real-time safe (no locks, no allocations).
+        void dispatchStageParallel(int taskCount,
+                                   int numSamples,
+                                   StageTaskFn taskFn,
+                                   void* userContext) noexcept;
+
         // Dispatches processing of all channels in parallel across active workers
         void processChannelsParallel(ChannelManager& channelManager,
                                      const juce::AudioBuffer<float>& deviceInputBuffer,
@@ -128,8 +137,8 @@ namespace dsd
         // Owned by the audio thread; workers read these only after a successful
         // claim, which orders the read before the next block rewrites them.
         uint32_t blockGeneration{0};
-        ChannelManager* currentChannelManager{nullptr};
-        const juce::AudioBuffer<float>* currentInputBuffer{nullptr};
+        StageTaskFn currentTaskFn{nullptr};
+        void* currentTaskContext{nullptr};
         std::atomic<int> currentNumSamples{0}; // also read by workers for telemetry
         double currentSampleRate{DEFAULT_SAMPLE_RATE};
 

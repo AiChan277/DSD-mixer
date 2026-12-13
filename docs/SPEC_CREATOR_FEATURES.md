@@ -63,9 +63,11 @@ relatively.
 
 ## 7. Per-channel delay
 
-0 to 500 ms per channel (sample-accurate, ramped when changed live), for lip-sync of voice with
-avatar tracking and camera latency. A calibration helper plays a click and lets the user line it up
-with the avatar's mouth in OBS preview.
+0 to 500 ms per channel (`ch.<n>.delay`, sample-accurate integer sample target `round(ms * sampleRate / 1000)`,
+3 ms fade-out/jump/fade-in when changed live so changes never click), for lip-sync of voice with avatar
+tracking and camera latency. Applied after the pre-fader listen (PFL) tap so monitor/PFL stays live
+without delayed speech feedback, while post-fader feeds to groups, auxes, master and outputs carry the
+delay. A calibration helper plays a click and lets the user line it up with the avatar's mouth in OBS preview.
 
 ## 8. Stream-safe music
 

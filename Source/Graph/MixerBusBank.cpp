@@ -1,0 +1,938 @@
+#include "Graph/MixerBusBank.h"
+#include "Channel/AudioChannel.h"
+#include <algorithm>
+#include <cmath>
+
+namespace dsd
+{
+    // =========================================================================
+    // MixBusNode
+    // =========================================================================
+    MixBusNode::MixBusNode(NodeType busType, int busIndex, const std::string& busName,
+                           bool withRack, bool withLimiter, bool withLoudness)
+        : type(busType),
+          index(busIndex),
+          name(busName),
+          useRack(withRack),
+          useLimiter(withLimiter),
+          useLoudness(withLoudness)
+    {
+    }
+
+    void MixBusNode::prepare(double sampleRate, int maxBlockSize)
+    {
+        const double safeRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
+        const int safeBlock = (maxBlockSize > 0) ? maxBlockSize : DEFAULT_BUFFER_SIZE;
+        preparedBlockCap = safeBlock;
+
+        busBuffer.setSize(2, safeBlock, false, true, true);
+        busBuffer.clear();
+
+        faderProcessor.prepare(safeRate);
+        faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load(std::memory_order_relaxed)));
+        faderRampTarget.value.store(faderDb.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        lastFaderRampGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
+        lastAppliedVcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
+
+        muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
+        muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+
+        if (useRack)
+            pluginRack.prepare(safeRate, safeBlock);
+        if (useLimiter)
+            limiter.prepare(safeRate);
+        if (useLoudness)
+            loudness.prepare(safeRate);
+        meterProcessor.prepare(safeRate);
+    }
+
+    void MixBusNode::releaseResources()
+    {
+        busBuffer.setSize(0, 0);
+        if (useRack)
+            pluginRack.releaseResources();
+        meterProcessor.reset();
+    }
+
+    void MixBusNode::setFaderDb(float db) noexcept
+    {
+        setFaderDbWithRamp(db, -1.0f, false);
+    }
+
+    void MixBusNode::setFaderDbWithRamp(float db, float rampMs, bool rampInDbDomain) noexcept
+    {
+        const float clamped = std::clamp(db, MIN_FADER_DB, MAX_FADER_DB);
+        faderDb.store(clamped, std::memory_order_relaxed);
+        faderRampTarget.store(clamped, rampMs, rampInDbDomain);
+    }
+
+    void MixBusNode::clearBuffer(int numSamples) noexcept
+    {
+        const int safeSamples = std::min(numSamples, busBuffer.getNumSamples());
+        if (safeSamples <= 0)
+            return;
+        busBuffer.clear(0, safeSamples);
+    }
+
+    void MixBusNode::accumulateBuffer(const juce::AudioBuffer<float>& src, int numSamples) noexcept
+    {
+        if (numSamples <= 0 || src.getNumChannels() < 2 || src.getNumSamples() < numSamples
+            || busBuffer.getNumChannels() < 2 || busBuffer.getNumSamples() < numSamples)
+            return;
+
+        const float* sL = src.getReadPointer(0);
+        const float* sR = src.getReadPointer(1);
+        float* dL = busBuffer.getWritePointer(0);
+        float* dR = busBuffer.getWritePointer(1);
+        for (int s = 0; s < numSamples; ++s)
+        {
+            dL[s] += sL[s];
+            dR[s] += sR[s];
+        }
+    }
+
+    void MixBusNode::accumulateRampedSend(const juce::AudioBuffer<float>& src,
+                                          const RouteMatrixCell& cell,
+                                          BusSendRampState& ramp,
+                                          bool sourceOn,
+                                          bool preMuted,
+                                          int numSamples) noexcept
+    {
+        if (numSamples <= 0 || src.getNumChannels() < 2 || src.getNumSamples() < numSamples
+            || busBuffer.getNumChannels() < 2 || busBuffer.getNumSamples() < numSamples)
+            return;
+
+        const bool enabled = cell.enabled.load(std::memory_order_relaxed);
+        const bool preFader = cell.preFader.load(std::memory_order_relaxed);
+
+        if (!enabled)
+        {
+            ramp.activeLastBlock = false;
+            ramp.onOffRamp.reset(sourceOn ? 1.0f : 0.0f);
+            ramp.preMuteRamp.reset(preMuted ? 0.0f : 1.0f);
+            return;
+        }
+
+        const float linear = GainProcessor::dbToLinear(cell.sendGainDb.load(std::memory_order_relaxed));
+        float panL = 1.0f, panR = 1.0f;
+        RoutingEngine::computeSendPanGains(cell.sendPan.load(std::memory_order_relaxed), panL, panR);
+        const float targetL = linear * panL;
+        const float targetR = linear * panR;
+
+        if (!ramp.activeLastBlock)
+        {
+            ramp.appliedGainL = targetL;
+            ramp.appliedGainR = targetR;
+            ramp.activeLastBlock = true;
+            ramp.onOffRamp.reset(sourceOn ? 1.0f : 0.0f);
+            ramp.preMuteRamp.reset(preMuted ? 0.0f : 1.0f);
+        }
+        else if (ramp.preFaderLastBlock != preFader)
+        {
+            ramp.appliedGainL = 0.0f;
+            ramp.appliedGainR = 0.0f;
+        }
+        ramp.preFaderLastBlock = preFader;
+
+        ramp.onOffRamp.setTarget(sourceOn ? 1.0f : 0.0f);
+        ramp.preMuteRamp.setTarget(preMuted ? 0.0f : 1.0f);
+
+        const float startL = ramp.appliedGainL;
+        const float startR = ramp.appliedGainR;
+        ramp.appliedGainL = targetL;
+        ramp.appliedGainR = targetR;
+
+        const bool anySwitchRamp = ramp.onOffRamp.isRamping() || ramp.preMuteRamp.isRamping();
+        const float* sL = src.getReadPointer(0);
+        const float* sR = src.getReadPointer(1);
+        float* dL = busBuffer.getWritePointer(0);
+        float* dR = busBuffer.getWritePointer(1);
+
+        if (!anySwitchRamp)
+        {
+            const float sw = ramp.onOffRamp.getCurrent() * ramp.preMuteRamp.getCurrent();
+            if (sw <= 0.0f || (targetL <= 0.0f && targetR <= 0.0f && startL <= 0.0f && startR <= 0.0f))
+                return;
+
+            if (startL == targetL && startR == targetR)
+            {
+                const float gL = targetL * sw;
+                const float gR = targetR * sw;
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    dL[s] += sL[s] * gL;
+                    dR[s] += sR[s] * gR;
+                }
+            }
+            else
+            {
+                const float stepL = (targetL - startL) / static_cast<float>(numSamples);
+                const float stepR = (targetR - startR) / static_cast<float>(numSamples);
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    const float t = static_cast<float>(s + 1);
+                    dL[s] += sL[s] * (startL + stepL * t) * sw;
+                    dR[s] += sR[s] * (startR + stepR * t) * sw;
+                }
+            }
+        }
+        else
+        {
+            const float stepL = (targetL != startL) ? (targetL - startL) / static_cast<float>(numSamples) : 0.0f;
+            const float stepR = (targetR != startR) ? (targetR - startR) / static_cast<float>(numSamples) : 0.0f;
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const float t = static_cast<float>(s + 1);
+                const float gL = (stepL == 0.0f) ? targetL : (startL + stepL * t);
+                const float gR = (stepR == 0.0f) ? targetR : (startR + stepR * t);
+                const float sw = ramp.onOffRamp.nextSample() * ramp.preMuteRamp.nextSample();
+                dL[s] += sL[s] * (gL * sw);
+                dR[s] += sR[s] * (gR * sw);
+            }
+        }
+    }
+
+    void MixBusNode::processBlock(int numSamples)
+    {
+        if (numSamples <= 0 || busBuffer.getNumChannels() < 2)
+            return;
+
+        if (useRack && pluginRack.getNumPlugins() > 0)
+        {
+            midiBuffer.clear();
+            pluginRack.processBlock(busBuffer, midiBuffer, numSamples);
+        }
+
+        const uint32_t fGen = faderRampTarget.writeGen.load(std::memory_order_acquire);
+        const float vcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
+        if (fGen != lastFaderRampGen || std::abs(vcaDb - lastAppliedVcaDb) > 1.0e-5f)
+        {
+            const bool onlyVcaChanged = (fGen == lastFaderRampGen);
+            lastFaderRampGen = fGen;
+            lastAppliedVcaDb = vcaDb;
+            const float nomDb = onlyVcaChanged
+                                    ? faderDb.load(std::memory_order_relaxed)
+                                    : faderRampTarget.value.load(std::memory_order_relaxed);
+            const float effectiveDb = (nomDb <= MIN_FADER_DB + 0.01f)
+                                        ? MIN_FADER_DB
+                                        : std::clamp(nomDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
+            faderProcessor.setTargetGainDb(
+                effectiveDb,
+                onlyVcaChanged ? -1.0 : static_cast<double>(faderRampTarget.rampMs.load(std::memory_order_relaxed)),
+                !onlyVcaChanged && faderRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
+        faderProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, numSamples);
+
+        const bool muted = mute.load(std::memory_order_relaxed) || vcaMuted.load(std::memory_order_relaxed);
+        muteRamp.setTarget(muted ? 0.0f : 1.0f);
+        if (muteRamp.isRamping())
+        {
+            float* l = busBuffer.getWritePointer(0);
+            float* r = busBuffer.getWritePointer(1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float g = muteRamp.nextSample();
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        else if (muteRamp.getCurrent() <= 0.0f)
+        {
+            busBuffer.clear(0, numSamples);
+        }
+
+        if (useLimiter)
+            limiter.process(busBuffer.getWritePointer(0), busBuffer.getWritePointer(1), numSamples);
+        if (useLoudness)
+            loudness.process(busBuffer.getReadPointer(0), busBuffer.getReadPointer(1), numSamples);
+
+        meterProcessor.processBlock(busBuffer.getReadPointer(0),
+                                    busBuffer.getReadPointer(1),
+                                    numSamples,
+                                    meterValues);
+    }
+
+    // =========================================================================
+    // VcaBusNode
+    // =========================================================================
+    VcaBusNode::VcaBusNode(int vcaIndex, const std::string& vcaName)
+        : index(vcaIndex),
+          name(vcaName.empty() ? ("VCA " + std::to_string(vcaIndex + 1)) : vcaName)
+    {
+    }
+
+    void VcaBusNode::setChannelMember(int chIdx, bool assigned) noexcept
+    {
+        if (chIdx < 0 || chIdx >= 64)
+            return;
+        const uint64_t bit = 1ull << static_cast<unsigned>(chIdx);
+        uint64_t cur = memberChannelMask.load(std::memory_order_relaxed);
+        while (!memberChannelMask.compare_exchange_weak(
+            cur, assigned ? (cur | bit) : (cur & ~bit),
+            std::memory_order_relaxed, std::memory_order_relaxed))
+        {
+        }
+    }
+
+    bool VcaBusNode::isChannelMember(int chIdx) const noexcept
+    {
+        if (chIdx < 0 || chIdx >= 64)
+            return false;
+        return ((memberChannelMask.load(std::memory_order_relaxed) >> static_cast<unsigned>(chIdx)) & 1ull) != 0ull;
+    }
+
+    void VcaBusNode::setGroupMember(int grpIdx, bool assigned) noexcept
+    {
+        if (grpIdx < 0 || grpIdx >= 32)
+            return;
+        const uint32_t bit = 1u << static_cast<unsigned>(grpIdx);
+        uint32_t cur = memberGroupMask.load(std::memory_order_relaxed);
+        while (!memberGroupMask.compare_exchange_weak(
+            cur, assigned ? (cur | bit) : (cur & ~bit),
+            std::memory_order_relaxed, std::memory_order_relaxed))
+        {
+        }
+    }
+
+    bool VcaBusNode::isGroupMember(int grpIdx) const noexcept
+    {
+        if (grpIdx < 0 || grpIdx >= 32)
+            return false;
+        return ((memberGroupMask.load(std::memory_order_relaxed) >> static_cast<unsigned>(grpIdx)) & 1u) != 0u;
+    }
+
+    // =========================================================================
+    // MonitorBusNode
+    // =========================================================================
+    MonitorBusNode::MonitorBusNode(int monitorIndex)
+        : index(monitorIndex)
+    {
+    }
+
+    void MonitorBusNode::prepare(double sampleRate, int maxBlockSize)
+    {
+        const double safeRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
+        const int safeBlock = (maxBlockSize > 0) ? maxBlockSize : DEFAULT_BUFFER_SIZE;
+        preparedBlockCap = safeBlock;
+
+        busBuffer.setSize(2, safeBlock, false, true, true);
+        busBuffer.clear();
+
+        levelProcessor.prepare(safeRate);
+        levelProcessor.reset(GainProcessor::dbToLinear(levelDb.load(std::memory_order_relaxed)));
+        levelRampTarget.value.store(levelDb.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        lastLevelRampGen = levelRampTarget.writeGen.load(std::memory_order_acquire);
+        lastDimEnabled = dimEnabled.load(std::memory_order_relaxed);
+        lastDimDb = dimDb.load(std::memory_order_relaxed);
+
+        muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
+        muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+
+        monoRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
+        monoRamp.reset(mono.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+
+        phaseRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
+        phaseRamp.reset(phaseCheck.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+
+        meterProcessor.prepare(safeRate);
+    }
+
+    void MonitorBusNode::releaseResources()
+    {
+        busBuffer.setSize(0, 0);
+        meterProcessor.reset();
+    }
+
+    void MonitorBusNode::processMonitor(const MixBusNode* selectedBus,
+                                        const ChannelManager& channels,
+                                        int numSamples)
+    {
+        const int safeSamples = std::min(numSamples, busBuffer.getNumSamples());
+        if (safeSamples <= 0 || busBuffer.getNumChannels() < 2)
+            return;
+
+        numSamples = safeSamples;
+        busBuffer.clear(0, numSamples);
+
+        if (selectedBus != nullptr && selectedBus->getBuffer().getNumSamples() >= numSamples)
+        {
+            busBuffer.copyFrom(0, 0, selectedBus->getBuffer().getReadPointer(0), numSamples);
+            busBuffer.copyFrom(1, 0, selectedBus->getBuffer().getReadPointer(1), numSamples);
+        }
+
+        // BCAST 6: PFL adds pre-fader listen signals into the monitor sum at PFL level
+        const float pflGain = GainProcessor::dbToLinear(pflLevelDb.load(std::memory_order_relaxed));
+        float* dL = busBuffer.getWritePointer(0);
+        float* dR = busBuffer.getWritePointer(1);
+        const int numCh = channels.getNumChannels();
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (const auto* ch = channels.getChannel(c))
+            {
+                if (ch->getPfl() && ch->getPflBuffer().getNumSamples() >= numSamples)
+                {
+                    const float* sL = ch->getPflBuffer().getReadPointer(0);
+                    const float* sR = ch->getPflBuffer().getReadPointer(1);
+                    for (int s = 0; s < numSamples; ++s)
+                    {
+                        dL[s] += sL[s] * pflGain;
+                        dR[s] += sR[s] * pflGain;
+                    }
+                }
+            }
+        }
+
+        monoRamp.setTarget(mono.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+        if (monoRamp.isRamping())
+        {
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const float m = monoRamp.nextSample();
+                const float mid = (dL[s] + dR[s]) * 0.5f;
+                dL[s] += m * (mid - dL[s]);
+                dR[s] += m * (mid - dR[s]);
+            }
+        }
+        else if (monoRamp.getCurrent() >= 0.5f)
+        {
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const float mid = (dL[s] + dR[s]) * 0.5f;
+                dL[s] = mid;
+                dR[s] = mid;
+            }
+        }
+
+        phaseRamp.setTarget(phaseCheck.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+        if (phaseRamp.isRamping())
+        {
+            for (int s = 0; s < numSamples; ++s)
+                dR[s] *= phaseRamp.nextSample();
+        }
+        else if (phaseRamp.getCurrent() < 0.0f)
+        {
+            for (int s = 0; s < numSamples; ++s)
+                dR[s] = -dR[s];
+        }
+
+        const uint32_t lGen = levelRampTarget.writeGen.load(std::memory_order_acquire);
+        const bool dimOn = dimEnabled.load(std::memory_order_relaxed);
+        const float dimAtten = dimDb.load(std::memory_order_relaxed);
+        if (lGen != lastLevelRampGen || dimOn != lastDimEnabled || std::abs(dimAtten - lastDimDb) > 1.0e-5f)
+        {
+            const bool onlyDimChanged = (lGen == lastLevelRampGen);
+            lastLevelRampGen = lGen;
+            lastDimEnabled = dimOn;
+            lastDimDb = dimAtten;
+            const float baseDb = onlyDimChanged
+                                     ? levelDb.load(std::memory_order_relaxed)
+                                     : levelRampTarget.value.load(std::memory_order_relaxed);
+            const float targetDb = baseDb + (dimOn ? dimAtten : 0.0f);
+            levelProcessor.setTargetGainDb(
+                std::clamp(targetDb, MIN_FADER_DB, MAX_FADER_DB),
+                onlyDimChanged ? -1.0 : static_cast<double>(levelRampTarget.rampMs.load(std::memory_order_relaxed)),
+                !onlyDimChanged && levelRampTarget.dbDomain.load(std::memory_order_relaxed));
+        }
+        levelProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, numSamples);
+
+        muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+        if (muteRamp.isRamping())
+        {
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const float g = muteRamp.nextSample();
+                dL[s] *= g;
+                dR[s] *= g;
+            }
+        }
+        else if (muteRamp.getCurrent() <= 0.0f)
+        {
+            busBuffer.clear(0, numSamples);
+        }
+
+        meterProcessor.processBlock(busBuffer.getReadPointer(0),
+                                    busBuffer.getReadPointer(1),
+                                    numSamples,
+                                    meterValues);
+    }
+
+    // =========================================================================
+    // MixerBusBank
+    // =========================================================================
+    MixerBusBank::MixerBusBank()
+    {
+        initializeSizes();
+    }
+
+    void MixerBusBank::initializeSizes(int numGroups,
+                                       int numAux,
+                                       int numVcas,
+                                       int numMasters,
+                                       int numMatrices,
+                                       int numMonitors)
+    {
+        groups.clear();
+        auxes.clear();
+        vcas.clear();
+        masters.clear();
+        matrices.clear();
+        monitors.clear();
+
+        const int grpCount = std::clamp(numGroups, 0, kMaxGroups);
+        const int auxCount = std::clamp(numAux, 0, kMaxAux);
+        const int vcaCount = std::clamp(numVcas, 0, kMaxVcas);
+        const int mstCount = std::clamp(numMasters, 0, kMaxMasters);
+        const int mtxCount = std::clamp(numMatrices, 0, kMaxMatrices);
+        const int monCount = std::clamp(numMonitors, 0, 2);
+
+        for (int i = 0; i < grpCount; ++i)
+            groups.push_back(std::make_unique<MixBusNode>(NodeType::Group, i, "Group " + std::to_string(i + 1), true, false, false));
+
+        for (int i = 0; i < auxCount; ++i)
+            auxes.push_back(std::make_unique<MixBusNode>(NodeType::Aux, i, "Aux " + std::to_string(i + 1), true, false, false));
+
+        for (int i = 0; i < vcaCount; ++i)
+            vcas.push_back(std::make_unique<VcaBusNode>(i, "VCA " + std::to_string(i + 1)));
+
+        for (int i = 0; i < mstCount; ++i)
+            masters.push_back(std::make_unique<MixBusNode>(NodeType::Master, i, "Master", true, true, true));
+
+        for (int i = 0; i < mtxCount; ++i)
+            matrices.push_back(std::make_unique<MixBusNode>(NodeType::Matrix, i, "Matrix " + std::to_string(i + 1), false, true, true));
+
+        for (int i = 0; i < monCount; ++i)
+            monitors.push_back(std::make_unique<MonitorBusNode>(i));
+
+        for (auto& m : channelGroupMask) m.store(0u, std::memory_order_relaxed);
+        for (auto& a : channelMasterAssign) a.store(true, std::memory_order_relaxed);
+        for (auto& g : groupMasterAssign) g.store(true, std::memory_order_relaxed);
+
+        for (int m = 0; m < kMaxMatrices; ++m)
+        {
+            masterMatrixSends[static_cast<size_t>(m)].enabled.store(m == 0, std::memory_order_relaxed);
+            masterMatrixSends[static_cast<size_t>(m)].sendGainDb.store(0.0f, std::memory_order_relaxed);
+            masterMatrixSends[static_cast<size_t>(m)].sendPan.store(0.0f, std::memory_order_relaxed);
+            matrixToOutput[static_cast<size_t>(m)].store(m, std::memory_order_relaxed);
+        }
+    }
+
+    void MixerBusBank::prepare(double sampleRate, int maxBlockSize)
+    {
+        for (auto& g : groups)   if (g) g->prepare(sampleRate, maxBlockSize);
+        for (auto& a : auxes)    if (a) a->prepare(sampleRate, maxBlockSize);
+        for (auto& m : masters)  if (m) m->prepare(sampleRate, maxBlockSize);
+        for (auto& x : matrices) if (x) x->prepare(sampleRate, maxBlockSize);
+        for (auto& n : monitors) if (n) n->prepare(sampleRate, maxBlockSize);
+
+        for (auto& row : channelAuxRamps)
+            for (auto& cell : row)
+                cell.prepare(sampleRate);
+        for (auto& row : groupAuxRamps)
+            for (auto& cell : row)
+                cell.prepare(sampleRate);
+        for (auto& cell : masterMatrixRamps)
+            cell.prepare(sampleRate);
+        for (auto& row : groupMatrixRamps)
+            for (auto& cell : row)
+                cell.prepare(sampleRate);
+        for (auto& row : auxMatrixRamps)
+            for (auto& cell : row)
+                cell.prepare(sampleRate);
+    }
+
+    void MixerBusBank::releaseResources()
+    {
+        for (auto& g : groups)   if (g) g->releaseResources();
+        for (auto& a : auxes)    if (a) a->releaseResources();
+        for (auto& m : masters)  if (m) m->releaseResources();
+        for (auto& x : matrices) if (x) x->releaseResources();
+        for (auto& n : monitors) if (n) n->releaseResources();
+    }
+
+    MixBusNode* MixerBusBank::getGroup(int i) noexcept { return (i >= 0 && i < getNumGroups()) ? groups[static_cast<size_t>(i)].get() : nullptr; }
+    const MixBusNode* MixerBusBank::getGroup(int i) const noexcept { return (i >= 0 && i < getNumGroups()) ? groups[static_cast<size_t>(i)].get() : nullptr; }
+    MixBusNode* MixerBusBank::getAux(int i) noexcept { return (i >= 0 && i < getNumAux()) ? auxes[static_cast<size_t>(i)].get() : nullptr; }
+    const MixBusNode* MixerBusBank::getAux(int i) const noexcept { return (i >= 0 && i < getNumAux()) ? auxes[static_cast<size_t>(i)].get() : nullptr; }
+    VcaBusNode* MixerBusBank::getVca(int i) noexcept { return (i >= 0 && i < getNumVcas()) ? vcas[static_cast<size_t>(i)].get() : nullptr; }
+    const VcaBusNode* MixerBusBank::getVca(int i) const noexcept { return (i >= 0 && i < getNumVcas()) ? vcas[static_cast<size_t>(i)].get() : nullptr; }
+    MixBusNode* MixerBusBank::getMaster(int i) noexcept { return (i >= 0 && i < getNumMasters()) ? masters[static_cast<size_t>(i)].get() : nullptr; }
+    const MixBusNode* MixerBusBank::getMaster(int i) const noexcept { return (i >= 0 && i < getNumMasters()) ? masters[static_cast<size_t>(i)].get() : nullptr; }
+    MixBusNode* MixerBusBank::getMatrix(int i) noexcept { return (i >= 0 && i < getNumMatrices()) ? matrices[static_cast<size_t>(i)].get() : nullptr; }
+    const MixBusNode* MixerBusBank::getMatrix(int i) const noexcept { return (i >= 0 && i < getNumMatrices()) ? matrices[static_cast<size_t>(i)].get() : nullptr; }
+    MonitorBusNode* MixerBusBank::getMonitor(int i) noexcept { return (i >= 0 && i < getNumMonitors()) ? monitors[static_cast<size_t>(i)].get() : nullptr; }
+    const MonitorBusNode* MixerBusBank::getMonitor(int i) const noexcept { return (i >= 0 && i < getNumMonitors()) ? monitors[static_cast<size_t>(i)].get() : nullptr; }
+
+    void MixerBusBank::setChannelGroupAssign(int chIdx, int grpIdx, bool assigned) noexcept
+    {
+        if (chIdx < 0 || chIdx >= kMaxChannels || grpIdx < 0 || grpIdx >= kMaxGroups)
+            return;
+        const uint32_t bit = 1u << static_cast<unsigned>(grpIdx);
+        auto& mask = channelGroupMask[static_cast<size_t>(chIdx)];
+        uint32_t cur = mask.load(std::memory_order_relaxed);
+        while (!mask.compare_exchange_weak(cur, assigned ? (cur | bit) : (cur & ~bit),
+                                            std::memory_order_relaxed, std::memory_order_relaxed)) {}
+    }
+
+    bool MixerBusBank::isChannelInGroup(int chIdx, int grpIdx) const noexcept
+    {
+        if (chIdx < 0 || chIdx >= kMaxChannels || grpIdx < 0 || grpIdx >= kMaxGroups)
+            return false;
+        return ((channelGroupMask[static_cast<size_t>(chIdx)].load(std::memory_order_relaxed) >> static_cast<unsigned>(grpIdx)) & 1u) != 0u;
+    }
+
+    void MixerBusBank::setChannelMasterAssign(int chIdx, bool assigned) noexcept
+    {
+        if (chIdx >= 0 && chIdx < kMaxChannels)
+            channelMasterAssign[static_cast<size_t>(chIdx)].store(assigned, std::memory_order_relaxed);
+    }
+
+    bool MixerBusBank::isChannelToMaster(int chIdx) const noexcept
+    {
+        return (chIdx >= 0 && chIdx < kMaxChannels) ? channelMasterAssign[static_cast<size_t>(chIdx)].load(std::memory_order_relaxed) : false;
+    }
+
+    void MixerBusBank::setGroupMasterAssign(int grpIdx, bool assigned) noexcept
+    {
+        if (grpIdx >= 0 && grpIdx < kMaxGroups)
+            groupMasterAssign[static_cast<size_t>(grpIdx)].store(assigned, std::memory_order_relaxed);
+    }
+
+    bool MixerBusBank::isGroupToMaster(int grpIdx) const noexcept
+    {
+        return (grpIdx >= 0 && grpIdx < kMaxGroups) ? groupMasterAssign[static_cast<size_t>(grpIdx)].load(std::memory_order_relaxed) : false;
+    }
+
+    RouteMatrixCell* MixerBusBank::getChannelAuxSend(int chIdx, int auxIdx) noexcept
+    {
+        if (chIdx >= 0 && chIdx < kMaxChannels && auxIdx >= 0 && auxIdx < kMaxAux)
+            return &channelAuxSends[static_cast<size_t>(chIdx)][static_cast<size_t>(auxIdx)];
+        return nullptr;
+    }
+
+    const RouteMatrixCell* MixerBusBank::getChannelAuxSend(int chIdx, int auxIdx) const noexcept
+    {
+        if (chIdx >= 0 && chIdx < kMaxChannels && auxIdx >= 0 && auxIdx < kMaxAux)
+            return &channelAuxSends[static_cast<size_t>(chIdx)][static_cast<size_t>(auxIdx)];
+        return nullptr;
+    }
+
+    RouteMatrixCell* MixerBusBank::getGroupAuxSend(int grpIdx, int auxIdx) noexcept
+    {
+        if (grpIdx >= 0 && grpIdx < kMaxGroups && auxIdx >= 0 && auxIdx < kMaxAux)
+            return &groupAuxSends[static_cast<size_t>(grpIdx)][static_cast<size_t>(auxIdx)];
+        return nullptr;
+    }
+
+    const RouteMatrixCell* MixerBusBank::getGroupAuxSend(int grpIdx, int auxIdx) const noexcept
+    {
+        if (grpIdx >= 0 && grpIdx < kMaxGroups && auxIdx >= 0 && auxIdx < kMaxAux)
+            return &groupAuxSends[static_cast<size_t>(grpIdx)][static_cast<size_t>(auxIdx)];
+        return nullptr;
+    }
+
+    RouteMatrixCell* MixerBusBank::getMasterMatrixSend(int mtxIdx) noexcept
+    {
+        return (mtxIdx >= 0 && mtxIdx < kMaxMatrices) ? &masterMatrixSends[static_cast<size_t>(mtxIdx)] : nullptr;
+    }
+
+    const RouteMatrixCell* MixerBusBank::getMasterMatrixSend(int mtxIdx) const noexcept
+    {
+        return (mtxIdx >= 0 && mtxIdx < kMaxMatrices) ? &masterMatrixSends[static_cast<size_t>(mtxIdx)] : nullptr;
+    }
+
+    RouteMatrixCell* MixerBusBank::getGroupMatrixSend(int grpIdx, int mtxIdx) noexcept
+    {
+        if (grpIdx >= 0 && grpIdx < kMaxGroups && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            return &groupMatrixSends[static_cast<size_t>(grpIdx)][static_cast<size_t>(mtxIdx)];
+        return nullptr;
+    }
+
+    const RouteMatrixCell* MixerBusBank::getGroupMatrixSend(int grpIdx, int mtxIdx) const noexcept
+    {
+        if (grpIdx >= 0 && grpIdx < kMaxGroups && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            return &groupMatrixSends[static_cast<size_t>(grpIdx)][static_cast<size_t>(mtxIdx)];
+        return nullptr;
+    }
+
+    RouteMatrixCell* MixerBusBank::getAuxMatrixSend(int auxIdx, int mtxIdx) noexcept
+    {
+        if (auxIdx >= 0 && auxIdx < kMaxAux && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            return &auxMatrixSends[static_cast<size_t>(auxIdx)][static_cast<size_t>(mtxIdx)];
+        return nullptr;
+    }
+
+    const RouteMatrixCell* MixerBusBank::getAuxMatrixSend(int auxIdx, int mtxIdx) const noexcept
+    {
+        if (auxIdx >= 0 && auxIdx < kMaxAux && mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            return &auxMatrixSends[static_cast<size_t>(auxIdx)][static_cast<size_t>(mtxIdx)];
+        return nullptr;
+    }
+
+    void MixerBusBank::setMatrixOutputIndex(int mtxIdx, int outputIdx) noexcept
+    {
+        if (mtxIdx >= 0 && mtxIdx < kMaxMatrices)
+            matrixToOutput[static_cast<size_t>(mtxIdx)].store(outputIdx, std::memory_order_relaxed);
+    }
+
+    int MixerBusBank::getMatrixOutputIndex(int mtxIdx) const noexcept
+    {
+        return (mtxIdx >= 0 && mtxIdx < kMaxMatrices) ? matrixToOutput[static_cast<size_t>(mtxIdx)].load(std::memory_order_relaxed) : -1;
+    }
+
+    void MixerBusBank::applyVcaScalingToMembers(ChannelManager& channels) noexcept
+    {
+        const int numCh = std::min(channels.getNumChannels(), kMaxChannels);
+        for (int c = 0; c < numCh; ++c)
+        {
+            float sumDb = 0.0f;
+            bool muted = false;
+            for (const auto& vca : vcas)
+            {
+                if (vca != nullptr && vca->isChannelMember(c))
+                {
+                    if (vca->getMute())
+                        muted = true;
+                    sumDb += vca->getFaderDb();
+                }
+            }
+            if (auto* ch = channels.getChannel(c))
+            {
+                ch->setVcaOffsetDb(sumDb);
+                ch->setVcaMuted(muted);
+            }
+        }
+
+        const int numGrp = getNumGroups();
+        for (int g = 0; g < numGrp; ++g)
+        {
+            float sumDb = 0.0f;
+            bool muted = false;
+            for (const auto& vca : vcas)
+            {
+                if (vca != nullptr && vca->isGroupMember(g))
+                {
+                    if (vca->getMute())
+                        muted = true;
+                    sumDb += vca->getFaderDb();
+                }
+            }
+            if (auto* grp = getGroup(g))
+            {
+                grp->setVcaOffsetDb(sumDb);
+                grp->setVcaMuted(muted);
+            }
+        }
+    }
+
+    void MixerBusBank::processGroupNode(int grpIdx, const ChannelManager& channels, int numSamples) noexcept
+    {
+        auto* grp = getGroup(grpIdx);
+        if (grp == nullptr || numSamples <= 0)
+            return;
+
+        grp->clearBuffer(numSamples);
+        const int numCh = std::min(channels.getNumChannels(), kMaxChannels);
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (isChannelInGroup(c, grpIdx))
+            {
+                if (const auto* ch = channels.getChannel(c))
+                {
+                    if (!ch->getDisableOutput())
+                        grp->accumulateBuffer(ch->getOutputBuffer(), numSamples);
+                }
+            }
+        }
+        grp->processBlock(numSamples);
+    }
+
+    void MixerBusBank::processAuxNode(int auxIdx, const ChannelManager& channels, int numSamples) noexcept
+    {
+        auto* aux = getAux(auxIdx);
+        if (aux == nullptr || numSamples <= 0)
+            return;
+
+        aux->clearBuffer(numSamples);
+        const int numCh = std::min(channels.getNumChannels(), kMaxChannels);
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (const auto* ch = channels.getChannel(c))
+            {
+                const auto& cell = channelAuxSends[static_cast<size_t>(c)][static_cast<size_t>(auxIdx)];
+                if (!cell.enabled.load(std::memory_order_relaxed))
+                    continue;
+                const bool pre = cell.preFader.load(std::memory_order_relaxed);
+                const auto& srcBuf = pre ? ch->getPflBuffer() : ch->getOutputBuffer();
+                aux->accumulateRampedSend(srcBuf,
+                                          cell,
+                                          channelAuxRamps[static_cast<size_t>(c)][static_cast<size_t>(auxIdx)],
+                                          !ch->getDisableOutput(),
+                                          pre && ch->getMute(),
+                                          numSamples);
+            }
+        }
+
+        const int numGrp = getNumGroups();
+        for (int g = 0; g < numGrp; ++g)
+        {
+            if (const auto* grp = getGroup(g))
+            {
+                const auto& cell = groupAuxSends[static_cast<size_t>(g)][static_cast<size_t>(auxIdx)];
+                if (!cell.enabled.load(std::memory_order_relaxed))
+                    continue;
+                aux->accumulateRampedSend(grp->getBuffer(),
+                                          cell,
+                                          groupAuxRamps[static_cast<size_t>(g)][static_cast<size_t>(auxIdx)],
+                                          true,
+                                          false,
+                                          numSamples);
+            }
+        }
+
+        aux->processBlock(numSamples);
+    }
+
+    void MixerBusBank::processMasterNode(int mstIdx, const ChannelManager& channels, int numSamples) noexcept
+    {
+        auto* mst = getMaster(mstIdx);
+        if (mst == nullptr || numSamples <= 0)
+            return;
+
+        mst->clearBuffer(numSamples);
+        const int numGrp = getNumGroups();
+        for (int g = 0; g < numGrp; ++g)
+        {
+            if (isGroupToMaster(g))
+                if (const auto* grp = getGroup(g))
+                    mst->accumulateBuffer(grp->getBuffer(), numSamples);
+        }
+
+        const int numCh = std::min(channels.getNumChannels(), kMaxChannels);
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (isChannelToMaster(c))
+            {
+                if (const auto* ch = channels.getChannel(c))
+                {
+                    if (!ch->getDisableOutput())
+                        mst->accumulateBuffer(ch->getOutputBuffer(), numSamples);
+                }
+            }
+        }
+
+        mst->processBlock(numSamples);
+    }
+
+    void MixerBusBank::processMatrixNode(int mtxIdx, int numSamples) noexcept
+    {
+        auto* mtx = getMatrix(mtxIdx);
+        if (mtx == nullptr || numSamples <= 0)
+            return;
+
+        mtx->clearBuffer(numSamples);
+        if (const auto* mst = getMaster(0))
+        {
+            const auto& cell = masterMatrixSends[static_cast<size_t>(mtxIdx)];
+            mtx->accumulateRampedSend(mst->getBuffer(),
+                                      cell,
+                                      masterMatrixRamps[static_cast<size_t>(mtxIdx)],
+                                      true,
+                                      false,
+                                      numSamples);
+        }
+
+        const int numGrp = getNumGroups();
+        for (int g = 0; g < numGrp; ++g)
+        {
+            if (const auto* grp = getGroup(g))
+            {
+                const auto& cell = groupMatrixSends[static_cast<size_t>(g)][static_cast<size_t>(mtxIdx)];
+                if (cell.enabled.load(std::memory_order_relaxed))
+                    mtx->accumulateRampedSend(grp->getBuffer(),
+                                              cell,
+                                              groupMatrixRamps[static_cast<size_t>(g)][static_cast<size_t>(mtxIdx)],
+                                              true,
+                                              false,
+                                              numSamples);
+            }
+        }
+
+        const int numAux = getNumAux();
+        for (int a = 0; a < numAux; ++a)
+        {
+            if (const auto* aux = getAux(a))
+            {
+                const auto& cell = auxMatrixSends[static_cast<size_t>(a)][static_cast<size_t>(mtxIdx)];
+                if (cell.enabled.load(std::memory_order_relaxed))
+                    mtx->accumulateRampedSend(aux->getBuffer(),
+                                              cell,
+                                              auxMatrixRamps[static_cast<size_t>(a)][static_cast<size_t>(mtxIdx)],
+                                              true,
+                                              false,
+                                              numSamples);
+            }
+        }
+
+        mtx->processBlock(numSamples);
+    }
+
+    void MixerBusBank::processMonitorNode(int monIdx, const ChannelManager& channels, int numSamples) noexcept
+    {
+        auto* mon = getMonitor(monIdx);
+        if (mon == nullptr || numSamples <= 0)
+            return;
+
+        const MixBusNode* sel = nullptr;
+        switch (mon->getSourceKind())
+        {
+            case MonitorBusNode::SourceKind::Master:
+                sel = getMaster(0);
+                break;
+            case MonitorBusNode::SourceKind::Matrix:
+                sel = getMatrix(mon->getSourceIndex());
+                break;
+            case MonitorBusNode::SourceKind::Aux:
+                sel = getAux(mon->getSourceIndex());
+                break;
+        }
+        mon->processMonitor(sel, channels, numSamples);
+    }
+
+    void MixerBusBank::routeV2ToOutputNode(int outIdx, OutputManager& outputs, int numSamples) noexcept
+    {
+        auto* outBus = outputs.getOutput(outIdx);
+        if (outBus == nullptr || numSamples <= 0)
+            return;
+
+        outBus->getBuffer().clear(0, numSamples);
+        const int numMtx = getNumMatrices();
+        for (int m = 0; m < numMtx; ++m)
+        {
+            if (getMatrixOutputIndex(m) == outIdx)
+            {
+                if (const auto* mtx = getMatrix(m))
+                {
+                    if (mtx->getBuffer().getNumSamples() >= numSamples)
+                    {
+                        outBus->getBuffer().addFrom(0, 0, mtx->getBuffer(), 0, 0, numSamples);
+                        outBus->getBuffer().addFrom(1, 0, mtx->getBuffer(), 1, 0, numSamples);
+                    }
+                }
+            }
+        }
+
+        for (int n = 0; n < getNumMonitors(); ++n)
+        {
+            if (const auto* mon = getMonitor(n))
+            {
+                if (mon->getTargetOutputIndex() == outIdx && mon->getBuffer().getNumSamples() >= numSamples)
+                {
+                    outBus->getBuffer().addFrom(0, 0, mon->getBuffer(), 0, 0, numSamples);
+                    outBus->getBuffer().addFrom(1, 0, mon->getBuffer(), 1, 0, numSamples);
+                }
+            }
+        }
+
+        outBus->processBlock(numSamples);
+    }
+} // namespace dsd

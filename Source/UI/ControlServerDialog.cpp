@@ -1,9 +1,57 @@
 #include "UI/ControlServerDialog.h"
 #include "UI/DSDLookAndFeel.h"
+#include "Session/AppSettings.h"
 #include <juce_core/juce_core.h>
+#include <qrcodegen.hpp>
 
 namespace dsd
 {
+    void ControlServerDialog::QrCodePreview::setPayload(const juce::String& payload)
+    {
+        if (payload == currentPayload)
+            return;
+        currentPayload = payload;
+        modules.clear();
+        qrSize = 0;
+        if (payload.isNotEmpty())
+        {
+            const auto qr = qrcodegen::QrCode::encodeText(payload.toRawUTF8(), qrcodegen::QrCode::Ecc::MEDIUM);
+            qrSize = qr.getSize();
+            modules.reserve(static_cast<size_t>(qrSize * qrSize));
+            for (int y = 0; y < qrSize; ++y)
+                for (int x = 0; x < qrSize; ++x)
+                    modules.push_back(qr.getModule(x, y) ? 1u : 0u);
+        }
+        repaint();
+    }
+
+    void ControlServerDialog::QrCodePreview::paint(juce::Graphics& g)
+    {
+        g.fillAll(juce::Colours::white);
+        if (qrSize <= 0 || modules.size() != static_cast<size_t>(qrSize * qrSize))
+            return;
+
+        const int quiet = 2;
+        const int totalModules = qrSize + quiet * 2;
+        const float avail = static_cast<float>(juce::jmin(getWidth(), getHeight()));
+        const float cell = avail / static_cast<float>(totalModules);
+        const float ox = (static_cast<float>(getWidth()) - avail) * 0.5f;
+        const float oy = (static_cast<float>(getHeight()) - avail) * 0.5f;
+
+        g.setColour(juce::Colours::black);
+        for (int y = 0; y < qrSize; ++y)
+        {
+            for (int x = 0; x < qrSize; ++x)
+            {
+                if (modules[static_cast<size_t>(y * qrSize + x)] != 0u)
+                {
+                    g.fillRect(ox + static_cast<float>(x + quiet) * cell,
+                               oy + static_cast<float>(y + quiet) * cell,
+                               cell, cell);
+                }
+            }
+        }
+    }
     ControlServerDialog::ControlServerDialog(control::ControlServer& server)
         : serverRef(server)
     {
@@ -50,6 +98,18 @@ namespace dsd
         networkSectionLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getAccentBlue());
         addAndMakeVisible(networkSectionLabel);
 
+        bindLabel.setText("INTERFACE:", juce::dontSendNotification);
+        bindLabel.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        bindLabel.setColour(juce::Label::textColourId, juce::Colour(0xff2A2D33));
+        addAndMakeVisible(bindLabel);
+
+        bindInterfaceCombo.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff12141A));
+        bindInterfaceCombo.setColour(juce::ComboBox::textColourId, juce::Colours::white);
+        bindInterfaceCombo.setColour(juce::ComboBox::outlineColourId, juce::Colour(0xff2E323C));
+        bindInterfaceCombo.onChange = [this]() { applyBindInterface(); };
+        addAndMakeVisible(bindInterfaceCombo);
+        populateBindInterfaces();
+
         ipAddressesLabel.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain));
         ipAddressesLabel.setJustificationType(juce::Justification::topLeft);
         ipAddressesLabel.setBorderSize(juce::BorderSize<int>(6, 8, 6, 8));
@@ -62,6 +122,8 @@ namespace dsd
         instructionLabel.setFont(juce::FontOptions(10.5f));
         instructionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff3E434D));
         addAndMakeVisible(instructionLabel);
+
+        addAndMakeVisible(qrPreview);
 
         // 3. PIN Pairing Section
         pinSectionLabel.setText("SECURITY & PIN PAIRING", juce::dontSendNotification);
@@ -80,8 +142,8 @@ namespace dsd
         addAndMakeVisible(regenPinBtn);
 
         customPinEditor.setFont(juce::FontOptions(12.0f));
-        customPinEditor.setInputRestrictions(6, "0123456789");
-        customPinEditor.setTextToShowWhenEmpty("Custom PIN", juce::Colour(0xff6E7681));
+        customPinEditor.setInputRestrictions(12, "0123456789");
+        customPinEditor.setTextToShowWhenEmpty("6-12 digit PIN", juce::Colour(0xff6E7681));
         customPinEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff12141A));
         customPinEditor.setColour(juce::TextEditor::textColourId, juce::Colours::white);
         customPinEditor.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff2E323C));
@@ -107,6 +169,19 @@ namespace dsd
         clientsViewport.setViewedComponent(&clientsContainer, false);
         clientsViewport.setScrollBarsShown(true, false);
         addAndMakeVisible(clientsViewport);
+
+        failedAuthSectionLabel.setText("FAILED AUTHENTICATION LOG", juce::dontSendNotification);
+        failedAuthSectionLabel.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+        failedAuthSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff9A3412));
+        addAndMakeVisible(failedAuthSectionLabel);
+
+        failedAuthLogLabel.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.5f, juce::Font::plain));
+        failedAuthLogLabel.setJustificationType(juce::Justification::topLeft);
+        failedAuthLogLabel.setBorderSize(juce::BorderSize<int>(6, 8, 6, 8));
+        failedAuthLogLabel.setColour(juce::Label::textColourId, juce::Colour(0xff94A3B8));
+        failedAuthLogLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0D1117));
+        failedAuthLogLabel.setColour(juce::Label::outlineColourId, juce::Colour(0xff21262D));
+        addAndMakeVisible(failedAuthLogLabel);
 
         updateStatusUI();
         updateClientsList();
@@ -150,47 +225,125 @@ namespace dsd
             toggleServerBtn.setToggleState(false, juce::dontSendNotification);
         }
 
-        // Update valid LAN IPv4 addresses (excluding loopback, link-local, multicast 224-239, and broadcast 240-255)
+        const std::string boundHost = serverRef.getBoundHost();
         auto ips = juce::IPAddress::getAllAddresses(false);
-        juce::String ipText = "Available LAN WebSocket Endpoints:\n";
-        int validCount = 0;
-        for (const auto& ip : ips)
+        juce::String ipText;
+        if (boundHost == "0.0.0.0")
         {
-            if (ip.isIPv6)
-                continue;
-
-            const uint8_t b0 = ip.address[0];
-            const uint8_t b1 = ip.address[1];
-            const uint8_t b3 = ip.address[3];
-
-            if (b0 == 0 || b0 == 127 || b0 >= 224 || b3 == 255)
-                continue;
-            if (b0 == 169 && b1 == 254)
-                continue;
-
-            ipText += "  * ws://" + ip.toString() + ":" + juce::String(port) + "\n";
-            ++validCount;
+            ipText = "All Interfaces WebSocket Endpoints (0.0.0.0):\n";
+            int validCount = 0;
+            for (const auto& ip : ips)
+            {
+                if (!control::ControlServer::isPrivateLanIPv4(ip))
+                    continue;
+                ipText += "  * ws://" + ip.toString() + ":" + juce::String(port) + "\n";
+                ++validCount;
+            }
+            if (validCount == 0)
+                ipText += "  * ws://127.0.0.1:" + juce::String(port) + "\n";
         }
-        if (validCount == 0)
-            ipText += "  * ws://127.0.0.1:" + juce::String(port) + " (localhost only)\n";
-
-        ipAddressesLabel.setText(ipText.trimEnd(), juce::dontSendNotification);
-
-        juce::String pin = serverRef.getPin();
-        if (pin.isEmpty())
-            pinDisplayLabel.setText("NO PIN (OPEN)", juce::dontSendNotification);
         else
         {
-            // Format with spaces e.g. "8 3 9 1 0 2"
-            juce::String spacedPin;
-            for (int i = 0; i < pin.length(); ++i)
-            {
-                spacedPin += pin.substring(i, i + 1);
-                if (i < pin.length() - 1)
-                    spacedPin += "  ";
-            }
-            pinDisplayLabel.setText(spacedPin, juce::dontSendNotification);
+            ipText = "Bound WebSocket Endpoint (" + juce::String(boundHost) + "):\n";
+            ipText += "  * ws://" + juce::String(boundHost) + ":" + juce::String(port) + "\n";
         }
+
+        ipAddressesLabel.setText(ipText.trimEnd(), juce::dontSendNotification);
+        qrPreview.setPayload(serverRef.getPairingQrPayload());
+
+        juce::String pin = serverRef.getPin();
+        // Format with spaces for readability; slightly smaller font for 7-12 digit PINs
+        pinDisplayLabel.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(),
+                                                  pin.length() <= 6 ? 24.0f : 17.0f,
+                                                  juce::Font::bold));
+        juce::String spacedPin;
+        for (int i = 0; i < pin.length(); ++i)
+        {
+            spacedPin += pin.substring(i, i + 1);
+            if (i < pin.length() - 1)
+                spacedPin += (pin.length() <= 6 ? "  " : " ");
+        }
+        pinDisplayLabel.setText(spacedPin, juce::dontSendNotification);
+
+        const auto failed = serverRef.getClientManager().getFailedAuthLog();
+        const int lockedCount = serverRef.getClientManager().getLockedOutAddressCount();
+        if (failed.empty())
+        {
+            failedAuthLogLabel.setColour(juce::Label::textColourId, juce::Colour(0xff94A3B8));
+            failedAuthLogLabel.setText("No failed authentication attempts recorded.", juce::dontSendNotification);
+        }
+        else
+        {
+            failedAuthLogLabel.setColour(juce::Label::textColourId, juce::Colour(0xffFCA5A5));
+            juce::String logText = juce::String::formatted("Failed attempts: %d (locked addresses: %d)\n",
+                                                           static_cast<int>(failed.size()), lockedCount);
+            const size_t start = failed.size() > 3 ? failed.size() - 3 : 0;
+            for (size_t i = failed.size(); i-- > start;)
+            {
+                const auto& e = failed[i];
+                logText += "  " + juce::String(e.timestampUtc) + "  " + juce::String(e.address)
+                         + " [" + juce::String(e.reason) + " #" + juce::String(e.consecutiveFailures)
+                         + (e.lockoutSeconds > 0 ? (", lock " + juce::String(e.lockoutSeconds) + "s") : "")
+                         + "]\n";
+            }
+            failedAuthLogLabel.setText(logText.trimEnd(), juce::dontSendNotification);
+        }
+    }
+
+    void ControlServerDialog::populateBindInterfaces()
+    {
+        comboBindHosts.clear();
+        bindInterfaceCombo.clear(juce::dontSendNotification);
+
+        int itemId = 1;
+        const auto lanIps = control::ControlServer::getPrivateLanIPv4Addresses();
+        for (const auto& ip : lanIps)
+        {
+            comboBindHosts.push_back(ip);
+            bindInterfaceCombo.addItem(juce::String(ip) + " (Private LAN)", itemId++);
+        }
+
+        comboBindHosts.push_back("127.0.0.1");
+        bindInterfaceCombo.addItem("127.0.0.1 (Localhost only)", itemId++);
+
+        comboBindHosts.push_back("0.0.0.0");
+        bindInterfaceCombo.addItem("0.0.0.0 (All interfaces)", itemId++);
+
+        const std::string active = serverRef.isRunning()
+            ? serverRef.getBoundHost()
+            : control::ControlServer::sanitizeBindInterface(
+                  AppSettings::getInstance().getRemoteServerBindInterface().trim().toStdString());
+        int selectedIdx = 0;
+        for (size_t i = 0; i < comboBindHosts.size(); ++i)
+        {
+            if (comboBindHosts[i] == active)
+            {
+                selectedIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        bindInterfaceCombo.setSelectedId(selectedIdx + 1, juce::dontSendNotification);
+    }
+
+    void ControlServerDialog::applyBindInterface()
+    {
+        const int idx = bindInterfaceCombo.getSelectedId() - 1;
+        if (idx < 0 || idx >= static_cast<int>(comboBindHosts.size()))
+            return;
+
+        const std::string host = comboBindHosts[static_cast<size_t>(idx)];
+        AppSettings::getInstance().setRemoteServerBindInterface(juce::String(host));
+
+        if (serverRef.isRunning())
+        {
+            int p = portEditor.getText().getIntValue();
+            if (p <= 0 || p > 65535)
+                p = serverRef.getPort();
+            serverRef.stop();
+            serverRef.start(p, host);
+        }
+        updateStatusUI();
+        updateClientsList();
     }
 
     void ControlServerDialog::updateClientsList()
@@ -243,7 +396,7 @@ namespace dsd
                 clientsContainer.addAndMakeVisible(row.subLabel.get());
             }
 
-            row.nameLabel->setText(juce::String(c->name) + " (" + juce::String(c->type) + ")", juce::dontSendNotification);
+            row.nameLabel->setText(juce::String(c->name) + " (" + control::roleToString(c->role) + ")", juce::dontSendNotification);
             row.idLabel->setText("ID: " + juce::String(c->clientId), juce::dontSendNotification);
 
             if (c->authenticated)
@@ -279,24 +432,16 @@ namespace dsd
 
     void ControlServerDialog::generateNewRandomPin()
     {
-        juce::Random rng;
-        int pinVal = rng.nextInt(juce::Range<int>(100000, 999999));
-        serverRef.setPin(juce::String(pinVal));
+        serverRef.setPin(juce::String(control::ClientManager::generateRandomPin(6)));
         updateStatusUI();
     }
 
     void ControlServerDialog::applyCustomPin()
     {
-        auto custom = customPinEditor.getText().trim();
-        if (custom.length() == 6)
+        const auto custom = customPinEditor.getText().trim();
+        if (serverRef.setPin(custom))
         {
-            serverRef.setPin(custom);
             customPinEditor.clear();
-            updateStatusUI();
-        }
-        else if (custom.isEmpty())
-        {
-            serverRef.setPin("");
             updateStatusUI();
         }
     }
@@ -312,7 +457,11 @@ namespace dsd
             int p = portEditor.getText().getIntValue();
             if (p <= 0 || p > 65535)
                 p = control::DSDCP_DEFAULT_PORT;
-            serverRef.start(p, "0.0.0.0");
+            const int idx = bindInterfaceCombo.getSelectedId() - 1;
+            const std::string host = (idx >= 0 && idx < static_cast<int>(comboBindHosts.size()))
+                ? comboBindHosts[static_cast<size_t>(idx)]
+                : control::ControlServer::getDefaultLanBindAddress();
+            serverRef.start(p, host);
         }
         updateStatusUI();
         updateClientsList();
@@ -325,8 +474,9 @@ namespace dsd
         {
             if (serverRef.isRunning())
             {
+                const std::string host = serverRef.getBoundHost();
                 serverRef.stop();
-                serverRef.start(p, "0.0.0.0");
+                serverRef.start(p, host);
             }
             updateStatusUI();
         }
@@ -351,15 +501,21 @@ namespace dsd
         portLabel.setBounds(pad + 362, y + 4, 42, 20);
         portEditor.setBounds(pad + 406, y, 56, 28);
         applyPortBtn.setBounds(pad + 468, y, 80, 28);
-        y += 38;
+        y += 36;
 
-        // Network Info Pod
+        // Network Info Pod + QR Code Preview
         networkSectionLabel.setBounds(pad, y, w, 18);
         y += 20;
-        ipAddressesLabel.setBounds(pad, y, w, 68);
-        y += 72;
+        const int qrSizePx = 88;
+        const int leftNetW = w - qrSizePx - 10;
+        bindLabel.setBounds(pad, y + 3, 76, 20);
+        bindInterfaceCombo.setBounds(pad + 80, y, leftNetW - 80, 26);
+        qrPreview.setBounds(pad + w - qrSizePx, y, qrSizePx, qrSizePx);
+        y += 30;
+        ipAddressesLabel.setBounds(pad, y, leftNetW, 56);
+        y += 60;
         instructionLabel.setBounds(pad, y, w, 28);
-        y += 36;
+        y += 32;
 
         // PIN Security Pod
         pinSectionLabel.setBounds(pad, y, w, 18);
@@ -369,15 +525,22 @@ namespace dsd
         regenPinBtn.setBounds(pad + 222, y + 4, 136, 28);
         customPinEditor.setBounds(pad + 366, y + 4, 94, 28);
         setPinBtn.setBounds(pad + 468, y + 4, 80, 28);
-        y += 48;
+        y += 42;
 
-        // Connected Devices Pod
+        // Connected Devices & Security Log Pods
         clientsSectionLabel.setBounds(pad, y, w, 18);
         y += 22;
 
-        const int clientsBoxH = getHeight() - y - pad;
+        const int logHeaderH = 18;
+        const int logBoxH = 88;
+        const int clientsBoxH = juce::jmax(80, getHeight() - y - pad - logHeaderH - logBoxH - 10);
         noClientsLabel.setBounds(pad, y, w, clientsBoxH);
         clientsViewport.setBounds(pad, y, w, clientsBoxH);
+        y += clientsBoxH + 8;
+
+        failedAuthSectionLabel.setBounds(pad, y, w, logHeaderH);
+        y += 20;
+        failedAuthLogLabel.setBounds(pad, y, w, logBoxH);
     }
 
     void ControlServerDialog::paint(juce::Graphics& g)

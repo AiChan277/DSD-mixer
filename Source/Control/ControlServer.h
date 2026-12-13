@@ -6,7 +6,7 @@
 //   - Owns and manages WebSocketServer and ClientManager
 //   - Connects CommandDispatcher for inbound command execution
 //   - Listens to StateObserver to broadcast state deltas and metering
-//   - Dispatches remote commands to the JUCE message thread
+//   - Executes remote commands directly on the network thread via lock-free CommandRing / ParamStore
 //   - Manages client authentication, protocol handshakes, and full sync
 
 #include <juce_core/juce_core.h>
@@ -17,6 +17,8 @@
 #include "Control/StateObserver.h"
 #include "Control/ClientManager.h"
 #include "Control/WebSocketServer.h"
+#include "Control/TlsIdentity.h"
+#include "Control/OscServer.h"
 #include <memory>
 
 namespace dsd
@@ -33,15 +35,30 @@ namespace dsd::control
         explicit ControlServer(AudioEngine& engine, int port = DSDCP_DEFAULT_PORT);
         ~ControlServer() override;
 
-        // Server lifecycle
-        bool start(int port = DSDCP_DEFAULT_PORT, const std::string& host = "0.0.0.0");
+        // Server lifecycle & interface selection (CTRL SEC-1, SEC-2)
+        bool start(int port = DSDCP_DEFAULT_PORT, const std::string& host = "127.0.0.1", bool useTls = false);
+        bool startWithTls(const juce::File& tlsDir,
+                          int port = DSDCP_DEFAULT_PORT,
+                          const std::string& host = "127.0.0.1");
+        bool ensureTlsIdentity(const juce::File& tlsDir, const std::string& commonHost = "");
+        bool isTlsEnabled() const noexcept { return webSocketServer_.isTlsEnabled(); }
+        TlsCertificateIdentity getTlsIdentity() const { return tlsIdentity_; }
+        std::string getTlsFingerprint() const { return tlsIdentity_.sha256Fingerprint; }
         void stop();
         bool isRunning() const;
         int getPort() const;
+        std::string getBoundHost() const;
 
-        // PIN Pairing
-        void setPin(const juce::String& pin);
+        static bool isPrivateLanIPv4(const juce::IPAddress& ip) noexcept;
+        static std::vector<std::string> getPrivateLanIPv4Addresses();
+        static std::string getDefaultLanBindAddress();
+        static std::string sanitizeBindInterface(const std::string& host);
+
+        // PIN & QR / token pairing (CTRL SEC-3, SEC-4, SEC-6)
+        bool setPin(const juce::String& pin);
         juce::String getPin() const;
+        std::string generateOneTimePairingCode(ClientRole role = ClientRole::Control, int ttlSeconds = 300);
+        juce::String getPairingQrPayload(const std::string& hostOverride = "");
 
         // Client metrics
         int getConnectedClientCount() const;
@@ -53,10 +70,13 @@ namespace dsd::control
         StateObserver& getStateObserver() noexcept { return stateObserver_; }
         CommandDispatcher& getCommandDispatcher() noexcept { return commandDispatcher_; }
         WebSocketServer& getWebSocketServer() noexcept { return webSocketServer_; }
+        OscServer& getOscServer() noexcept { return oscServer_; }
+        const OscServer& getOscServer() const noexcept { return oscServer_; }
 
         // StateObserver::Listener implementation
         void onStateEvents(const std::vector<juce::String>& events) override;
         void onMeterEvent(const juce::String& meterJson) override;
+        void onV2Events(const std::vector<juce::String>& v2Events) override;
 
     private:
         void onClientMessage(std::shared_ptr<ix::ConnectionState> connectionState,
@@ -64,6 +84,7 @@ namespace dsd::control
                              const ix::WebSocketMessagePtr& msg);
 
         void handleHello(const std::string& connectionId,
+                         const std::string& remoteIp,
                          ix::WebSocket& ws,
                          const ParseResult& frame);
 
@@ -91,6 +112,9 @@ namespace dsd::control
         StateObserver stateObserver_;
         ClientManager clientManager_;
         WebSocketServer webSocketServer_;
+        TlsCertificateIdentity tlsIdentity_;
+        std::string lastTlsError_;
+        OscServer oscServer_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ControlServer)
     };

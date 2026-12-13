@@ -8,10 +8,12 @@
 
 namespace dsd
 {
+    class ParamStore;
+
     class OutputBayPanel : public juce::Component
     {
     public:
-        OutputBayPanel(OutputManager& outManager, juce::AudioDeviceManager& deviceManager);
+        OutputBayPanel(OutputManager& outManager, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore = nullptr);
         ~OutputBayPanel() override = default;
         void updateMeters();
         void updateAllUI();

@@ -53,5 +53,19 @@ namespace dsd
         static juce::Colour getMeterGreen()      noexcept { return juce::Colour(0xff22C55E); }
         static juce::Colour getMeterYellow()     noexcept { return juce::Colour(0xffEAB308); }
         static juce::Colour getMeterRed()        noexcept { return juce::Colour(0xffEF4444); }
+
+        // Shell tokens (SPEC_UI_REWORK section 3)
+        static juce::Colour getShellBgBase()        noexcept { return juce::Colour(0xff121417); }
+        static juce::Colour getShellBgPanel()       noexcept { return juce::Colour(0xff1A1D21); }
+        static juce::Colour getShellBgRaised()      noexcept { return juce::Colour(0xff22262B); }
+        static juce::Colour getShellLine()          noexcept { return juce::Colour(0xff2E343D); }
+        static juce::Colour getShellTextPrimary()   noexcept { return juce::Colour(0xffE2E8F0); }
+        static juce::Colour getShellTextSecondary() noexcept { return juce::Colour(0xff94A3B8); }
+        static juce::Colour getShellTextDisabled()  noexcept { return juce::Colour(0xff64748B); }
+        static juce::Colour getShellAccent()        noexcept { return juce::Colour(0xffFF9100); }
+        static juce::Colour getShellStateOk()       noexcept { return juce::Colour(0xff10B981); }
+        static juce::Colour getShellStateWarn()     noexcept { return juce::Colour(0xffF59E0B); }
+        static juce::Colour getShellStateAlarm()    noexcept { return juce::Colour(0xffEF4444); }
+        static juce::Colour getShellStateInfo()     noexcept { return juce::Colour(0xff3B82F6); }
     };
 } // namespace dsd

@@ -28,6 +28,9 @@ namespace dsd
         ~PerformanceMonitorDialog() override;
 
         void timerCallback() override;
+        void refreshCapturePathDiagnostics();
+        juce::String getSourceInfoText() const { return sourceInfoLabel.getText(); }
+        juce::String getPathBreakdown1Text() const { return pathBreakdownLabel1.getText(); }
         void resized() override;
         void paint(juce::Graphics& g) override;
 

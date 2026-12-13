@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document ID | DSDM-STATUS |
-| Updated | 2026-12-12 |
+| Updated | 2026-12-13 |
 | Owner | Rachel (AiChan277) |
 | Status | Single source of progress (AGENTS R-15) |
 
@@ -11,11 +11,11 @@
 
 | Milestone | State | Report |
 |---|---|---|
-| M0 Housekeeping and quick fixes | not started | |
-| M1 Defect fixes | not started | |
-| M2 Engine graph and parameter store | not started | |
-| M3 Preset Switcher and network control | not started | |
-| M4 Audio backends and latency | not started | |
+| M0 Housekeeping and quick fixes | waiting for baseline approval (M0-03 unticked pending PR review) | [M0-report.md](phases/M0-report.md) |
+| M1 Defect fixes | complete | [M1-report.md](phases/M1-report.md) |
+| M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
+| M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
+| M4 Audio backends and latency | M4-01, M4-03, M4-04 complete (`M4-02` blocked on `D-2` ASIO SDK) | [M4-report.md](phases/M4-report.md) |
 | M5 Rust UI process (ADR-0010) | not started | |
 | M6 Broadcast features | not started | |
 | M7 Creator features | not started | |
@@ -35,27 +35,34 @@ The agent continues with the default until the owner answers, except where the i
 | Id | Question | Default | Blocks |
 |---|---|---|---|
 | D-1 | Licence: keep MIT? JUCE 8.0.6 is AGPLv3 or commercial; which JUCE 8 licence tier covers MIT releases? | keep MIT; no release builds published by the agent until confirmed | publishing releases |
-| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? | ASIO deferred | M4-02 |
+| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? Options: (A) provide SDK path for `JUCE_ASIO=1` and test with owner interface; (B) keep ASIO deferred (`JUCE_ASIO=0`) and use WASAPI Exclusive/`IAudioClient3`. Recommend (A) if pro ASIO interfaces are targeted now, else (B) | ASIO deferred | M4-02 |
 | D-3 | Third-party plugins in presets: best effort by default, dual-instance crossfade opt-in per plugin? | yes as stated | nothing |
 | D-4 | Default sizes 32 channels, 4 groups, 8 aux, 4 VCA, 8 matrix/outputs? | yes | nothing |
 | D-5 | Which of M8 (VBAN, automix, NDI, AES67/NMOS, IS-12/AES70/Ember+)? | VBAN and automix first, the rest deferred | M8 |
 | D-6 | VM or test machine and WDK for driver work; EV certificate and Partner Center account for release | none | M9 |
-| D-7 | Approve the cleanup list of M0-01 | none | M0-01 only |
+| D-7 | Approve M0-01 cleanup list in `docs/phases/M0-cleanup-list.md` | Approved 2026-12-13 (Option A modified: move 3 reference PNGs to `tools/snapshots/legacy/`, delete 106 files + `docs.zip` + `.github/modernize/`, remove `.claude` worktree and `claude/mixer-console-analysis-541c9b` branch, keep `.claude/` + `.opencode/` + `opencode.jsonc` in `.gitignore`) | resolved |
 | D-8 | Small markers on the channel strip (recall-safe, modified) via a new ADR? | no; shown in panels | nothing |
 | D-9 | Documentation language | English for normative docs; Indonesian summaries for the owner | nothing |
 | D-10 | UI framework after the M5-02 spike: vizia or the egui fallback | vizia (owner: "vizia boleh dicoba", 2026-12-12) unless the spike misses its criteria | M5-03 onward |
 
 ## 3. Open stubs
 
-None yet. Every not-yet-implemented path added during v2 is listed here with its owning task.
+Every not-yet-implemented path returns `5010 NotImplemented` naming its owning task (AGENTS R-02):
 
 | Path | Returns | Owning task |
 |---|---|---|
+| DSDCP v2 `rec.start` / `rec.stop` / `rec.marker` | `5010 NotImplemented` (owning task: M6-07) | M6-07 |
+| DSDCP v2 `delay.dump` / `delay.set` | `5010 NotImplemented` (owning task: M6-05) | M6-05 |
+| DSDCP v2 `talkback.set` | `5010 NotImplemented` (owning task: M6-04) | M6-04 |
+| DSDCP v2 `surface.lock` | `5010 NotImplemented` (owning task: M6-08) | M6-08 |
+| DSDCP v2 `source.assign` (`kind: "player"`) | `5010 NotImplemented` (owning task: M7-06) | M7-06 |
+| DSDCP v2 `source.assign` (`kind: "virtual"`) | `5010 NotImplemented` (owning task: M9-01) | M9-01 |
 
 ## 4. Open questions
 
 | Id | Question | Raised by | Spec |
 |---|---|---|---|
+| D-2 / M4-02 | Steinberg ASIO SDK is absent from this host (`CMakeLists.txt` sets `JUCE_ASIO=0`). Should owner accept Option A (sign Steinberg ASIO SDK licence, provide local SDK path and ASIO device for live test) or Option B (keep ASIO disabled under ADR-0004 and rely on WASAPI Exclusive, `IAudioClient3`, and M9 DSD Virtual Audio Device)? Recommendation: Option A when owner hardware/SDK is ready, otherwise keep M4-02 deferred per ADR-0004. | M4-02 | [ADR-0004](adr/0004-audio-backends.md) |
 
 ## 5. Measurements
 
@@ -63,11 +70,11 @@ Filled from milestone reports (ARCH 9.3 targets).
 
 | Metric | Target | Measured | Milestone |
 |---|---|---|---|
-| Preset recall p99 at 256 samples | < 10 ms | | M3 |
-| Preset recall p99 at 128 samples | < 7 ms | | M3 |
-| DSP load, 32 ch, 128 samples | < 35 % | | M2, M7 |
+| Preset recall p99 at 256 samples | < 10 ms | 5.37 ms (wsRttP99 7.32 ms, n=300 @ 48 kHz) | M3 |
+| Preset recall p99 at 128 samples | < 7 ms | 2.73 ms (wsRttP99 4.35 ms, n=300 @ 48 kHz) | M3 |
+| DSP load, 32 ch, 128 samples | < 35 % | 6.19 % (mean 0.165 ms, p99 0.349 ms) | M2, M3, M7 |
 | Xruns in 60 min at 128 samples | 0 | | M6 |
-| Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | | M4 |
+| Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | `10.67 ms` WASAPI Exclusive (`8.00 ms` @ 128 smp CLI) on `Line 1` VAC software driver; ASIO `D-2` blocked | M4 |
 | UI input to CommandRing p99 (local link) | < 1 ms | | M5 |
 | UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | | M5 |
 | Dropped blocks while the UI is killed and restarted | 0 | | M5 |

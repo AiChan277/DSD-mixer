@@ -92,4 +92,4 @@ Each gap is a feature owned by a spec; this table only links them.
 | `scenes.json` | `SceneManager` (8 slots) | migrated to presets on first start; original kept as `scenes.v1.json` |
 | `RoutingPresets/*.dsdroute` | Routing Matrix preset files | imported as routing-only presets |
 | DSDCP v1 | WebSocket JSON, methods in `Source/Control/DSDCPTypes.h` | still accepted on the same port next to v2 (SPEC_CONTROL_PROTOCOLS 4.1) until the owner retires it |
-| Settings | `AppSettings` properties (remote port, PIN, minimize to tray) | read as is; a PIN that fails the v2 rules forces a new PIN at start |
+| Settings | `AppSettings` properties (`remoteServerPort`, `minimizeToTray`, `captureLatencyMode`) in `%APPDATA%\DSDMixer\DSDMixer.settings` | read as is; explicit `audioDeviceSetup` XML persistence and fresh-install block-size selection follow ARCHITECTURE sections 9.3 and 10 (missing setup selects 128 samples or smallest supported `>= 128`; existing `audioDeviceSetup` is kept verbatim); a PIN that fails the v2 rules forces a new PIN at start |
