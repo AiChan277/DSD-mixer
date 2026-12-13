@@ -16,7 +16,7 @@
 | M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
 | M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
 | M4 Audio backends and latency | M4-01, M4-03, M4-04 complete (`M4-02` blocked on `D-2` ASIO SDK) | [M4-report.md](phases/M4-report.md) |
-| M5 Rust UI process (ADR-0010) | in progress (`M5-01..M5-04, M5-06..M5-13, M5-15` done; `D-10` Option A locked; `M5-05`, `M5-14`, `M5-17` implemented & tested, awaiting owner visual approval in M5 PR; `M5-16` ready & awaiting owner sign-off to delete JUCE UI) | |
+| M5 Rust UI process (ADR-0010) | gate green; awaits owner review (`M5-05`, `M5-14`, `M5-17`, M5 gallery), `M5-16` sign-off (`D-11`), and 60-min soak | [M5-report.md](phases/M5-report.md) |
 | M6 Broadcast features | not started | |
 | M7 Creator features | not started | |
 | M8 Facility features | not started; scope waits for D-5 | |
@@ -44,6 +44,7 @@ The agent continues with the default until the owner answers, except where the i
 | D-8 | Small markers on the channel strip (recall-safe, modified) via a new ADR? | no; shown in panels | nothing |
 | D-9 | Documentation language | English for normative docs; Indonesian summaries for the owner | nothing |
 | D-10 | UI framework after the M5-02 spike: vizia or the egui fallback (`vizia` passed 62 fps, `5120x2880` @ 1315 fps, 2 windows, 1.0/1.5/2.0x + hidden GPU snapshot `SSIM=1.0`; missed `< 5%` CPU due to empty DWM/swapchain cost). Owner decision 2026-12-13: Option A locked; meters at 30 Hz, idle on-demand (~0%), active `<= 10%` of one core at `2560x1440` | **Option A (`vizia 0.5.0`)** decided 2026-12-13; M0 baselines, M1-11, and M5-15 screenshots approved (`M3-10` TopBar rejected -> reworked in `M5-17`) | resolved |
+| D-11 | `M5-16` sign-off to delete legacy JUCE `MainWindow`, dialogs, and `--ui=juce` now that v1.2 audit parity checklist is ticked in Rust UI? Options: **A** approve removal in follow-up commit after reviewing M5 snapshots; **B** keep `--ui=juce` fallback until end of M6 | **Option A** recommended (all parity items verified; keeps build & CI single-UI going into M6) | blocks M5-16 deletion |
 
 ## 3. Open stubs
 
@@ -77,9 +78,9 @@ Filled from milestone reports (ARCH 9.3 targets).
 |---|---|---|---|
 | Preset recall p99 at 256 samples | < 10 ms | 5.37 ms (wsRttP99 7.32 ms, n=300 @ 48 kHz) | M3 |
 | Preset recall p99 at 128 samples | < 7 ms | 2.73 ms (wsRttP99 4.35 ms, n=300 @ 48 kHz) | M3 |
-| DSP load, 32 ch, 128 samples | < 35 % | 6.19 % (mean 0.165 ms, p99 0.349 ms) | M2, M3, M7 |
+| DSP load, 32 ch, 128 samples | < 35 % | 5.77 % (mean 0.1538 ms, p50 0.1306 ms, p99 0.4497 ms) | M2, M3, M5 |
 | Xruns in 60 min at 128 samples | 0 | | M6 |
 | Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | `10.67 ms` WASAPI Exclusive (`8.00 ms` @ 128 smp CLI) on `Line 1` VAC software driver; ASIO `D-2` blocked | M4 |
-| UI input to CommandRing p99 (local link) | < 1 ms | `0.095 ms` (C++ n=400, p50 `0.030 ms`) / `0.117 ms` (Rust -> C++ n=300) | M5 |
-| UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | | M5 |
-| Dropped blocks while the UI is killed and restarted | 0 | `0` dropped blocks (`14969` rendered @ 48 kHz/128 smp), `0` WS disconnects across 20 UI kills (max 1st-crash recovery `1062.25 ms`) | M5 |
+| UI input to CommandRing p99 (local link) | < 1 ms | `0.3312 ms` (C++ n=400, p50 `0.0586 ms`) / `0.117 ms` (Rust -> C++ n=300) | M5 |
+| UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | `30.70 fps` live 30 Hz meter mode (`ui_thread_cpu_pct = 9.59 % <= 10 %` 1 core); uncapped GPU `996.4 fps` (`5120x2880`) | M5 |
+| Dropped blocks while the UI is killed and restarted | 0 | `0` dropped blocks (`15127` rendered @ 48 kHz/128 smp), `0` WS disconnects across 20 UI kills (max 1st-crash recovery `1078.06 ms`) | M5 |
