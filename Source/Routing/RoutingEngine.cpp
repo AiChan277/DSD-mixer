@@ -21,6 +21,7 @@ namespace dsd
                 matrix[ch][out].sendPan.store(0.0f, std::memory_order_relaxed);
             }
         }
+        prepare(DEFAULT_SAMPLE_RATE, DEFAULT_BUFFER_SIZE);
     }
 
     bool RoutingEngine::isRoutePreFader(int channelIdx, int outputIdx) const noexcept
@@ -38,12 +39,29 @@ namespace dsd
             matrix[channelIdx][outputIdx].preFader.store(preFader, std::memory_order_relaxed);
     }
 
-    void RoutingEngine::prepare(double /*sampleRate*/, int /*maxBlockSize*/)
+    void RoutingEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     {
+        preparedSampleRate = (sampleRate > 0.0) ? sampleRate : DEFAULT_SAMPLE_RATE;
+        for (int chIdx = 0; chIdx < NUM_CHANNELS_LEVEL1; ++chIdx)
+        {
+            for (int outIdx = 0; outIdx < NUM_OUTPUT_BUSES_LEVEL1; ++outIdx)
+            {
+                auto& s = sendState[chIdx][outIdx];
+                s.appliedGainL = 0.0f;
+                s.appliedGainR = 0.0f;
+                s.activeLastBlock = false;
+                s.preFaderLastBlock = false;
+                s.onOffRamp.prepare(preparedSampleRate, LinearSwitchRamp::kDefaultRampSec);
+                s.onOffRamp.reset(1.0f);
+                s.preMuteRamp.prepare(preparedSampleRate, LinearSwitchRamp::kDefaultRampSec);
+                s.preMuteRamp.reset(1.0f);
+            }
+        }
     }
 
     void RoutingEngine::releaseResources()
     {
+        prepare(preparedSampleRate, DEFAULT_BUFFER_SIZE);
     }
 
     bool RoutingEngine::isRouteEnabled(int channelIdx, int outputIdx) const noexcept
@@ -99,56 +117,88 @@ namespace dsd
         if (channelIdx >= 0 && channelIdx < NUM_CHANNELS_LEVEL1 &&
             outputIdx >= 0 && outputIdx < NUM_OUTPUT_BUSES_LEVEL1)
         {
-            matrix[channelIdx][outputIdx].sendPan.store(pan, std::memory_order_relaxed);
+            matrix[channelIdx][outputIdx].sendPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+        }
+    }
+
+    void RoutingEngine::computeSendPanGains(float pan, float& outGainL, float& outGainR) noexcept
+    {
+        constexpr float kHalfPi = 1.5707963267948966f;
+        const float p = std::clamp(pan, -1.0f, 1.0f);
+        if (p == 0.0f)
+        {
+            outGainL = 1.0f;
+            outGainR = 1.0f;
+        }
+        else if (p < 0.0f)
+        {
+            outGainL = 1.0f;
+            outGainR = std::cos((-p) * kHalfPi);
+        }
+        else
+        {
+            outGainL = std::cos(p * kHalfPi);
+            outGainR = 1.0f;
         }
     }
 
     void RoutingEngine::routeChannelsToOutputs(const ChannelManager& channelManager,
                                               OutputManager& outputManager,
-                                              int numSamples)
+                                              int numSamples,
+                                              bool sipAllowed)
     {
         if (numSamples <= 0)
             return;
 
         const int numOutputs = outputManager.getNumOutputs();
-
-        // 1. Clear all output bus buffers
-        for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
-        {
-            if (auto* outBus = outputManager.getOutput(outIdx))
-                outBus->getBuffer().clear(0, numSamples);
-        }
-
         const bool anySolo = channelManager.hasAnySoloChannel();
         const bool anyPfl = channelManager.hasAnyPflChannel();
         const bool anyDirectMonitor = channelManager.hasAnyDirectMonitorChannel();
+
+        for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
+        {
+            routeChannelsToSingleOutput(channelManager, outputManager, outIdx,
+                                        anySolo, anyPfl, anyDirectMonitor, numSamples, sipAllowed);
+        }
+    }
+
+    void RoutingEngine::routeChannelsToSingleOutput(const ChannelManager& channelManager,
+                                                    OutputManager& outputManager,
+                                                    int outIdx,
+                                                    bool anySolo,
+                                                    bool anyPfl,
+                                                    bool anyDirectMonitor,
+                                                    int numSamples,
+                                                    bool sipAllowed)
+    {
+        if (numSamples <= 0 || outIdx < 0 || outIdx >= NUM_OUTPUT_BUSES_LEVEL1)
+            return;
+
+        auto* outBus = outputManager.getOutput(outIdx);
+        if (outBus == nullptr)
+            return;
+
+        outBus->getBuffer().clear(0, numSamples);
+        const bool isMonitorBus = outBus->getMonitor();
         const int numChannels = channelManager.getNumChannels();
 
-        // 2. Sum channels to appropriate outputs
         for (int chIdx = 0; chIdx < numChannels; ++chIdx)
         {
             const auto* ch = channelManager.getChannel(chIdx);
             if (ch == nullptr)
                 continue;
 
-            for (int outIdx = 0; outIdx < numOutputs; ++outIdx)
+            if (chIdx < NUM_CHANNELS_LEVEL1)
             {
-                if (chIdx < NUM_CHANNELS_LEVEL1 && outIdx < NUM_OUTPUT_BUSES_LEVEL1)
-                {
-                    auto* outBus = outputManager.getOutput(outIdx);
-                    if (outBus == nullptr)
-                        continue;
-
-                    const bool isMonitorBus = outBus->getMonitor();
-
                     // Monitoring path:
-                    // If any channel has PFL or DM active, and this output is a designated MONITOR output:
-                    if ((anyPfl || anyDirectMonitor) && isMonitorBus)
+                    // If any channel has PFL, DM, or non-SIP Solo active, and this output is a designated MONITOR output:
+                    if ((anyPfl || anyDirectMonitor || (!sipAllowed && anySolo)) && isMonitorBus)
                     {
-                        if (anyPfl)
+                        if (anyPfl || (!anyDirectMonitor && !sipAllowed && anySolo))
                         {
-                            // PFL mode: audition PFL-active channels using PRE-FADER / POST-VST tap
-                            if (!ch->getPfl())
+                            // PFL / non-SIP Solo mode: audition active channels using PRE-FADER / POST-VST tap
+                            const bool listenThis = anyPfl ? ch->getPfl() : ch->getSolo();
+                            if (!listenThis)
                                 continue;
 
                             const auto& pflBuf = ch->getPflBuffer();
@@ -189,71 +239,125 @@ namespace dsd
                     else
                     {
                         // Normal Program Routing path:
-                        // Channel ON/OFF gate (disableOutput == true excludes channel from program mix),
-                        // solo filtering (if any channel is soloed, exclude non-solo channels) and
-                        // the matrix crosspoint itself all cut the route immediately.
+                        // D6 solo rework: v1 global solo cuts programme ONLY when SIP setup option is explicitly enabled and not LIVE.
                         auto& smoothing = sendState[chIdx][outIdx];
-                        const bool routeActive = !ch->getDisableOutput()
-                                              && !(anySolo && !ch->getSolo())
-                                              && matrix[chIdx][outIdx].enabled.load(std::memory_order_relaxed);
-                        if (!routeActive)
+                        const bool sipCuts = sipAllowed && anySolo && !ch->getSolo();
+                        const bool routeMatrixAllowed = !sipCuts
+                                                     && matrix[chIdx][outIdx].enabled.load(std::memory_order_relaxed);
+                        const bool channelOn = !ch->getDisableOutput();
+                        const bool preFaderTap = matrix[chIdx][outIdx].preFader.load(std::memory_order_relaxed);
+                        const bool preMuted = preFaderTap && ch->getMute();
+
+                        if (!routeMatrixAllowed)
                         {
                             smoothing.activeLastBlock = false;
+                            smoothing.onOffRamp.reset(channelOn ? 1.0f : 0.0f);
+                            smoothing.preMuteRamp.reset(preMuted ? 0.0f : 1.0f);
                             continue;
                         }
 
-                        const bool preFaderTap = matrix[chIdx][outIdx].preFader.load(std::memory_order_relaxed);
                         const float sendGainDb = matrix[chIdx][outIdx].sendGainDb.load(std::memory_order_relaxed);
-                        // PRE sends bypass the fader but still obey MUTE (ramped via the send smoother).
-                        const float sendLinear = (preFaderTap && ch->getMute()) ? 0.0f : GainProcessor::dbToLinear(sendGainDb);
+                        const float sendLinear = GainProcessor::dbToLinear(sendGainDb);
+                        const float sendPanVal = matrix[chIdx][outIdx].sendPan.load(std::memory_order_relaxed);
+                        float panGainL = 1.0f;
+                        float panGainR = 1.0f;
+                        computeSendPanGains(sendPanVal, panGainL, panGainR);
+                        const float targetGainL = sendLinear * panGainL;
+                        const float targetGainR = sendLinear * panGainR;
 
                         if (!smoothing.activeLastBlock)
                         {
-                            smoothing.appliedGain = sendLinear;
+                            smoothing.appliedGainL = targetGainL;
+                            smoothing.appliedGainR = targetGainR;
                             smoothing.activeLastBlock = true;
+                            smoothing.onOffRamp.reset(channelOn ? 1.0f : 0.0f);
+                            smoothing.preMuteRamp.reset(preMuted ? 0.0f : 1.0f);
                         }
                         else if (smoothing.preFaderLastBlock != preFaderTap)
                         {
                             // PRE/POST switched on a live route: the two taps differ by
                             // fader and pan, so fade the new tap in instead of jumping.
-                            smoothing.appliedGain = 0.0f;
+                            smoothing.appliedGainL = 0.0f;
+                            smoothing.appliedGainR = 0.0f;
                         }
                         smoothing.preFaderLastBlock = preFaderTap;
 
-                        const float startGain = smoothing.appliedGain;
-                        smoothing.appliedGain = sendLinear;
-                        if (sendLinear <= 0.0f && startGain <= 0.0f)
-                            continue;
+                        smoothing.onOffRamp.setTarget(channelOn ? 1.0f : 0.0f);
+                        smoothing.preMuteRamp.setTarget(preMuted ? 0.0f : 1.0f);
 
-                        const auto& chBuf = preFaderTap ? ch->getPflBuffer() : ch->getOutputBuffer();
-                        const float* chReadL = chBuf.getReadPointer(0);
-                        const float* chReadR = chBuf.getReadPointer(1);
+                        const float startGainL = smoothing.appliedGainL;
+                        const float startGainR = smoothing.appliedGainR;
+                        smoothing.appliedGainL = targetGainL;
+                        smoothing.appliedGainR = targetGainR;
 
-                        auto& outBuf = outBus->getBuffer();
-                        float* outWriteL = outBuf.getWritePointer(0);
-                        float* outWriteR = outBuf.getWritePointer(1);
-
-                        if (startGain == sendLinear)
+                        const bool anySwitchRamp = smoothing.onOffRamp.isRamping() || smoothing.preMuteRamp.isRamping();
+                        if (!anySwitchRamp)
                         {
-                            for (int s = 0; s < numSamples; ++s)
+                            const float switchGain = smoothing.onOffRamp.getCurrent() * smoothing.preMuteRamp.getCurrent();
+                            if (switchGain <= 0.0f
+                                || (targetGainL <= 0.0f && targetGainR <= 0.0f && startGainL <= 0.0f && startGainR <= 0.0f))
+                                continue;
+
+                            const auto& chBuf = preFaderTap ? ch->getPflBuffer() : ch->getOutputBuffer();
+                            const float* chReadL = chBuf.getReadPointer(0);
+                            const float* chReadR = chBuf.getReadPointer(1);
+
+                            auto& outBuf = outBus->getBuffer();
+                            float* outWriteL = outBuf.getWritePointer(0);
+                            float* outWriteR = outBuf.getWritePointer(1);
+
+                            if (startGainL == targetGainL && startGainR == targetGainR)
                             {
-                                outWriteL[s] += chReadL[s] * sendLinear;
-                                outWriteR[s] += chReadR[s] * sendLinear;
+                                const float gL = targetGainL * switchGain;
+                                const float gR = targetGainR * switchGain;
+                                for (int s = 0; s < numSamples; ++s)
+                                {
+                                    outWriteL[s] += chReadL[s] * gL;
+                                    outWriteR[s] += chReadR[s] * gR;
+                                }
+                            }
+                            else
+                            {
+                                // Linear ramp to the new send level/pan across this block.
+                                const float stepL = (targetGainL - startGainL) / static_cast<float>(numSamples);
+                                const float stepR = (targetGainR - startGainR) / static_cast<float>(numSamples);
+                                for (int s = 0; s < numSamples; ++s)
+                                {
+                                    const float t = static_cast<float>(s + 1);
+                                    const float gL = (startGainL + stepL * t) * switchGain;
+                                    const float gR = (startGainR + stepR * t) * switchGain;
+                                    outWriteL[s] += chReadL[s] * gL;
+                                    outWriteR[s] += chReadR[s] * gR;
+                                }
                             }
                         }
                         else
                         {
-                            // Linear ramp to the new send level across this block.
-                            const float step = (sendLinear - startGain) / static_cast<float>(numSamples);
+                            const auto& chBuf = preFaderTap ? ch->getPflBuffer() : ch->getOutputBuffer();
+                            const float* chReadL = chBuf.getReadPointer(0);
+                            const float* chReadR = chBuf.getReadPointer(1);
+
+                            auto& outBuf = outBus->getBuffer();
+                            float* outWriteL = outBuf.getWritePointer(0);
+                            float* outWriteR = outBuf.getWritePointer(1);
+
+                            const float stepL = (targetGainL != startGainL)
+                                                    ? (targetGainL - startGainL) / static_cast<float>(numSamples)
+                                                    : 0.0f;
+                            const float stepR = (targetGainR != startGainR)
+                                                    ? (targetGainR - startGainR) / static_cast<float>(numSamples)
+                                                    : 0.0f;
                             for (int s = 0; s < numSamples; ++s)
                             {
-                                const float g = startGain + step * static_cast<float>(s + 1);
-                                outWriteL[s] += chReadL[s] * g;
-                                outWriteR[s] += chReadR[s] * g;
+                                const float t = static_cast<float>(s + 1);
+                                const float lGain = (stepL == 0.0f) ? targetGainL : (startGainL + stepL * t);
+                                const float rGain = (stepR == 0.0f) ? targetGainR : (startGainR + stepR * t);
+                                const float swGain = smoothing.onOffRamp.nextSample() * smoothing.preMuteRamp.nextSample();
+                                outWriteL[s] += chReadL[s] * (lGain * swGain);
+                                outWriteR[s] += chReadR[s] * (rGain * swGain);
                             }
                         }
                     }
-                }
             }
         }
     }

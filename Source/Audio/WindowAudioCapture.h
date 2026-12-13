@@ -377,6 +377,11 @@ namespace dsd
         // Enumerate running applications with top-level windows
         static std::vector<RunningAppInfo> getRunningApplications();
 
+        // App-capture rebind helpers (M1-09, B10)
+        static juce::String normalizeExeName(const juce::String& name);
+        static bool isProcessAlive(juce::uint32 pid);
+        static juce::uint32 findProcessIdByExeName(const juce::String& exeName);
+
     private:
         juce::uint32 pid{0};
         juce::String procName;

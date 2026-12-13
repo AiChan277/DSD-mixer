@@ -419,7 +419,7 @@ Send level changes and PRE/POST switches are ramped to avoid clicks. PRE/POST is
 
 **TOOLS → Output Loudness & Limiters** shows, for every output bus:
 
-- **ITU-R BS.1770-4 / EBU R128 loudness** — momentary, short-term and gated integrated LUFS and maximum true peak, with a target selector (−23 / −24 / −16 / −14 LUFS)
+- **ITU-R BS.1770-5 / EBU R128 loudness** — momentary, short-term, gated integrated LUFS, Loudness Range (LRA per EBU Tech 3342), EBU Mode states (running, paused, gated-out) and maximum true peak, with a target selector (−23 / −24 / −16 / −14 LUFS)
 - **True-peak limiter** — 4× oversampled detection, 1.5 ms look-ahead, adjustable ceiling (default −1 dBTP). It adds about 1.6 ms latency to that output only while enabled.
 
 ---

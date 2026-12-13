@@ -111,7 +111,7 @@ namespace dsd
     class PluginRackWindow : public juce::DocumentWindow
     {
     public:
-        PluginRackWindow(const juce::String& title, AudioChannel& channel);
+        PluginRackWindow(const juce::String& title, AudioChannel& channel, juce::Component* anchor = nullptr);
         ~PluginRackWindow() override = default;
 
         void closeButtonPressed() override;

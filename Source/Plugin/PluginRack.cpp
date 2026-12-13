@@ -1,4 +1,12 @@
 #include "Plugin/PluginRack.h"
+#include "UI/DSDTokens.h"
+#include "UI/WindowBounds.h"
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <thread>
 #include <chrono>
@@ -101,8 +109,8 @@ namespace dsd
         crossfadeStep = static_cast<float>(1.0 / std::max(1.0, currentSampleRate * kBypassCrossfadeSeconds));
         dipStep = static_cast<float>(1.0 / std::max(1.0, currentSampleRate * kBypassDipSeconds));
 
-        // Pre-allocate scratch buffer (up to 8 channels for stereo + sidechains / surround)
-        scratchBuffer.setSize(8, std::max(128, currentBlockSize), false, true, true);
+        // Pre-allocate scratch buffer (up to 16 channels for stereo + sidechains / surround)
+        scratchBuffer.setSize(16, std::max(128, currentBlockSize), false, true, true);
 
         for (auto& slot : slots)
         {
@@ -162,19 +170,22 @@ namespace dsd
         {
             if (neededChannels > bufferChannels)
             {
-                if (scratchBuffer.getNumChannels() < neededChannels || scratchBuffer.getNumSamples() < numSamples)
-                    scratchBuffer.setSize(std::max(8, neededChannels), std::max(currentBlockSize, numSamples), false, true, true);
+                const int safeChannels = std::min(neededChannels, scratchBuffer.getNumChannels());
+                const int safeSamples = std::min(numSamples, scratchBuffer.getNumSamples());
+                if (safeChannels <= 0 || safeSamples <= 0)
+                    return false;
 
-                for (int ch = 0; ch < bufferChannels; ++ch)
-                    scratchBuffer.copyFrom(ch, 0, buffer.getReadPointer(ch), numSamples);
-                for (int ch = bufferChannels; ch < neededChannels; ++ch)
-                    scratchBuffer.clear(ch, 0, numSamples);
+                const int copyInCh = std::min(bufferChannels, safeChannels);
+                for (int ch = 0; ch < copyInCh; ++ch)
+                    scratchBuffer.copyFrom(ch, 0, buffer.getReadPointer(ch), safeSamples);
+                for (int ch = copyInCh; ch < safeChannels; ++ch)
+                    scratchBuffer.clear(ch, 0, safeSamples);
 
-                juce::AudioBuffer<float> procBuf(scratchBuffer.getArrayOfWritePointers(), neededChannels, numSamples);
+                juce::AudioBuffer<float> procBuf(scratchBuffer.getArrayOfWritePointers(), safeChannels, safeSamples);
                 plugin->processBlock(procBuf, slotMidi);
 
-                for (int ch = 0; ch < bufferChannels; ++ch)
-                    buffer.copyFrom(ch, 0, procBuf.getReadPointer(ch), numSamples);
+                for (int ch = 0; ch < copyInCh; ++ch)
+                    buffer.copyFrom(ch, 0, procBuf.getReadPointer(ch), safeSamples);
             }
             else
             {
@@ -645,18 +656,41 @@ namespace dsd
     class PluginEditorWindow : public juce::DocumentWindow
     {
     public:
-        PluginEditorWindow(const juce::String& title, juce::AudioProcessorEditor* editor)
-            : DocumentWindow(title, juce::Colour(0xff181a1f), DocumentWindow::closeButton, true)
+        PluginEditorWindow(const juce::String& title,
+                           juce::AudioProcessorEditor* editor,
+                           uint64_t ownerWindowHandle,
+                           const juce::Rectangle<int>& preferredBounds)
+            : DocumentWindow(title, tokens::colour(tokens::legacy::editor_window_bg), DocumentWindow::closeButton, true)
         {
             setUsingNativeTitleBar(true);
             setContentOwned(editor, true);
             setResizable(editor->isResizable(), false);
 
-            const int w = std::max(240, editor->getWidth());
-            const int h = std::max(180, editor->getHeight());
-            centreWithSize(w, h);
+            const int w = preferredBounds.getWidth() > 0 ? std::max(240, preferredBounds.getWidth())
+                                                         : std::max(240, editor->getWidth());
+            const int h = preferredBounds.getHeight() > 0 ? std::max(180, preferredBounds.getHeight())
+                                                          : std::max(180, editor->getHeight());
+            setSize(w, h);
             toFront(true);
             setVisible(true);
+
+#if JUCE_WINDOWS
+            if (ownerWindowHandle != 0)
+            {
+                if (auto* hwnd = static_cast<HWND>(getWindowHandle()))
+                {
+                    auto* ownerHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(ownerWindowHandle));
+                    if (IsWindow(ownerHwnd))
+                        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerHwnd));
+                }
+            }
+#else
+            juce::ignoreUnused(ownerWindowHandle);
+#endif
+
+            if (!preferredBounds.isEmpty())
+                setTopLeftPosition(preferredBounds.getX(), preferredBounds.getY());
+            WindowBounds::clampWindowToAnchorMonitor(*this, juce::TopLevelWindow::getActiveTopLevelWindow(), w, h);
         }
 
         void closeButtonPressed() override
@@ -672,10 +706,20 @@ namespace dsd
         if (index < 0 || index >= static_cast<int>(slots.size()) || slots[index] == nullptr)
             return;
 
-        openPluginEditorById(slots[index]->instanceId);
+        openPluginEditorByIdLocked(slots[index]->instanceId, 0, {});
     }
 
-    void PluginRack::openPluginEditorById(PluginInstanceID id)
+    void PluginRack::openPluginEditorById(PluginInstanceID id,
+                                          uint64_t ownerWindowHandle,
+                                          const juce::Rectangle<int>& preferredBounds)
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        openPluginEditorByIdLocked(id, ownerWindowHandle, preferredBounds);
+    }
+
+    void PluginRack::openPluginEditorByIdLocked(PluginInstanceID id,
+                                                uint64_t ownerWindowHandle,
+                                                const juce::Rectangle<int>& preferredBounds)
     {
         PluginSlot* targetSlot = nullptr;
         for (auto& slot : slots)
@@ -692,6 +736,25 @@ namespace dsd
 
         if (targetSlot->activeEditorWindow != nullptr)
         {
+#if JUCE_WINDOWS
+            if (ownerWindowHandle != 0)
+            {
+                if (auto* hwnd = static_cast<HWND>(targetSlot->activeEditorWindow->getWindowHandle()))
+                {
+                    auto* ownerHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(ownerWindowHandle));
+                    if (IsWindow(ownerHwnd))
+                        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerHwnd));
+                }
+            }
+#endif
+            if (!preferredBounds.isEmpty())
+            {
+                targetSlot->activeEditorWindow->setTopLeftPosition(preferredBounds.getX(), preferredBounds.getY());
+                WindowBounds::clampWindowToAnchorMonitor(*targetSlot->activeEditorWindow,
+                                                         juce::TopLevelWindow::getActiveTopLevelWindow(),
+                                                         targetSlot->activeEditorWindow->getWidth(),
+                                                         targetSlot->activeEditorWindow->getHeight());
+            }
             targetSlot->activeEditorWindow->toFront(true);
             targetSlot->activeEditorWindow->grabKeyboardFocus();
             return;
@@ -700,7 +763,7 @@ namespace dsd
         auto* editor = targetSlot->instance->createEditorIfNeeded();
         if (editor != nullptr)
         {
-            auto* window = new PluginEditorWindow(targetSlot->name, editor);
+            auto* window = new PluginEditorWindow(targetSlot->name, editor, ownerWindowHandle, preferredBounds);
             targetSlot->activeEditorWindow = window;
         }
     }
@@ -720,5 +783,114 @@ namespace dsd
                 break;
             }
         }
+    }
+
+    void PluginRack::closeAllPluginEditors()
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (auto& slot : slots)
+        {
+            if (slot != nullptr && slot->activeEditorWindow != nullptr)
+            {
+                slot->activeEditorWindow->setVisible(false);
+                delete slot->activeEditorWindow.getComponent();
+            }
+        }
+    }
+
+    bool PluginRack::hasOpenPluginEditorById(PluginInstanceID id) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (const auto& slot : slots)
+        {
+            if (slot != nullptr && slot->instanceId == id)
+                return slot->activeEditorWindow != nullptr;
+        }
+        return false;
+    }
+
+    bool PluginRack::togglePluginAb(int index, std::optional<bool> setSlotB)
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        if (index < 0 || index >= static_cast<int>(slots.size()))
+            return false;
+        auto* slot = slots[static_cast<size_t>(index)].get();
+        if (slot == nullptr || slot->instance == nullptr)
+            return false;
+
+        const bool nextB = setSlotB.has_value() ? *setSlotB : !slot->activeSlotB;
+        if (nextB == slot->activeSlotB)
+            return true;
+
+        juce::MemoryBlock currentBytes;
+        try { slot->instance->getStateInformation(currentBytes); } catch (...) {}
+        if (slot->activeSlotB)
+            slot->stateB = currentBytes;
+        else
+            slot->stateA = currentBytes;
+
+        juce::MemoryBlock& target = nextB ? slot->stateB : slot->stateA;
+        if (target.getSize() == 0)
+            target = currentBytes; // Initialize other bank cleanly with active state on first toggle
+        else if (target.getData() != nullptr)
+        {
+            try { slot->instance->setStateInformation(target.getData(), static_cast<int>(target.getSize())); } catch (...) {}
+        }
+
+        slot->activeSlotB = nextB;
+        return true;
+    }
+
+    bool PluginRack::isPluginSlotB(int index) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        if (index < 0 || index >= static_cast<int>(slots.size()))
+            return false;
+        const auto* slot = slots[static_cast<size_t>(index)].get();
+        return (slot != nullptr) && slot->activeSlotB;
+    }
+
+    void PluginRack::captureAllSlotStates(std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& outStates) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        outStates.clear();
+        for (const auto& slot : slots)
+        {
+            if (slot != nullptr && slot->instance != nullptr)
+            {
+                juce::MemoryBlock mb;
+                try { slot->instance->getStateInformation(mb); } catch (...) {}
+                outStates.emplace_back(slot->instanceId, std::move(mb));
+            }
+        }
+    }
+
+    void PluginRack::restoreAllSlotStates(const std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& states)
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (const auto& [instId, mb] : states)
+        {
+            if (mb.getSize() == 0)
+                continue;
+            for (auto& slot : slots)
+            {
+                if (slot != nullptr && slot->instance != nullptr && slot->instanceId == instId)
+                {
+                    try { slot->instance->setStateInformation(mb.getData(), static_cast<int>(mb.getSize())); } catch (...) {}
+                    break;
+                }
+            }
+        }
+    }
+
+    void* PluginRack::getOpenPluginEditorNativeHandleById(PluginInstanceID id) const
+    {
+        std::lock_guard<std::mutex> lock(rackMutex);
+        for (const auto& slot : slots)
+        {
+            if (slot != nullptr && slot->instanceId == id && slot->activeEditorWindow != nullptr)
+                return slot->activeEditorWindow->getWindowHandle();
+        }
+        return nullptr;
     }
 } // namespace dsd

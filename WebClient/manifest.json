@@ -1,17 +1,10 @@
 {
-  "name": "DSD Control Surface",
+  "name": "DSD Mixer Remote Control",
   "short_name": "DSD Remote",
-  "description": "Touchscreen Remote Control Surface for DSD Audio Mixer",
+  "description": "Tablet and deck web remote control surface for DSD Mixer over DSDCP v2",
   "start_url": "./index.html",
   "display": "standalone",
   "orientation": "landscape",
-  "background_color": "#000000",
-  "theme_color": "#000000",
-  "icons": [
-    {
-      "src": "icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png"
-    }
-  ]
+  "background_color": "#121417",
+  "theme_color": "#121417"
 }

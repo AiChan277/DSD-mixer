@@ -22,21 +22,36 @@ namespace dsd
         }
     };
 
+    class ParamStore;
+
     class ChannelStrip : public juce::Component
     {
     public:
-        ChannelStrip(AudioChannel& channel, juce::AudioDeviceManager& deviceManager);
+        ChannelStrip(AudioChannel& channel, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore = nullptr);
         ~ChannelStrip() override;
+        void setParamStore(ParamStore* store) noexcept { paramStoreRef = store; }
         void updateMeterFromAudio();
         void refreshDeviceList();
         void updateUIFromChannel();
+        void selectInputSourceById(int itemId);
+        FaderComponent& getFader() noexcept { return fader; }
+        DSDKnob& getGainKnob() noexcept { return gainKnob; }
+        DSDKnob& getPanKnob() noexcept { return panKnob; }
+        MeterComponent& getTopMeter() noexcept { return topMeter; }
+        juce::Label& getPreGainReadoutLabel() noexcept { return preGainDbfsReadout; }
         void resized() override;
         void paint(juce::Graphics& g) override;
+        juce::String dumpGeometryToml() const;
 
     private:
         AudioChannel&             channelRef;
         juce::AudioDeviceManager& devMgrRef;
+        ParamStore*               paramStoreRef{nullptr};
         DynamicComboBox           inputDeviceSelector;
+
+        void writeFloatParam(const char* suffix, float value) noexcept;
+        void writeBoolParam(const char* suffix, bool value) noexcept;
+        void writeStringParam(const char* suffix, const std::string& value);
 
         // ── OLED display area ──────────────────────────────────
         juce::Rectangle<float>    oledBounds;

@@ -47,6 +47,15 @@ namespace dsd
         }
     }
 
+    void ChannelManager::reclaimRetiredSources()
+    {
+        for (auto& ch : channels)
+        {
+            if (ch != nullptr)
+                ch->reclaimRetiredSources();
+        }
+    }
+
     void ChannelManager::processChannels(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
     {
         for (auto& ch : channels)
@@ -95,6 +104,16 @@ namespace dsd
         for (const auto& ch : channels)
         {
             if (ch != nullptr && ch->getPfl())
+                return true;
+        }
+        return false;
+    }
+
+    bool ChannelManager::hasAnyAflChannel() const noexcept
+    {
+        for (const auto& ch : channels)
+        {
+            if (ch != nullptr && ch->getAfl())
                 return true;
         }
         return false;

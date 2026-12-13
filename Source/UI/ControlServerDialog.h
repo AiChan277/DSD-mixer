@@ -32,8 +32,24 @@ namespace dsd
 
         // Network Information
         juce::Label networkSectionLabel;
+        juce::Label bindLabel;
+        juce::ComboBox bindInterfaceCombo;
         juce::Label ipAddressesLabel;
         juce::Label instructionLabel;
+
+        // QR Code Pairing Preview (CTRL SEC-3)
+        class QrCodePreview final : public juce::Component
+        {
+        public:
+            void setPayload(const juce::String& payload);
+            void paint(juce::Graphics& g) override;
+
+        private:
+            juce::String currentPayload;
+            int qrSize { 0 };
+            std::vector<uint8_t> modules;
+        };
+        QrCodePreview qrPreview;
 
         // PIN Code Pairing
         juce::Label pinSectionLabel;
@@ -42,9 +58,11 @@ namespace dsd
         juce::TextEditor customPinEditor;
         juce::TextButton setPinBtn{"SET PIN"};
 
-        // Connected Devices List
+        // Connected Devices List & Failed Auth Security Log
         juce::Label clientsSectionLabel;
         juce::Label noClientsLabel;
+        juce::Label failedAuthSectionLabel;
+        juce::Label failedAuthLogLabel;
 
         struct ClientRow
         {
@@ -55,9 +73,12 @@ namespace dsd
         };
 
         std::vector<ClientRow> clientRows;
+        std::vector<std::string> comboBindHosts;
         juce::Component clientsContainer;
         juce::Viewport clientsViewport;
 
+        void populateBindInterfaces();
+        void applyBindInterface();
         void updateStatusUI();
         void updateClientsList();
         void generateNewRandomPin();

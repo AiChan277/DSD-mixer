@@ -19,5 +19,9 @@ namespace dsd
         static bool loadSessionFromFile(const juce::File& file,
                                         AudioEngine& engine,
                                         AudioDeviceManager& devManager);
+
+        static juce::StringArray getLastMigrationWarnings();
+        static void clearMigrationWarnings();
+        static void recordMigrationWarning(const juce::String& message);
     };
 } // namespace dsd

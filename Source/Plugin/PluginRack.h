@@ -19,6 +19,9 @@ namespace dsd
         juce::String name;
         std::atomic<bool> bypassed{false};
         std::atomic<int> latencySamples{0};
+        bool activeSlotB{false};
+        juce::MemoryBlock stateA;
+        juce::MemoryBlock stateB;
         juce::Component::SafePointer<juce::DocumentWindow> activeEditorWindow;
 
         // ---- Audio-thread-owned bypass transition state (never touched by UI) ----
@@ -74,6 +77,12 @@ namespace dsd
         bool isBypassed(int index) const;
         bool isBypassedById(PluginInstanceID id) const;
 
+        // Per-plugin A/B state toggle (SPEC_BROADCAST 10, M6-08)
+        bool togglePluginAb(int index, std::optional<bool> setSlotB = std::nullopt);
+        bool isPluginSlotB(int index) const;
+        void captureAllSlotStates(std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& outStates) const;
+        void restoreAllSlotStates(const std::vector<std::pair<PluginInstanceID, juce::MemoryBlock>>& states);
+
         // Latency
         int getTotalLatencySamples() const noexcept;
 
@@ -92,10 +101,18 @@ namespace dsd
 
         // Editor GUI
         void openPluginEditor(int index);
-        void openPluginEditorById(PluginInstanceID id);
+        void openPluginEditorById(PluginInstanceID id,
+                                  uint64_t ownerWindowHandle = 0,
+                                  const juce::Rectangle<int>& preferredBounds = {});
         void closePluginEditorById(PluginInstanceID id);
+        void closeAllPluginEditors();
+        bool hasOpenPluginEditorById(PluginInstanceID id) const;
+        void* getOpenPluginEditorNativeHandleById(PluginInstanceID id) const;
 
     private:
+        void openPluginEditorByIdLocked(PluginInstanceID id,
+                                        uint64_t ownerWindowHandle,
+                                        const juce::Rectangle<int>& preferredBounds);
         // Immutable list the audio thread walks. A new list is published on every
         // structural change; the previous one is freed only after the audio thread
         // has left any processBlock() pass that may have loaded it.

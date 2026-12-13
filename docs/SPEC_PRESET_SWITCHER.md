@@ -45,8 +45,13 @@ Third-party plugin state: stored as the plugin's state chunk. On recall, the def
 the engine then keeps a second instance and crossfades over the transition (doubles CPU and memory
 for that plugin). Owner decision D-3 in STATUS may change the default.
 
-Presets live in the session. A global library (`%APPDATA%\DSDMixer\presets\`) holds presets the
-user marks "available in all sessions", plus the four modes.
+Preserves the four built-in modes (`mode.singing`, `mode.chat`, `mode.narrator`, `mode.radio`) in the
+global library (`%APPDATA%\DSDMixer\presets\<id>.json`), generated on first start. Session-scoped
+presets, channel roles (`main_mic`, `music`, `guest`, `game`), active preset metadata, and
+recall-safe flags live in the Schema 2 `.dsd` session under `presets`, `channelRoles`,
+`recallSafe`, and `activePresetId`. On first startup when `%APPDATA%\DSDMixer\scenes.json` exists
+and `scenes.v1.json` does not, all used slots are migrated via `SessionMigrator` into individual
+presets in `%APPDATA%\DSDMixer\presets\` after backing up `scenes.v1.json`.
 
 ## 4. Scope
 

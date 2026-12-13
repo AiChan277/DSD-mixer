@@ -78,7 +78,7 @@ namespace dsd
         }
     }
 
-    void MeterComponent::drawHorizontalSegmentedBar(juce::Graphics& g, const juce::Rectangle<float>& bounds, float peak, float hold)
+    void MeterComponent::drawHorizontalSegmentedBar(juce::Graphics& g, const juce::Rectangle<float>& bounds, float peak, float hold, bool clipped)
     {
         const int numSegs = 26;
         const float gap = 1.0f;
@@ -116,11 +116,17 @@ namespace dsd
 
             const bool isLit = (segProp <= peakProp + (0.5f / numSegs));
             const bool isHold = (std::abs(segProp - holdProp) < (0.6f / numSegs)) && (holdProp > 0.05f);
+            const bool isClipSeg = clipped && (i == numSegs - 1);
 
             const float x = bounds.getX() + i * (segW + gap);
             auto segRect = juce::Rectangle<float>(x, segY, segW, segHeight);
 
-            if (isLit)
+            if (isClipSeg)
+            {
+                g.setColour(juce::Colour(0xffFF1744));
+                g.fillRoundedRectangle(segRect, 0.5f);
+            }
+            else if (isLit)
             {
                 g.setColour(litColour);
                 g.fillRoundedRectangle(segRect, 0.5f);
@@ -172,7 +178,7 @@ namespace dsd
         {
             float peak = isStereo ? std::max(currentPeakL, currentPeakR) : currentPeakL;
             float hold = isStereo ? std::max(currentHoldL, currentHoldR) : currentHoldL;
-            drawHorizontalSegmentedBar(g, bounds, peak, hold);
+            drawHorizontalSegmentedBar(g, bounds, peak, hold, isClipped);
             return;
         }
 

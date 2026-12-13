@@ -24,7 +24,7 @@ ARCHITECTURE section 4.
 | CP-2 | Commands are parsed and validated on the protocol's network thread and enqueued directly to the engine; never through the message thread (fixes COMPATIBILITY B9). |
 | CP-3 | Every command carries or is given a sequence number and a source tag; acknowledgements quote both. |
 | CP-4 | Every server is off by default except DSDCP on the interface chosen in setup; each server shows its state in the status bar and the tray tooltip. |
-| CP-5 | All parsers are fuzzed (task M3-08) and reject oversize messages (DSDCP 64 KiB, OSC 8 KiB). |
+| CP-5 | All parsers are fuzzed (task M3-08) and reject oversize or over-nested messages (DSDCP 64 KiB and JSON nesting depth > 64; OSC / SLIP 8 KiB and bundle depth > 8). |
 
 ## 3. Parameter id grammar
 
@@ -70,30 +70,37 @@ to v2 internally. v1 is removed only by an owner decision.
 
 Responses: `{ "type": "response", "seq": 1842, "ok": true, "appliedAtSample": 912384, "latencyMs": 4.1 }`
 or `{ "type": "error", "seq": 1842, "code": 4001, "message": "..." }`. Error codes keep the v1 table
-and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`.
+and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`, 5010 `NotImplemented` (naming the owning task for deferred M6/M7 paths).
 
 ### 4.4 Methods
 
 | Method | Params | Notes |
 |---|---|---|
 | `param.set` | `id`, `value`, optional `rampMs` | any store parameter allowed by the role |
-| `param.setMany` | list of `{id, value}`, optional `rampMs` | applied in one block |
-| `param.get` | `id` or glob (`ch.3.*`) | |
-| `param.safe` | `id` or `ch.N`, `safe` | recall-safe (SPEC_PRESET 5) |
-| `preset.list` | | ids, names, scope, active, modified |
+| `param.setMany` | `items` (list of `{id, value}`), optional `rampMs` | applied atomically in one block |
+| `param.get` | `id` or glob (`ch.3.*`) | returns matching key/value map in `result.values` |
+| `param.safe` | `id` (`<param>` or `ch.N`), `safe` | recall-safe (SPEC_PRESET 5) |
+| `preset.list` | | `result.presets` with ids, names, scope, active, modified |
 | `preset.recall` | `id` or `name`, optional `transitionMs` | acknowledgement carries `recallMs`, `budgetExceeded` |
-| `preset.store` | `id` or `name`, optional `scope` | role `control` |
-| `preset.delete` | `id` | role `control` |
-| `source.list`, `source.assign` | `ch`, source descriptor | sources: device pair, app (exe name), player, generator, virtual endpoint |
-| `plugin.list`, `plugin.bypass`, `plugin.param` | `ch`, slot, index | |
-| `route.set` | `from`, `to`, `enabled`, `level`, `pre`, `pan` | replaces v1 `route.*` |
-| `loudness.reset`, `loudness.target` | bus, target | |
-| `limiter.set` | bus, `enabled`, `ceiling` | |
-| `duck.rule.set` | rule fields of SPEC_BROADCAST 12 | |
-| `rec.start`, `rec.stop`, `rec.marker` | optional label | SPEC_BROADCAST 9 |
-| `delay.dump`, `delay.set` | bus, seconds | SPEC_BROADCAST 7 |
-| `talkback.set` | `on`, destination | |
-| `surface.lock` | `locked` | SPEC_BROADCAST 10 |
+| `preset.store` | `id` or `name`, optional `scope`, `fadeMs`, `globalLibrary` | role `control` |
+| `preset.delete` | `id` | role `control` (`4090` if built-in mode) |
+| `source.list`, `source.assign` | `ch` (1-based), `source` descriptor | sources: device pair (`device`), app (`app` / exe name), generator (`sine`/`noise`), `none`; `player` -> `5010` (`M7-06`), `virtual` -> `5010` (`M9-01`) |
+| `plugin.list`, `plugin.bypass`, `plugin.param` | `ch` (1-based), `slot` (1-based), `index`, `bypassed`/`value` | |
+| `route.set` | `from` (`ch.N` or N), `to` (`out.M` or M), optional `enabled`, `level`, `pre`, `pan` | replaces v1 `route.*` |
+| `loudness.reset`, `loudness.target`, `loudness.control` | `bus` (`out.M`, `master`, `mtx.M`, `ch.N`), `target` (LUFS), `action` (`start`\|`pause`\|`reset`), optional `scale` (`plus9`\|`plus18`) & `relative` (`bool`) | resets, sets target, or controls EBU Mode gate/pause/scale (`SPEC_BROADCAST 3`); `"loudness"` events include `lraLu` and `gateState` |
+| `limiter.set` | `bus` (`out.M`, `master`, `mtx.M`), optional `enabled`, `ceiling`, `release` | updates bus true-peak limiter |
+| `meter.mode.set` | optional `target` (`global`\|`ch.N`\|`out.M`\|`master`\|`grp.G`\|`aux.A`\|`mtx.X`\|`mon`), `mode` (`sample_peak`\|`true_peak`\|`ppm_ebu`\|`ppm_nordic`\|`ppm_bbc`\|`vu`\|`k_12`\|`k_14`\|`k_20`\|`inherit`), optional `vuRefDbfs` (`-24..-12`) | sets global or per-bus meter ballistics and VU reference level (`SPEC_BROADCAST 4.3`) |
+| `mixminus.set` | `ch` (`1..N` or `ch.N`), optional `guest`, `music`, `excludeMusic`, `sourceBus` (`master`\|`aux.A`\|`grp.G`), `output` (`none`\|`out.M`\|`1..8`), `level`, `mute`, `talkback` | configures per-channel Mix-Minus (N-1) return (`SPEC_BROADCAST 5`) |
+| `duck.rule.set` | `rule` (1..4) and fields of SPEC_BROADCAST 12 (`enabled`, `trigger` [idx \| `"ch.N"` \| channel name], `useVad` / `triggerMode` [`"vad"` \| `"level"`], `targetMask`/`targets` [1-based ints, `"ch.N"`, or channel names], `thresholdDb`, `depthDb`, `attackMs`, `holdMs`, `releaseMs`) | updates auto-ducker rule cleanly via atomic `SnapshotEngine` batch; telemetry exposes per-target `gainReductionDb` in `system`/`system.info` `"ducking"` array and `TelemetryShm` |
+| `rec.start`, `rec.stop`, `rec.marker` | `rec.start`: optional `path`, `format` (`float32`\|`pcm24`), `tracks`, `replayEnabled`, `replaySeconds` (`30..600`), `saveReplay`; `rec.marker`: optional `label`, `source` | SPEC_BROADCAST 9 (multitrack BWF/RF64 recorder & RAM replay buffer; emits `"rec"` event with file/csv/markers) |
+| `delay.dump`, `delay.set` | bus (`stream` / `mtx.1`..`mtx.8`), seconds (`0..30`), dumpSeconds (`0.5..30`) | SPEC_BROADCAST 7 (broadcast delay configuration & click-free dump; returns `{ bus, targetSec, currentSec, dumpSec, catchingUp }`) |
+| `talkback.set` | `on` (`bool`), optional `destination` (`guests`\|`all`\|`guest.N`\|`aux.M`\|`record`\|`none`), `latch`, `levelDb`, `micCh` | sets talkback routing, auto-dims Monitor by `mon.dim_db` (`SPEC_BROADCAST 6`) |
+| `monitor.set` | optional `source` (`master`\|`mtx.M`\|`aux.M`\|`ext`), `levelDb`, `dim`, `dimDb`, `mute`, `mono`, `phaseCheck`, `pflLevelDb`, `pflDim`, `limiterEnabled`, `limiterCeilingDb`, `sipAllowed` | configures Broadcast Monitor section & D6 SIP guard (`SPEC_BROADCAST 6`) |
+| `oscillator.set` | `mode` (`off`\|`sine`\|`pink`\|`slate`), optional `freqHz`, `levelDb` (`-18` dBFS default), `dest` (`monitor`\|`master`\|`all`), `slate` (`bool`) | configures 1 kHz sine, pink noise, or 10 s slate to record outputs (`SPEC_BROADCAST 6`) |
+| `surface.lock` | `locked` (`bool`) | SPEC_BROADCAST 10 (enables/clears Surface Lock; when locked, blocked writes fail with `4230 SurfaceLocked` outside the presets/mute/talkback/delay.dump/unlock/read-only allowlist) |
+| `history.undo`, `history.redo` | (none) | SPEC_BROADCAST 10 (steps 200-entry gesture-grouped Undo/Redo stack covering param writes and preset recalls; returns `{ applied, label, canUndo, canRedo, undoCount, redoCount }`) |
+| `channel.ab` | `ch` (`1..N` or `ch.N`), optional `bank` (`a`\|`b`\|`toggle`) | SPEC_BROADCAST 10 (switches per-channel processing A/B bank; returns `{ ch, bank }`) |
+| `plugin.ab` | `ch` (`1..N` or `ch.N`), `slot` (`1..M`), optional `bank` (`a`\|`b`\|`toggle`) | SPEC_BROADCAST 10 (switches per-plugin A/B state bank; returns `{ ch, slot, bank }`) |
 | `sync.request` | | full state |
 | `system.info` | | version, sample rate, block, latency per path (ARCHITECTURE 9.2) |
 
@@ -103,28 +110,49 @@ and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`
 30 Hz), `loudness`, `preset`, `alarm`, `rec`, `system`. Each event carries the source tag of the
 change so a client can ignore its own echoes.
 
+- `alarm` event payload (`M6-06`): `{ active, activeAlarms: ["dead_air" | "overload" | "loudness" | "device_lost" | "xrun_burst" | "remote_intrusion" | "disk_slow"], transitions: [{ kind, active, message, timestampMs }], beepEnabled }`. `system` events and `system.info` responses also include `activeAlarms` and `alarmLog`.
+- `rec` event payload (`M6-07`): `{ recording, replayEnabled, replaySeconds, replayBufferedFrames, diskSlowAlarm, format, framesWritten, ringOverruns, isRf64, wavPath, csvPath, markerCount, lastMarker }`.
+
 ### 4.6 System telemetry
 
-`system` events every second: sample rate, block size, DSP load, xrun count, latency per path, recall
-histogram p50/p99 since start, connected clients, server states.
+`system` events every second and `system.info` responses include: sample rate, block size, DSP load, xrun count, latency per path (`latency`), recall and command latency histograms (`recallHistogram`, `commandHistogram`, each carrying `count`, `p50Ms`, `p99Ms`, `maxMs`, `upperEdgesMs` in milliseconds, and `buckets` counts since start), connected clients, and server states.
+
+Per ARCHITECTURE section 9.2, the `latency` object reports both in samples and ms for the active headline path plus an array `paths` of active signal paths:
+- `deviceInputSamples` / `deviceInputMs`: primary or secondary capture device buffer/stream latency
+- `captureFifoSamples` / `captureFifoMs`: secondary-device adaptive FIFO or app-capture ring fill
+- `dspBlockSamples` / `dspBlockMs`: engine processing block size
+- `pluginLatencySamples` / `pluginLatencyMs`: channel insert plugin chain latency
+- `pluginPdcSamples` / `pluginPdcMs`: applied plugin delay compensation
+- `limiterLookAheadSamples` / `limiterLookAheadMs`: bus/output true-peak limiter look-ahead
+- `outputFifoSamples` / `outputFifoMs`: secondary-device output FIFO fill
+- `deviceOutputSamples` / `deviceOutputMs`: primary or secondary output device latency
+- `userDelaySamples` / `userDelayMs`: per-channel lip-sync delay when non-zero
+- `outputEstimatedMs`: total estimated path latency in ms (representative worst-case active path, fixing v1.2 B11)
+- `totalInputToOutputSamples` / `totalInputToOutputMs`: sum of the path stages above
+- `paths`: array of per-path objects (`channel`, `output`, `totalSamples`, `totalMs`, and the per-stage sample counts)
 
 ### 4.7 Local UI link (ADR-0010)
 
 The Rust UI process speaks DSDCP v2 over the named pipe of ARCHITECTURE 12.2, with the same envelope
 and methods as WebSocket clients, plus:
 
-| Method | Purpose |
-|---|---|
-| `hello` | protocol version, UI build id; answered with engine version and a full state dump |
-| `ui.layout.get` / `ui.layout.set` | strip order, bank, panel layout persisted by the engine in the session |
-| `plugin.editor.open` / `plugin.editor.close` | open a plugin editor owned by the given window handle (ARCHITECTURE 12.5) |
-| `engine.quit` | save and shut down both processes |
-| `telemetry.map` | name and format version of the shared-memory telemetry section |
+| Method | Request Params | Response Result (`ok: true, result: ...`) | Purpose |
+|---|---|---|---|
+| `hello` | `protocol: "DSDCP"`, `version: 2`, `client: { name, type, buildId? }` | `welcome` followed immediately by `sync` | Handshake and initial full state dump |
+| `ui.layout.get` | (none) | `{ "layout": <object> }` | Read strip order, bank, panel layout stored in the session |
+| `ui.layout.set` | `{ "layout": <object> }` | `{ "layout": <object> }` | Persist UI layout in the engine session |
+| `plugin.editor.open` | `{ "ch": <1..N>, "slot": <1..M>, "ownerHwnd"?: <uint64>, "bounds"?: { "x", "y", "width", "height" } }` | `{ "opened": true, ... }` | Open a third-party plugin editor owned by the UI window (ARCHITECTURE 12.5); returns `4004` for built-in processors |
+| `plugin.editor.close` | `{ "ch": <1..N>, "slot": <1..M> }` | `{ "closed": true }` | Close the plugin slot editor window |
+| `engine.quit` | (none) | `{ "quitting": true }` | Save and shut down both processes |
+| `telemetry.map` | (none) | `{ "name": "Local\\DSDMixer-telemetry-<sessionId>", "version": 1, "sizeBytes": <int>, "channelSlots": 32, "busSlots": 22, "outputSlots": 8, "loudnessSlots": 10 }` | Named section and format version (`DSD_TELEMETRY_SHM_VERSION`) for shared-memory metering |
 
-Pipe framing: 4-byte little-endian length, then the UTF-8 JSON message; maximum message 1 MiB. Role
-`admin` is implied (the pipe ACL authenticates the user). Error code 4031 "UI already connected",
-4032 "protocol version mismatch". Meter data never travels over the pipe; the `meter` topic of 4.5 is
-for network clients only.
+Pipe framing: 4-byte little-endian unsigned length (`1 <= len <= 1048576`, maximum message 1 MiB),
+then the UTF-8 JSON message; zero-length or oversized frames fail with error `4003` and close the
+offending connection. Role `admin` is implied (the Win32 pipe DACL admits only the current user SID).
+Error code `4031` `"UI already connected"` refuses a second concurrent client without disturbing the
+active UI session; `4032` `"protocol version mismatch"` refuses any `hello` whose protocol is not
+`"DSDCP"` or whose major version is not `2`. Meter data never travels over the pipe; the `meter`
+topic of 4.5 is for network clients only.
 
 ## 5. OSC
 

@@ -193,7 +193,13 @@ namespace dsd
             p.enable = std::make_unique<juce::ToggleButton>("Rule " + juce::String(ri + 1));
             p.enable->setColour(juce::ToggleButton::textColourId, DSDLookAndFeel::getTextPrimary());
             p.enable->setColour(juce::ToggleButton::tickColourId, DSDLookAndFeel::getAccentGreen());
-            p.enable->onClick = [&rule, btn = p.enable.get()]() { rule.enabled.store(btn->getToggleState()); };
+            p.enable->onClick = [this, ri, &rule, btn = p.enable.get()]()
+            {
+                const bool v = btn->getToggleState();
+                const std::string id = "sys.duck." + std::to_string(ri + 1) + ".enabled";
+                if (!engineRef.getParamStore().setBoolById(id, v, ParamWriteSource::UI))
+                    rule.enabled.store(v);
+            };
             addAndMakeVisible(*p.enable);
 
             p.trigger = std::make_unique<juce::ComboBox>();
@@ -203,7 +209,13 @@ namespace dsd
                 const auto* ch = chMgr.getChannel(c);
                 p.trigger->addItem(juce::String::formatted("CH%02d  ", c + 1) + (ch ? juce::String(ch->getName()) : juce::String()), c + 2);
             }
-            p.trigger->onChange = [&rule, box = p.trigger.get()]() { rule.triggerChannel.store(box->getSelectedId() - 2); };
+            p.trigger->onChange = [this, ri, &rule, box = p.trigger.get()]()
+            {
+                const int trig = box->getSelectedId() - 2;
+                const std::string id = "sys.duck." + std::to_string(ri + 1) + ".trigger";
+                if (!engineRef.getParamStore().setIntById(id, trig, ParamWriteSource::UI))
+                    rule.triggerChannel.store(trig);
+            };
             addAndMakeVisible(*p.trigger);
 
             for (int c = 0; c < 16; ++c)
@@ -212,26 +224,53 @@ namespace dsd
                 styleButton(*t);
                 t->setClickingTogglesState(true);
                 t->setTooltip("Duck channel " + juce::String(c + 1));
-                t->onClick = [&rule, c, btn = t.get()]()
+                t->onClick = [this, ri, &rule, c, btn = t.get()]()
                 {
                     uint32_t m = rule.targetMask.load();
                     m = btn->getToggleState() ? (m | (1u << c)) : (m & ~(1u << c));
-                    rule.targetMask.store(m);
+                    const std::string id = "sys.duck." + std::to_string(ri + 1) + ".target_mask";
+                    if (!engineRef.getParamStore().setIntById(id, static_cast<int>(m), ParamWriteSource::UI))
+                        rule.targetMask.store(m);
                 };
                 addAndMakeVisible(*t);
                 p.targets[static_cast<size_t>(c)] = std::move(t);
             }
 
             p.threshold = makeSlider(-60.0, 0.0, 0.5, rule.thresholdDb.load(), " dB");
-            p.threshold->onValueChange = [&rule, s = p.threshold.get()]() { rule.thresholdDb.store(static_cast<float>(s->getValue())); };
+            p.threshold->onValueChange = [this, ri, &rule, s = p.threshold.get()]()
+            {
+                const float v = static_cast<float>(s->getValue());
+                if (!engineRef.getParamStore().setFloatById("sys.duck." + std::to_string(ri + 1) + ".threshold", v, ParamWriteSource::UI))
+                    rule.thresholdDb.store(v);
+            };
             p.depth = makeSlider(-40.0, 0.0, 0.5, rule.depthDb.load(), " dB");
-            p.depth->onValueChange = [&rule, s = p.depth.get()]() { rule.depthDb.store(static_cast<float>(s->getValue())); };
+            p.depth->onValueChange = [this, ri, &rule, s = p.depth.get()]()
+            {
+                const float v = static_cast<float>(s->getValue());
+                if (!engineRef.getParamStore().setFloatById("sys.duck." + std::to_string(ri + 1) + ".depth", v, ParamWriteSource::UI))
+                    rule.depthDb.store(v);
+            };
             p.attack = makeSlider(1.0, 200.0, 1.0, rule.attackMs.load(), " ms");
-            p.attack->onValueChange = [&rule, s = p.attack.get()]() { rule.attackMs.store(static_cast<float>(s->getValue())); };
+            p.attack->onValueChange = [this, ri, &rule, s = p.attack.get()]()
+            {
+                const float v = static_cast<float>(s->getValue());
+                if (!engineRef.getParamStore().setFloatById("sys.duck." + std::to_string(ri + 1) + ".attack", v, ParamWriteSource::UI))
+                    rule.attackMs.store(v);
+            };
             p.hold = makeSlider(0.0, 2000.0, 10.0, rule.holdMs.load(), " ms");
-            p.hold->onValueChange = [&rule, s = p.hold.get()]() { rule.holdMs.store(static_cast<float>(s->getValue())); };
+            p.hold->onValueChange = [this, ri, &rule, s = p.hold.get()]()
+            {
+                const float v = static_cast<float>(s->getValue());
+                if (!engineRef.getParamStore().setFloatById("sys.duck." + std::to_string(ri + 1) + ".hold", v, ParamWriteSource::UI))
+                    rule.holdMs.store(v);
+            };
             p.release = makeSlider(20.0, 3000.0, 10.0, rule.releaseMs.load(), " ms");
-            p.release->onValueChange = [&rule, s = p.release.get()]() { rule.releaseMs.store(static_cast<float>(s->getValue())); };
+            p.release->onValueChange = [this, ri, &rule, s = p.release.get()]()
+            {
+                const float v = static_cast<float>(s->getValue());
+                if (!engineRef.getParamStore().setFloatById("sys.duck." + std::to_string(ri + 1) + ".release", v, ParamWriteSource::UI))
+                    rule.releaseMs.store(v);
+            };
             for (auto* s : { p.threshold.get(), p.depth.get(), p.attack.get(), p.hold.get(), p.release.get() })
             {
                 s->setLookAndFeel(&sliderLook);
@@ -415,11 +454,21 @@ namespace dsd
             c.limiterOn->setColour(juce::ToggleButton::tickColourId, DSDLookAndFeel::getAccentGreen());
             c.limiterOn->setToggleState(bus && bus->getLimiter().isEnabled(), juce::dontSendNotification);
             c.limiterOn->setTooltip("Adds about 1.6 ms latency to this output while enabled");
-            c.limiterOn->onClick = [bus, t = c.limiterOn.get()]() { if (bus) bus->getLimiter().setEnabled(t->getToggleState()); };
+            c.limiterOn->onClick = [this, i, bus, t = c.limiterOn.get()]()
+            {
+                const bool en = t->getToggleState();
+                if (!engineRef.getParamStore().setBoolById("out." + std::to_string(i + 1) + ".limiter.enabled", en, ParamWriteSource::UI) && bus)
+                    bus->getLimiter().setEnabled(en);
+            };
 
             c.ceiling = makeSlider(-6.0, 0.0, 0.1, bus ? bus->getLimiter().getCeilingDb() : -1.0, " dBTP");
             c.ceiling->setLookAndFeel(&sliderLook);
-            c.ceiling->onValueChange = [bus, s = c.ceiling.get()]() { if (bus) bus->getLimiter().setCeilingDb(static_cast<float>(s->getValue())); };
+            c.ceiling->onValueChange = [this, i, bus, s = c.ceiling.get()]()
+            {
+                const float v = static_cast<float>(s->getValue());
+                if (!engineRef.getParamStore().setFloatById("out." + std::to_string(i + 1) + ".limiter.ceiling", v, ParamWriteSource::UI) && bus)
+                    bus->getLimiter().setCeilingDb(v);
+            };
 
             c.gr = std::make_unique<juce::Label>();
             styleLabel(*c.gr, 11.0f, true, DSDLookAndFeel::getTextSecondary());

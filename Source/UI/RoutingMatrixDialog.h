@@ -35,10 +35,12 @@ namespace dsd
                               const juce::Slider::SliderStyle style, juce::Slider& slider) override;
     };
 
+    class ParamStore;
+
     class RoutingMatrixDialog : public juce::Component
     {
     public:
-        RoutingMatrixDialog(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr);
+        RoutingMatrixDialog(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr, ParamStore* paramStore = nullptr);
         ~RoutingMatrixDialog() override;
 
         void resized() override;
@@ -50,6 +52,10 @@ namespace dsd
         RoutingEngine& routingEngineRef;
         ChannelManager& channelManagerRef;
         OutputManager& outputManagerRef;
+        ParamStore* paramStoreRef{nullptr};
+
+        void writeRouteBool(int ch, int out, const char* suffix, bool value) noexcept;
+        void writeRouteFloat(int ch, int out, const char* suffix, float value) noexcept;
 
         // Top Header & Preset Controls
         juce::Label titleLabel;
@@ -68,7 +74,8 @@ namespace dsd
         {
         public:
             MatrixCanvas(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr,
-                         std::function<void(int ch, int out)> onCellSelected);
+                         std::function<void(int ch, int out)> onCellSelected,
+                         ParamStore* paramStore = nullptr);
             ~MatrixCanvas() override = default;
 
             void paint(juce::Graphics& g) override;
@@ -91,6 +98,7 @@ namespace dsd
             RoutingEngine& routerRef;
             ChannelManager& chMgrRef;
             OutputManager& outMgrRef;
+            ParamStore* paramStoreRef{nullptr};
             std::function<void(int ch, int out)> cellSelectedCallback;
 
             int hoveredRow{-1};

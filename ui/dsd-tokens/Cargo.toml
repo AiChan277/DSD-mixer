@@ -1,0 +1,12 @@
+[package]
+name = "dsd-tokens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+vizia = ["dep:vizia"]
+
+[dependencies]
+vizia = { workspace = true, optional = true }

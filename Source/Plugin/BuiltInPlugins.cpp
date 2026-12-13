@@ -162,6 +162,21 @@ namespace dsd
           processorName(name),
           processorIdentifier(identifier)
     {
+        for (auto* p : juce::AudioProcessor::getParameters())
+        {
+            if (auto* rap = dynamic_cast<juce::RangedAudioParameter*>(p))
+            {
+                if (numRtRawParams < static_cast<int>(rtRawParams.size()))
+                {
+                    auto& slot = rtRawParams[static_cast<size_t>(numRtRawParams++)];
+                    slot.id = rap->paramID.toStdString();
+                    slot.rawValue = parameters.getRawParameterValue(rap->paramID);
+                    slot.paramObj = rap;
+                    slot.minValue = rap->getNormalisableRange().start;
+                    slot.maxValue = rap->getNormalisableRange().end;
+                }
+            }
+        }
     }
 
     void BuiltInProcessorBase::fillInPluginDescription(juce::PluginDescription& desc) const
@@ -192,6 +207,7 @@ namespace dsd
 
     void BuiltInProcessorBase::getStateInformation(juce::MemoryBlock& destData)
     {
+        syncRtParametersToValueTree();
         if (auto xml = parameters.copyState().createXml())
             copyXmlToBinary(*xml, destData);
     }
@@ -201,12 +217,50 @@ namespace dsd
         if (auto xml = getXmlFromBinary(data, sizeInBytes))
             if (xml->hasTagName(parameters.state.getType()))
                 parameters.replaceState(juce::ValueTree::fromXml(*xml));
+        rtDirtyMask.store(0u, std::memory_order_relaxed);
     }
 
     void BuiltInProcessorBase::setParameterValue(const juce::String& paramId, float value)
     {
         if (auto* p = parameters.getParameter(paramId))
             p->setValueNotifyingHost(p->convertTo0to1(value));
+    }
+
+    bool BuiltInProcessorBase::setRawParameterAtomic(const char* paramId, float value) noexcept
+    {
+        if (paramId == nullptr)
+            return false;
+        for (int i = 0; i < numRtRawParams; ++i)
+        {
+            const auto& slot = rtRawParams[static_cast<size_t>(i)];
+            if (std::strcmp(slot.id.c_str(), paramId) == 0 && slot.rawValue != nullptr)
+            {
+                const float clamped = std::clamp(value, slot.minValue, slot.maxValue);
+                slot.rawValue->store(clamped, std::memory_order_relaxed);
+                rtDirtyMask.fetch_or(1u << static_cast<unsigned>(i), std::memory_order_release);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void BuiltInProcessorBase::syncRtParametersToValueTree()
+    {
+        const uint32_t mask = rtDirtyMask.exchange(0u, std::memory_order_acq_rel);
+        if (mask == 0u)
+            return;
+        for (int i = 0; i < numRtRawParams; ++i)
+        {
+            if (((mask >> static_cast<unsigned>(i)) & 1u) != 0u)
+            {
+                const auto& slot = rtRawParams[static_cast<size_t>(i)];
+                if (slot.paramObj != nullptr && slot.rawValue != nullptr)
+                {
+                    const float val = slot.rawValue->load(std::memory_order_relaxed);
+                    slot.paramObj->setValueNotifyingHost(slot.paramObj->convertTo0to1(val));
+                }
+            }
+        }
     }
 
     float BuiltInProcessorBase::getParameterValue(const juce::String& paramId) const

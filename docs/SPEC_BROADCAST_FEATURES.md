@@ -28,7 +28,11 @@ ducking. Node types are ARCHITECTURE section 5.
 Typical v2 default session (created by the first-run wizard, SPEC_UI_REWORK 7): Matrix 1 "Stream"
 (Master, delay-capable), Matrix 2 "Record" (Master, unlicensed music allowed), Matrix 3 "Monitor"
 (Monitor section), Matrix 4 "Guest return" (mix-minus). Sends are pre or post fader, with level and
-pan (fixes COMPATIBILITY D2). Mute groups: 8, any channel or bus can belong to several.
+pan (fixes COMPATIBILITY D2); mute groups: 8, any channel or bus can belong to several.
+
+Send pan law (`[-1.0, +1.0]`): 0 dB center cosine stereo balance (`gainL = (pan <= 0) ? 1.0 : cos(pan * pi / 2)`,
+`gainR = (pan >= 0) ? 1.0 : cos(-pan * pi / 2)`), linearly ramped across each block on change so centered
+sends remain unity while panned sends steer stereo L/R cleanly without clipping or zipper noise.
 
 ## 3. Loudness
 
@@ -71,7 +75,10 @@ TPmax`) at 1 Hz in the session folder.
 
 ### 4.1 HPF
 
-Variable 20 to 400 Hz, slopes 12, 18, 24 dB/oct (Butterworth), on/off crossfaded (fixes D7, B4).
+Variable 20 to 400 Hz (default 80 Hz), slopes 6, 12, 18, 24 dB/oct (Butterworth 1st through 4th order,
+default 12 dB/oct), on/off crossfaded over 3 ms (fixes D7, B4). Exposed in the parameter store as
+`ch.<n>.hpf.on` (bool), `ch.<n>.hpf.freq` (20..400 Hz, LogFreq), and `ch.<n>.hpf.slope`
+(6, 12, 18, or 24 dB/oct).
 
 ### 4.2 Fader and gain
 
@@ -102,6 +109,12 @@ All ballistics are defined in time, not per block (fixes B8; ARCHITECTURE RT-4).
 v1 keeps its look (AGENTS R-07) but follows the selected ballistics; a clip anywhere in the channel
 (stages A to D) lights the strip's existing clip indication (fixes H4, task M1-11).
 
+Engine parameters control the global selection (`sys.meter.mode`: `0`..`8` for `sample_peak`,
+`true_peak`, `ppm_ebu`, `ppm_nordic`, `ppm_bbc`, `vu`, `k_12`, `k_14`, `k_20`, plus `sys.meter.vu_ref`
+in `[-24, -12]` dBFS defaulting to `-18.0`) and per-channel / per-bus overrides (`ch.<N>.meter.mode`,
+`out.<M>.meter.mode`, `master.meter.mode`, `grp.<G>.meter.mode`, `aux.<A>.meter.mode`,
+`mtx.<X>.meter.mode`, `mon.meter.mode`; `-1` inherits global).
+
 ## 5. Mix-minus (N-1)
 
 - Any channel can be marked "Guest" (Discord call, phone, co-host). The engine creates a MixMinus node
@@ -111,6 +124,11 @@ v1 keeps its look (AGENTS R-07) but follows the selected ballistics; a clip anyw
   SPEC_VIRTUAL_DEVICE).
 - Talkback can be sent to one or all guest returns (section 6).
 - Test: a guest's own signal is absent from its return by more than 90 dB.
+- Engine parameters: `ch.<N>.guest`, `ch.<N>.music`, `ch.<N>.mix_minus.exclude_music`,
+  `ch.<N>.mix_minus.source_kind` (`0` = Master, `1` = Aux, `2` = Group),
+  `ch.<N>.mix_minus.source_index`, `ch.<N>.mix_minus.output` (`-1` = none, `0..7` = `out.1..8`),
+  `ch.<N>.mix_minus.level`, `ch.<N>.mix_minus.mute`, `ch.<N>.mix_minus.talkback` (also configurable
+  via DSDCP v2 `mixminus.set`).
 
 ## 6. Monitor section
 
@@ -126,13 +144,14 @@ v1 keeps its look (AGENTS R-07) but follows the selected ballistics; a clip anyw
 | Solo | v1 global solo-in-place is replaced by PFL; SIP remains available only behind a setup option and never in a live state (fixes D6) |
 | Headphone protection | a limiter at -6 dBFS on headphone outputs (adjustable) |
 
+Monitor, Talkback, Oscillator, and Solo parameters: `ch.<N>.afl`, `mon.source_kind` (`0..3`: Master, Matrix, Aux, External), `mon.ext_input`, `mon.pfl_dim`, `mon.limiter.enabled`, `mon.limiter.ceiling`, `mon.limiter.release`, `sys.solo.sip_allowed`, `sys.live`, `sys.talkback.{on,momentary,mic_ch,level,to_guests,guest_ch,to_aux_mask,to_record}`, `sys.osc.{mode,freq,level,dest}`. Also controllable via `talkback.set`, `monitor.set`, `oscillator.set`, and `channel.afl`.
+
 ## 7. Broadcast delay
 
-- On any Matrix (default: Stream), 0 to 30 s, set before going live.
-- DUMP removes the last N seconds (configurable, default 7 s) from the delayed output.
-- Catch-up: after a dump the delay rebuilds by time-stretching up to 4 % (no pitch change) until the
-  configured delay is reached again; the UI shows current versus target delay.
-- Delay is excluded from the Monitor path so the user hears themself live.
+- On any Matrix (default: Matrix 1 / Stream), 0 to 30 s (`mtx.<M>.delay.target_sec`), set before going live.
+- DUMP (`delay.dump`, default 7 s via `mtx.<M>.delay.dump_sec` in `[0.5, 30.0]`) removes the last N seconds from the delayed output using a click-free crossfade.
+- Catch-up: after a dump the delay rebuilds by pitch-preserving WSOLA time-stretching up to 4 % until the configured delay (`target_sec`) is reached again; `mtx.<M>.delay.current_sec` and `catchingUp` are exposed via telemetry (`system` event + `delay.set`/`delay.dump` replies), and the UI shows current versus target delay.
+- Delay is excluded from the Monitor path (`MonitorBusNode` reads each Matrix's pre-delay tap) so the user hears themself live.
 
 ## 8. Alarms
 
@@ -146,24 +165,21 @@ v1 keeps its look (AGENTS R-07) but follows the selected ballistics; a clip anyw
 | Remote intrusion | lockout triggered (SPEC_CONTROL_PROTOCOLS SEC-5) |
 
 Alarms appear in the status bar, the tray, the remote `alarm` topic and the event log; optional
-sound on the monitor only.
+sound on the monitor only (`sys.alarm.beep_enabled`). Configurable thresholds: `sys.alarm.dead_air_db` (`-50 dBFS`), `sys.alarm.dead_air_sec` (`10 s`), `sys.alarm.loudness_over_lu` (`3 LU`), `sys.alarm.loudness_over_sec` (`10 s`), `sys.alarm.overload_dbtp` (`-1 dBTP`), `sys.alarm.xrun_count` (`3`, firing on `> 3`), and `sys.alarm.xrun_window_sec` (`10 s`).
 
 ## 9. Recording
 
-- Multitrack WAV/BWF (RF64 above 4 GB), 24-bit or 32-bit float: any channels (post-gain or post-fader,
-  per track) plus chosen buses.
-- Replay buffer: last 30 s to 10 min held in RAM, saved on command.
-- Markers from UI, remote, OSC, OBS; written to the BWF and to a CSV.
-- Disk writes on the recorder thread (ARCHITECTURE 4); a disk too slow is an alarm, never an audio
-  dropout.
+- Multitrack WAV/BWF (RF64 above 4 GB), 24-bit PCM (`pcm24`) or 32-bit IEEE float (`float32`): any channels (`ch.<N>.post_gain` or `ch.<N>.post_fader`, per track) plus chosen buses (`master`, `grp.<G>`, `aux.<A>`, `mtx.<M>`, `out.<M>`). `float32` output is bit-identical to the engine float buffers.
+- Replay buffer: last 30 s to 10 min (`30..600 s`) held continuously in RAM, saved on command (`rec.start` with `saveReplay: true` or `rec.stop` / UI Save Replay).
+- Markers from UI, remote (`rec.marker`), OSC (`/dsd/rec/marker`), OBS; written to the BWF `cue ` + `LIST/adtl/labl` chunks and to a companion `<recording>_markers.csv`.
+- Disk writes on the dedicated recorder thread (`ARCHITECTURE 4`) from a lock-free SPSC ring; a disk too slow asserts the `disk_slow` alarm (`AlarmMonitor`), never an audio dropout.
 
 ## 10. Undo, A/B, surface lock, live safety
 
-- Undo/redo of every parameter change and recall, 200 steps, grouped by gesture.
-- A/B per plugin and per channel processing.
-- Surface lock: blocks UI and remote writes except an allowlist (presets, mute, talkback, dump);
-  shortcut and tray item; error 4230 to remote clients.
-- LIVE state (from OBS or manual): confirms Exit, structural changes and device changes.
+- Undo/redo of every parameter change and preset recall (`history.undo`, `history.redo`), up to 200 steps, grouped by gesture (`250 ms` coalesce window on continuous fader/knob edits). Undoing a preset recall restores all non-recall-safe target values atomically via `SnapshotEngine` and restores previous active preset metadata.
+- A/B per plugin (`plugin.ab`) and per channel processing (`channel.ab` / `ch.<N>.ab`), storing two independent banks (A and B) of processing parameters (HPF, pad, phase, mono, lip-sync delay, input gain, and channel insert states); first switch clones active state to the inactive bank cleanly.
+- Surface lock (`surface.lock`, `sys.surface.locked`): blocks UI and remote writes with error `4230 SurfaceLocked` except the broadcast allowlist: preset recall/list (`preset.recall`, `preset.list`), channel/output mutes (`channel.mute`, `output.mute`, `param.set`/`param.setMany` targeting `*.mute`), talkback (`talkback.set`, `sys.talkback.on`), delay dump (`delay.dump`), unlock (`surface.lock`, `sys.surface.locked`), and read-only queries (`sync.request`, `system.info`, `param.get`, `source.list`, `plugin.list`). Accessible via desktop `Ctrl+L` shortcut and system tray menu.
+- LIVE state (`sys.live`, driven by OBS stream/record or manual toggle): prompts for confirmation in both tray/legacy exit and Rust desktop UI before Quit/Exit, structural routing/preset deletions, or audio device changes while LIVE.
 
 ## 11. Audio over IP (milestone M8, owner picks)
 
@@ -176,10 +192,11 @@ sound on the monitor only.
 ## 12. Ducking
 
 v1 auto-ducking (4 rules, trigger channel, targets, threshold, depth, attack, hold, release) becomes
-graph-native with these additions: targets are chosen by channel name; a trigger can be
-voice-activity based (the main mic speaking, from the noise-suppression model's VAD) instead of
-level based; since the strip layout is frozen (AGENTS R-07), the Ducking panel shows live gain
-reduction per target; rules are part of presets.
+graph-native with these additions:
+- Targets (`targets`) and trigger (`trigger`) can be specified by channel name (matched case-insensitively across active channel names) in addition to 1-based channel indices or `ch.<N>` descriptors.
+- Triggers support Voice-Activity Detection (`sys.duck.<R>.use_vad`, `useVad` / `triggerMode: "vad"`): consumes external noise-suppression VAD state on the trigger channel (`AudioChannel::setExternalVadActive`) when active, or an embedded real-time 300 Hz–3.4 kHz Butterworth voice-band envelope detector (lock-free, preallocated per `ARCHITECTURE 3`) when no NS plugin VAD override is present.
+- Since the strip layout is frozen (`AGENTS R-07`), the Ducking panel (`SidePanelId::Ducking`) displays live per-target gain reduction (`dB`) fed via `TelemetryShmWriter::channels[c].gainReductionDb` and `system` / `system.info` `"ducking"` telemetry.
+- All `sys.duck.<R>.*` parameters (`enabled`, `trigger`, `use_vad`, `target_mask`, `threshold`, `depth`, `attack`, `hold`, `release`) carry `RecallClass::Processing` and are saved/recalled inside presets.
 
 ## 13. Tests
 

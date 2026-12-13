@@ -13,6 +13,7 @@ namespace dsd
         ~MeterComponent() override = default;
 
         void setMeterValues(float peakL, float peakR, float peakHoldL, float peakHoldR, bool clipped);
+        bool isClipState() const noexcept { return isClipped; }
         void setClipResetCallback(std::function<void()> callback) { onClipReset = callback; }
 
         void setHorizontal(bool isHoriz) { isHorizontal = isHoriz; repaint(); }
@@ -33,6 +34,6 @@ namespace dsd
 
         static float linearToMeterProportion(float linear) noexcept;
         void drawVerticalBar(juce::Graphics& g, const juce::Rectangle<float>& bounds, float peak, float hold);
-        void drawHorizontalSegmentedBar(juce::Graphics& g, const juce::Rectangle<float>& bounds, float peak, float hold);
+        void drawHorizontalSegmentedBar(juce::Graphics& g, const juce::Rectangle<float>& bounds, float peak, float hold, bool clipped);
     };
 } // namespace dsd
