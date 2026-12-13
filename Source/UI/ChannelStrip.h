@@ -30,6 +30,7 @@ namespace dsd
         void updateMeterFromAudio();
         void refreshDeviceList();
         void updateUIFromChannel();
+        void selectInputSourceById(int itemId);
         void resized() override;
         void paint(juce::Graphics& g) override;
 

@@ -596,6 +596,7 @@ try
 
     $audioTestsExe = Resolve-BuildArtifact -PreferredRelPath 'build\AudioEngineTests.exe' -FileName 'AudioEngineTests.exe'
     $controlTestsExe = Resolve-BuildArtifact -PreferredRelPath 'build\ControlProtocolTests.exe' -FileName 'ControlProtocolTests.exe'
+    $uiTestsExe = Resolve-BuildArtifact -PreferredRelPath 'build\UITests.exe' -FileName 'UITests.exe'
     $appExe = Resolve-BuildArtifact -PreferredRelPath 'build\DSDMixer_artefacts\Release\DSD Mixer.exe' -FileName 'DSD Mixer.exe'
 
     Invoke-NativeChecked -GateName 'AudioEngineTests' -Command {
@@ -607,6 +608,13 @@ try
         & $controlTestsExe
     }
     Write-GatePass 'ControlProtocolTests'
+
+    Invoke-WithAppDataBackup {
+        Invoke-NativeChecked -GateName 'UITests' -Command {
+            & $uiTestsExe
+        }
+    }
+    Write-GatePass 'UITests'
 
     if (-not $Quick)
     {

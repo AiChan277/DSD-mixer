@@ -43,13 +43,7 @@ juce_add_gui_app(DSDMixer
     BUNDLE_ID "com.dsd.mixer"
 )
 
-target_sources(DSDMixer PRIVATE
-    Source/Resources/DSDMixer.rc
-    Source/Main.cpp
-    Source/Application/DSDApplication.h
-    Source/Application/DSDApplication.cpp
-    Source/Application/CrashReporter.h
-    Source/Application/CrashReporter.cpp
+set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioTypes.h
     Source/Audio/ProcessCpuTracker.h
     Source/Audio/ProcessCpuTracker.cpp
@@ -148,6 +142,16 @@ target_sources(DSDMixer PRIVATE
     Source/Control/WebSocketServer.cpp
     Source/Control/ControlServer.h
     Source/Control/ControlServer.cpp
+)
+
+target_sources(DSDMixer PRIVATE
+    Source/Resources/DSDMixer.rc
+    Source/Main.cpp
+    Source/Application/DSDApplication.h
+    Source/Application/DSDApplication.cpp
+    Source/Application/CrashReporter.h
+    Source/Application/CrashReporter.cpp
+    ${DSD_APP_CORE_AND_UI_SOURCES}
 )
 
 target_include_directories(DSDMixer PRIVATE
@@ -287,6 +291,50 @@ target_link_libraries(ControlProtocolTests PRIVATE
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_processors
+    ixwebsocket
+    ws2_32
+    crypt32
+    avrt
+    winmm
+)
+
+# -------------------------------------------------------------------------
+# UI component & interaction tests (M0-04+)
+# -------------------------------------------------------------------------
+add_executable(UITests
+    Tests/UITests.cpp
+    ${DSD_APP_CORE_AND_UI_SOURCES}
+)
+
+target_include_directories(UITests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+
+target_compile_definitions(UITests PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_ASIO=0
+    JUCE_WASAPI=1
+    JUCE_DIRECTSOUND=1
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_REPORT_APP_USAGE=0
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=0
+)
+
+target_link_libraries(UITests PRIVATE
+    juce::juce_core
+    juce::juce_events
+    juce::juce_graphics
+    juce::juce_data_structures
+    juce::juce_gui_basics
+    juce::juce_gui_extra
+    juce::juce_audio_basics
+    juce::juce_audio_devices
+    juce::juce_audio_formats
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    DSDMixerBinaryData
     ixwebsocket
     ws2_32
     crypt32
