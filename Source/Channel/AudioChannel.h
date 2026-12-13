@@ -110,20 +110,26 @@ namespace dsd
         std::string getPendingAppCaptureExe() const;
 
         void setInputSource(std::unique_ptr<AudioInputSource> source);
-        AudioInputSource* getInputSource() const noexcept { return activeSource.load(std::memory_order_acquire); }
+        AudioInputSource* getInputSource() const noexcept
+        {
+            auto* h = activeHolder.load(std::memory_order_acquire);
+            return (h != nullptr) ? h->source.get() : nullptr;
+        }
 
         template <typename Fn>
         void withInputSource(Fn&& fn) const
         {
             EpochReclaimer::ReaderGuard guard(sourceReclaimer);
-            fn(activeSource.load(std::memory_order_seq_cst));
+            const auto* h = activeHolder.load(std::memory_order_seq_cst);
+            fn((h != nullptr) ? h->source.get() : nullptr);
         }
 
         template <typename Fn>
         void withInputSource(Fn&& fn)
         {
             EpochReclaimer::ReaderGuard guard(sourceReclaimer);
-            fn(activeSource.load(std::memory_order_seq_cst));
+            auto* h = activeHolder.load(std::memory_order_seq_cst);
+            fn((h != nullptr) ? h->source.get() : nullptr);
         }
 
         void reclaimRetiredSources();
@@ -253,10 +259,17 @@ namespace dsd
         std::atomic<int> userDelaySamples{0};
         std::atomic<bool> userDelaySampleLocked{false};
 
-        std::atomic<AudioInputSource*> activeSource{nullptr};
+        struct InputSourceHolder
+        {
+            std::unique_ptr<AudioInputSource> source;
+            uint64_t swapSeq{0};
+        };
+
+        std::atomic<InputSourceHolder*> activeHolder{nullptr};
+        std::atomic<uint64_t> nextSourceSwapSeq{1};
         mutable EpochReclaimer sourceReclaimer;
         mutable std::mutex sourceControlMutex;
-        const AudioInputSource* lastRenderedSource{nullptr};
+        uint64_t lastRenderedSwapSeq{0};
         LinearSwitchRamp sourceSwapRamp;
         float lastSourceSampleL{0.0f};
         float lastSourceSampleR{0.0f};

@@ -5,12 +5,14 @@ namespace dsd
     AudioChannel::AudioChannel(ChannelID id, const std::string& channelName)
         : channelID(id), name(channelName)
     {
-        activeSource.store(new NullInputSource(), std::memory_order_release);
+        auto* initial = new InputSourceHolder{ std::make_unique<NullInputSource>(),
+                                               nextSourceSwapSeq.fetch_add(1, std::memory_order_relaxed) };
+        activeHolder.store(initial, std::memory_order_release);
     }
 
     AudioChannel::~AudioChannel()
     {
-        AudioInputSource* cur = activeSource.exchange(nullptr, std::memory_order_seq_cst);
+        InputSourceHolder* cur = activeHolder.exchange(nullptr, std::memory_order_seq_cst);
         sourceReclaimer.drainAll();
         delete cur;
     }
@@ -60,7 +62,7 @@ namespace dsd
 
         sourceSwapRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
         sourceSwapRamp.reset(1.0f);
-        lastRenderedSource = nullptr;
+        lastRenderedSwapSeq = 0;
         lastSourceSampleL = 0.0f;
         lastSourceSampleR = 0.0f;
         swapStartSampleL = 0.0f;
@@ -97,8 +99,9 @@ namespace dsd
         }
 
         std::lock_guard<std::mutex> lock(sourceControlMutex);
-        if (auto* src = activeSource.load(std::memory_order_acquire))
-            src->prepare(safeRate, safeBlock);
+        if (auto* h = activeHolder.load(std::memory_order_acquire))
+            if (h->source != nullptr)
+                h->source->prepare(safeRate, safeBlock);
     }
 
     void AudioChannel::releaseResources()
@@ -115,7 +118,7 @@ namespace dsd
         hpfMixRamp.reset(hpfEnabled.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
         muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
         sourceSwapRamp.reset(1.0f);
-        lastRenderedSource = nullptr;
+        lastRenderedSwapSeq = 0;
         lastSourceSampleL = 0.0f;
         lastSourceSampleR = 0.0f;
         swapStartSampleL = 0.0f;
@@ -131,8 +134,9 @@ namespace dsd
 
         {
             std::lock_guard<std::mutex> lock(sourceControlMutex);
-            if (auto* src = activeSource.load(std::memory_order_acquire))
-                src->releaseResources();
+            if (auto* h = activeHolder.load(std::memory_order_acquire))
+                if (h->source != nullptr)
+                    h->source->releaseResources();
         }
         sourceReclaimer.reclaimReady();
     }
@@ -224,23 +228,27 @@ namespace dsd
 
     void AudioChannel::setInputSource(std::unique_ptr<AudioInputSource> source)
     {
-        AudioInputSource* nextRaw = source.release();
-        if (nextRaw == nullptr)
-            nextRaw = new NullInputSource();
+        if (source == nullptr)
+            source = std::make_unique<NullInputSource>();
 
-        AudioInputSource* oldPtr = nullptr;
+        auto* nextHolder = new InputSourceHolder{
+            std::move(source),
+            nextSourceSwapSeq.fetch_add(1, std::memory_order_relaxed)
+        };
+
+        InputSourceHolder* oldHolder = nullptr;
         {
             std::lock_guard<std::mutex> lock(sourceControlMutex);
             if (isPrepared.load(std::memory_order_acquire))
-                nextRaw->prepare(currentSampleRate.load(std::memory_order_relaxed),
-                                 currentBlockSize.load(std::memory_order_relaxed));
+                nextHolder->source->prepare(currentSampleRate.load(std::memory_order_relaxed),
+                                            currentBlockSize.load(std::memory_order_relaxed));
 
-            oldPtr = activeSource.exchange(nextRaw, std::memory_order_seq_cst);
+            oldHolder = activeHolder.exchange(nextHolder, std::memory_order_seq_cst);
         }
 
-        sourceReclaimer.retireRaw(oldPtr, [](void* p)
+        sourceReclaimer.retireRaw(oldHolder, [](void* p)
         {
-            delete static_cast<AudioInputSource*>(p);
+            delete static_cast<InputSourceHolder*>(p);
         });
     }
 
@@ -282,25 +290,29 @@ namespace dsd
             channelBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
 
         // 1. Stage A: Raw Input Acquisition (Lock-free RCU load guarded by EpochReclaimer, ARCH RT-2 / B5)
-        const AudioInputSource* activePtr = nullptr;
+        uint64_t activeSeq = 0;
         {
             EpochReclaimer::ReaderGuard readerGuard(sourceReclaimer);
-            AudioInputSource* src = activeSource.load(std::memory_order_seq_cst);
-            activePtr = src;
-            if (src != nullptr)
-                src->readBlock(channelBuffer, deviceInputBuffer, numSamples);
+            InputSourceHolder* holder = activeHolder.load(std::memory_order_seq_cst);
+            if (holder != nullptr && holder->source != nullptr)
+            {
+                activeSeq = holder->swapSeq;
+                holder->source->readBlock(channelBuffer, deviceInputBuffer, numSamples);
+            }
             else
+            {
                 channelBuffer.clear(0, numSamples);
+            }
         }
 
-        if (lastRenderedSource == nullptr)
+        if (lastRenderedSwapSeq == 0)
         {
-            lastRenderedSource = activePtr;
+            lastRenderedSwapSeq = activeSeq;
             sourceSwapRamp.reset(1.0f);
         }
-        else if (activePtr != lastRenderedSource)
+        else if (activeSeq != 0 && activeSeq != lastRenderedSwapSeq)
         {
-            lastRenderedSource = activePtr;
+            lastRenderedSwapSeq = activeSeq;
             swapStartSampleL = lastSourceSampleL;
             swapStartSampleR = lastSourceSampleR;
             sourceSwapRamp.reset(0.0f);

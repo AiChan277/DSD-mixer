@@ -5691,6 +5691,56 @@ void testSnapshotEngineM301()
     std::cout << "[PASS] M3-01 Snapshot engine verified across sorting, scope/safe, dB/LogFreq ramps, dedup, and RCU plans." << std::endl;
 }
 
+void testAudioChannelSourceSwapSequenceAba()
+{
+    std::cout << "[TEST] M3 review fix c: AudioChannel monotonic swap sequence defeats ABA..." << std::endl;
+
+    dsd::AudioChannel ch(0, "SwapTest");
+    ch.setPan(-1.0f); // unity gain on left channel for exact level verification
+    ch.prepare(48000.0, 128);
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+
+    // Set initial +0.5f source and settle first block (no ramp from silence)
+    ch.setInputSource(std::make_unique<ConstantInputSource>(0.5f));
+    ch.processBlock(devIn, 128);
+    ch.processBlock(devIn, 128);
+    CHECK(std::abs(ch.getOutputBuffer().getSample(0, 127) - 0.5f) < 1.0e-4f);
+
+    float maxJump = 0.0f;
+    float prevLastSample = ch.getOutputBuffer().getSample(0, 127);
+    int ptrReuseHits = 0;
+    const dsd::AudioInputSource* firstRetiredPtr = ch.getInputSource();
+
+    for (int i = 0; i < 40; ++i)
+    {
+        const float nextVal = (i % 2 == 0) ? -0.5f : 0.5f;
+        auto nextSrc = std::make_unique<ConstantInputSource>(nextVal);
+        if (nextSrc.get() == firstRetiredPtr)
+            ++ptrReuseHits;
+
+        ch.setInputSource(std::move(nextSrc));
+        ch.reclaimRetiredSources();
+
+        // Settle over 2 blocks (256 samples > 144-sample 3 ms crossfade)
+        for (int b = 0; b < 2; ++b)
+        {
+            ch.processBlock(devIn, 128);
+            const float* outL = ch.getOutputBuffer().getReadPointer(0);
+            maxJump = std::max(maxJump, std::abs(outL[0] - prevLastSample));
+            for (int s = 1; s < 128; ++s)
+                maxJump = std::max(maxJump, std::abs(outL[s] - outL[s - 1]));
+            prevLastSample = outL[127];
+        }
+        CHECK(std::abs(prevLastSample - nextVal) < 1.0e-3f);
+    }
+
+    // Without sequence detection, a +-0.5f step jumps by 1.0 in 1 sample; smooth 3 ms ramp limits step to ~1.0 / 144.
+    CHECK(maxJump < 0.02f);
+    std::cout << "[PASS] M3 review fix c passed across 40 swaps (maxJump=" << maxJump
+              << ", heapPtrReuseObserved=" << ptrReuseHits << ")." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5758,6 +5808,7 @@ int main()
     testAutosaveAndCrashRestore();
     testV2Benchmark32Ch128SamplesLoad();
     testSnapshotEngineM301();
+    testAudioChannelSourceSwapSequenceAba();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 
