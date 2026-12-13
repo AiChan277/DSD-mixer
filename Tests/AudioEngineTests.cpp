@@ -142,6 +142,124 @@ void testGainProcessor()
     std::cout << "[PASS] GainProcessor tests passed." << std::endl;
 }
 
+void testLinearGainRampExactTargetAtBlockSizes()
+{
+    std::cout << "Testing M1-04: Linear gain ramps arrive at exact sample N across 4 block sizes..." << std::endl;
+
+    constexpr double kRate = 48000.0;
+    constexpr int kTotalSamples = 512;
+    constexpr int kExpectedRampSamples = 240; // default 5.0 ms @ 48 kHz
+    constexpr float kStartGain = 1.0f;
+    constexpr float kTargetGain = 0.25f;
+
+    const int blockSizes[] = {64, 128, 256, 512};
+    std::vector<float> referenceCurve;
+
+    for (int blockSize : blockSizes)
+    {
+        dsd::GainProcessor proc;
+        proc.prepare(kRate); // default 5 ms (BCAST 4.2)
+        CHECK(proc.getDefaultRampMs() == 5.0);
+        CHECK(proc.getRampSamples() == kExpectedRampSamples);
+        proc.reset(kStartGain);
+        proc.setTargetGainLinear(kTargetGain);
+
+        std::vector<float> rendered(kTotalSamples, 1.0f);
+        for (int offset = 0; offset < kTotalSamples; offset += blockSize)
+        {
+            float* ptrs[1] = {rendered.data() + offset};
+            proc.processBlock(ptrs, 1, blockSize);
+        }
+
+        // Exact sample index N-1 (sample 239 = 240th sample) must reach exact kTargetGain,
+        // while sample N-2 (238) must still be strictly before kTargetGain.
+        CHECK(rendered[kExpectedRampSamples - 2] > kTargetGain);
+        CHECK(rendered[kExpectedRampSamples - 1] == kTargetGain);
+        CHECK(rendered[kExpectedRampSamples] == kTargetGain);
+        CHECK(rendered[kTotalSamples - 1] == kTargetGain);
+        CHECK(!proc.isRamping());
+        CHECK(proc.getRemainingSamples() == 0);
+
+        // Verify linearity across the ramp steps
+        const float expectedStep = (kTargetGain - kStartGain) / static_cast<float>(kExpectedRampSamples);
+        for (int i = 1; i < kExpectedRampSamples - 1; ++i)
+            CHECK(std::abs((rendered[i] - rendered[i - 1]) - expectedStep) < 1.0e-6f);
+
+        if (referenceCurve.empty())
+            referenceCurve = rendered;
+        else
+        {
+            for (int i = 0; i < kTotalSamples; ++i)
+                CHECK(rendered[i] == referenceCurve[i]);
+        }
+
+        // Also test AudioChannel trim gain path with 5 ms default across the same 4 block sizes
+        dsd::AudioChannel ch(0, "RampTest");
+        ch.prepare(kRate, blockSize);
+        ch.setPan(-1.0f); // pan hard left so left output reads pure unity/trim
+        ch.setGainDb(0.0f);
+        ch.setFaderDb(0.0f);
+
+        class UnityInputSource : public dsd::AudioInputSource
+        {
+        public:
+            void prepare(double, int) override {}
+            void releaseResources() override {}
+            void readBlock(juce::AudioBuffer<float>& out, const juce::AudioBuffer<float>&, int numSamples) override
+            {
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    out.setSample(0, i, 1.0f);
+                    out.setSample(1, i, 1.0f);
+                }
+            }
+        };
+        ch.setInputSource(std::make_unique<UnityInputSource>());
+
+        juce::AudioBuffer<float> devIn(2, blockSize);
+        devIn.clear();
+        // Settle initial pan and state thoroughly across block sizes
+        for (int settleSamples = 0; settleSamples < 2048; settleSamples += blockSize)
+            ch.processBlock(devIn, blockSize);
+
+        // Change trim gain by -12 dB and capture 512 samples
+        const float minus12Db = -12.0f;
+        const float expectedTarget = dsd::GainProcessor::dbToLinear(minus12Db);
+        ch.setGainDb(minus12Db);
+
+        std::vector<float> chOut(kTotalSamples, 0.0f);
+        for (int offset = 0; offset < kTotalSamples; offset += blockSize)
+        {
+            ch.processBlock(devIn, blockSize);
+            const float* readL = ch.getOutputBuffer().getReadPointer(0);
+            for (int i = 0; i < blockSize; ++i)
+                chOut[offset + i] = readL[i];
+        }
+        CHECK(chOut[kExpectedRampSamples - 2] > expectedTarget);
+        CHECK(chOut[kExpectedRampSamples - 1] == expectedTarget);
+        CHECK(chOut[kTotalSamples - 1] == expectedTarget);
+    }
+
+    // Explicit rampMs override: 3 ms = 144 samples, 0 ms = instant jump on sample 0
+    dsd::GainProcessor customProc;
+    customProc.prepare(kRate);
+    customProc.reset(0.0f);
+    customProc.setTargetGainLinear(0.5f, 3.0);
+    std::vector<float> buf3ms(200, 1.0f);
+    float* p3 = buf3ms.data();
+    customProc.processBlock(&p3, 1, 200);
+    CHECK(buf3ms[142] < 0.5f);
+    CHECK(buf3ms[143] == 0.5f);
+
+    customProc.setTargetGainLinear(1.0f, 0.0);
+    std::vector<float> buf0ms(8, 1.0f);
+    float* p0 = buf0ms.data();
+    customProc.processBlock(&p0, 1, 8);
+    CHECK(buf0ms[0] == 1.0f);
+
+    std::cout << "[PASS] M1-04 Linear gain ramps arrive at exact sample 240 (5 ms @ 48 kHz) across 64/128/256/512." << std::endl;
+}
+
 void testPanProcessor()
 {
     std::cout << "[TEST] Running PanProcessor tests..." << std::endl;
@@ -3074,6 +3192,7 @@ int main()
 
     testDeviceEnumeration();
     testGainProcessor();
+    testLinearGainRampExactTargetAtBlockSizes();
     testPanProcessor();
     testMeterProcessor();
     test16x4RoutingAndOutputs();

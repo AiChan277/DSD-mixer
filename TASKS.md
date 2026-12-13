@@ -62,7 +62,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   mute over 3 ms. Define the click metric (max absolute sample-to-sample difference on a 1 kHz -6 dBFS
   sine must stay below 1.5x the steady-state maximum). Accept: test toggles each switch at 20 random
   phases and meets the metric.
-- [ ] **M1-04 Gain ramps** (B6, BCAST 4.2). Linear ramps with exact end at N samples; default 5 ms.
+- [x] **M1-04 Gain ramps** (B6, BCAST 4.2). Linear ramps with exact end at N samples; default 5 ms.
   Accept: test asserts the exact sample where the target is reached at 4 block sizes.
 - [ ] **M1-05 Fader taper and minus infinity** (B7, BCAST 4.2). Extract the strip's printed-scale
   positions into a unit-tested taper table; continuous to minus infinity. Accept: taper test; v1.2
