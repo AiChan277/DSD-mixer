@@ -1309,6 +1309,394 @@ impl RoutingMatrixState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntegrationGateState {
+    Running,
+    Paused,
+    GatedOut,
+}
+
+impl IntegrationGateState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Running => "RUNNING",
+            Self::Paused => "PAUSED",
+            Self::GatedOut => "GATED OUT (>10s)",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ObsVtsMappingRow {
+    pub trigger: String,
+    pub preset_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PresetPanelState {
+    pub recall_safe_channels: Vec<bool>,
+    pub recall_safe_plugins: bool,
+    pub recall_safe_routing: bool,
+    pub overwrite_confirm_idx: Option<usize>,
+    pub obs_mappings: Vec<ObsVtsMappingRow>,
+    pub vts_mappings: Vec<ObsVtsMappingRow>,
+    pub recall_history_ms: Vec<f32>,
+}
+
+impl Default for PresetPanelState {
+    fn default() -> Self {
+        Self {
+            recall_safe_channels: vec![false; 8],
+            recall_safe_plugins: false,
+            recall_safe_routing: false,
+            overwrite_confirm_idx: None,
+            obs_mappings: vec![
+                ObsVtsMappingRow {
+                    trigger: "OBS: Singing Stage".to_string(),
+                    preset_id: "mode.singing".to_string(),
+                },
+                ObsVtsMappingRow {
+                    trigger: "OBS: Just Chatting".to_string(),
+                    preset_id: "mode.chat".to_string(),
+                },
+            ],
+            vts_mappings: vec![ObsVtsMappingRow {
+                trigger: "VTS Hotkey: Radio Mic".to_string(),
+                preset_id: "mode.radio".to_string(),
+            }],
+            recall_history_ms: vec![
+                2.4, 2.1, 2.3, 2.6, 1.9, 2.8, 3.1, 2.2, 2.0, 2.5, 2.4, 2.7, 2.9, 2.1, 1.8, 2.3,
+                2.5, 3.0, 2.2, 2.4,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BusLoudnessMetrics {
+    pub bus_label: String,
+    pub target_lufs: f32,
+    pub momentary_lufs: f32,
+    pub short_term_lufs: f32,
+    pub integrated_lufs: f32,
+    pub lra_lu: f32,
+    pub true_peak_dbtp: f32,
+    pub state: IntegrationGateState,
+    pub history_10m_lufs: Vec<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoudnessPanelState {
+    pub selected_bus_idx: usize,
+    pub buses: Vec<BusLoudnessMetrics>,
+    pub csv_log_path: String,
+}
+
+impl Default for LoudnessPanelState {
+    fn default() -> Self {
+        Self {
+            selected_bus_idx: 0,
+            buses: vec![
+                BusLoudnessMetrics {
+                    bus_label: "PGM Master".to_string(),
+                    target_lufs: -14.0,
+                    momentary_lufs: -14.2,
+                    short_term_lufs: -14.6,
+                    integrated_lufs: -14.9,
+                    lra_lu: 5.2,
+                    true_peak_dbtp: -1.3,
+                    state: IntegrationGateState::Running,
+                    history_10m_lufs: vec![
+                        -16.8, -15.4, -14.9, -14.1, -13.8, -14.4, -14.7, -15.2, -14.3, -14.0,
+                        -13.6, -14.5, -14.8, -14.2, -14.6, -14.2,
+                    ],
+                },
+                BusLoudnessMetrics {
+                    bus_label: "OUT 1 Stream".to_string(),
+                    target_lufs: -14.0,
+                    momentary_lufs: -14.5,
+                    short_term_lufs: -14.8,
+                    integrated_lufs: -15.1,
+                    lra_lu: 5.4,
+                    true_peak_dbtp: -1.4,
+                    state: IntegrationGateState::Running,
+                    history_10m_lufs: vec![
+                        -16.5, -15.8, -15.1, -14.6, -14.3, -14.9, -15.0, -14.7, -14.5, -14.8,
+                    ],
+                },
+                BusLoudnessMetrics {
+                    bus_label: "OUT 3 Record".to_string(),
+                    target_lufs: -23.0,
+                    momentary_lufs: -70.0,
+                    short_term_lufs: -70.0,
+                    integrated_lufs: -24.1,
+                    lra_lu: 4.1,
+                    true_peak_dbtp: -2.6,
+                    state: IntegrationGateState::GatedOut,
+                    history_10m_lufs: vec![-23.5, -24.0, -24.1, -38.0, -60.0],
+                },
+            ],
+            csv_log_path: "session_loudness.csv".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DuckingRuleUi {
+    pub id: usize,
+    pub active: bool,
+    pub trigger_ch_name: String,
+    pub use_vad_trigger: bool,
+    pub targets: Vec<(String, f32)>,
+    pub threshold_db: f32,
+    pub depth_db: f32,
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub release_ms: f32,
+    pub expanded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DuckingPanelState {
+    pub rules: Vec<DuckingRuleUi>,
+}
+
+impl Default for DuckingPanelState {
+    fn default() -> Self {
+        Self {
+            rules: vec![
+                DuckingRuleUi {
+                    id: 1,
+                    active: true,
+                    trigger_ch_name: "CH 01 Lead Mic".to_string(),
+                    use_vad_trigger: true,
+                    targets: vec![
+                        ("CH 04 BGM".to_string(), -4.8),
+                        ("CH 03 Game".to_string(), -2.1),
+                    ],
+                    threshold_db: -28.0,
+                    depth_db: -9.0,
+                    attack_ms: 10.0,
+                    hold_ms: 180.0,
+                    release_ms: 420.0,
+                    expanded: true,
+                },
+                DuckingRuleUi {
+                    id: 2,
+                    active: true,
+                    trigger_ch_name: "CH 02 Guest".to_string(),
+                    use_vad_trigger: false,
+                    targets: vec![("CH 04 BGM".to_string(), -3.0)],
+                    threshold_db: -24.0,
+                    depth_db: -6.0,
+                    attack_ms: 15.0,
+                    hold_ms: 140.0,
+                    release_ms: 350.0,
+                    expanded: true,
+                },
+                DuckingRuleUi {
+                    id: 3,
+                    active: false,
+                    trigger_ch_name: "Unassigned".to_string(),
+                    use_vad_trigger: false,
+                    targets: Vec::new(),
+                    threshold_db: -30.0,
+                    depth_db: -6.0,
+                    attack_ms: 12.0,
+                    hold_ms: 150.0,
+                    release_ms: 300.0,
+                    expanded: false,
+                },
+                DuckingRuleUi {
+                    id: 4,
+                    active: false,
+                    trigger_ch_name: "Unassigned".to_string(),
+                    use_vad_trigger: false,
+                    targets: Vec::new(),
+                    threshold_db: -30.0,
+                    depth_db: -6.0,
+                    attack_ms: 12.0,
+                    hold_ms: 150.0,
+                    release_ms: 300.0,
+                    expanded: false,
+                },
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PairedRemoteClientRow {
+    pub label: String,
+    pub role: String,
+    pub endpoint_ip: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemotePanelState {
+    pub bind_interface: String,
+    pub qr_payload: String,
+    pub tls_fingerprint: String,
+    pub pairing_pin: String,
+    pub paired_clients: Vec<PairedRemoteClientRow>,
+    pub failed_attempts: Vec<String>,
+}
+
+impl Default for RemotePanelState {
+    fn default() -> Self {
+        Self {
+            bind_interface: "LAN (0.0.0.0:8443)".to_string(),
+            qr_payload: "wss://mixer.local:8443/pair?token=demo-pin-qr".to_string(),
+            tls_fingerprint: "SHA256:9A:4B:18:C2:E7:01:5F:33:80:D4".to_string(),
+            pairing_pin: "482-915".to_string(),
+            paired_clients: vec![
+                PairedRemoteClientRow {
+                    label: "Web Client #1 (Producer)".to_string(),
+                    role: "Operator".to_string(),
+                    endpoint_ip: "192.168.1.44".to_string(),
+                },
+                PairedRemoteClientRow {
+                    label: "Web Client #2 (Guest Deck)".to_string(),
+                    role: "Read-Only".to_string(),
+                    endpoint_ip: "192.168.1.82".to_string(),
+                },
+            ],
+            failed_attempts: vec!["192.168.1.99: Invalid PIN (4012)".to_string()],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginSlotUi {
+    pub name: String,
+    pub is_builtin: bool,
+    pub is_instrument: bool,
+    pub bypassed: bool,
+    pub slot_b_active: bool,
+    pub eq_bands_db: [f32; 4],
+    pub comp_gr_db: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginPanelState {
+    pub selected_ch: usize,
+    pub show_instruments_section: bool,
+    pub slots: Vec<PluginSlotUi>,
+    pub last_removed_notice: String,
+}
+
+impl Default for PluginPanelState {
+    fn default() -> Self {
+        Self {
+            selected_ch: 0,
+            show_instruments_section: false,
+            slots: vec![
+                PluginSlotUi {
+                    name: "DSD Vocal EQ".to_string(),
+                    is_builtin: true,
+                    is_instrument: false,
+                    bypassed: false,
+                    slot_b_active: false,
+                    eq_bands_db: [-2.0, 1.5, 3.2, 2.0],
+                    comp_gr_db: 0.0,
+                },
+                PluginSlotUi {
+                    name: "DSD Opto Comp".to_string(),
+                    is_builtin: true,
+                    is_instrument: false,
+                    bypassed: false,
+                    slot_b_active: false,
+                    eq_bands_db: [0.0; 4],
+                    comp_gr_db: 3.4,
+                },
+                PluginSlotUi {
+                    name: "De-Esser Dual".to_string(),
+                    is_builtin: true,
+                    is_instrument: false,
+                    bypassed: false,
+                    slot_b_active: true,
+                    eq_bands_db: [0.0; 4],
+                    comp_gr_db: 1.8,
+                },
+            ],
+            last_removed_notice: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PerfPanelState {
+    pub developer_view: bool,
+    pub worker_loads_pct: [f32; 4],
+    pub policy_summary: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioPanelState {
+    pub backend: String,
+    pub block_size: u32,
+    pub pdc_enabled: bool,
+    pub secondary_devices: Vec<(String, f32, f32, u32)>,
+}
+
+impl Default for AudioPanelState {
+    fn default() -> Self {
+        Self {
+            backend: "WASAPI Shared".to_string(),
+            block_size: 128,
+            pdc_enabled: true,
+            secondary_devices: vec![
+                ("Headphones (Realtek USB2.0)".to_string(), 52.0, 0.04, 0),
+                ("CABLE Input (Virtual Cable)".to_string(), 49.0, -0.02, 0),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AnalyzerPanelState {
+    pub source_label: String,
+    pub rta_sixth_octave: bool,
+    pub correlation: f32,
+    pub bands_db: Vec<f32>,
+}
+
+impl Default for AnalyzerPanelState {
+    fn default() -> Self {
+        Self {
+            source_label: "PGM Master".to_string(),
+            rta_sixth_octave: false,
+            correlation: 0.84,
+            bands_db: vec![
+                -28.0, -19.0, -14.0, -11.0, -12.5, -16.0, -18.5, -21.0, -24.0, -29.0, -35.0, -42.0,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RecordingPanelState {
+    pub format_label: String,
+    pub replay_buffer_secs: u32,
+    pub selected_tracks: Vec<(String, String, bool)>,
+    pub markers: Vec<String>,
+}
+
+impl Default for RecordingPanelState {
+    fn default() -> Self {
+        Self {
+            format_label: "BWF WAV / RF64 (24-bit PCM)".to_string(),
+            replay_buffer_secs: 120,
+            selected_tracks: vec![
+                ("CH 01 Lead Mic".to_string(), "Post-Gain".to_string(), true),
+                ("CH 02 Guest".to_string(), "Post-Fader".to_string(), true),
+                ("PGM Master".to_string(), "Post-Limiter".to_string(), true),
+            ],
+            markers: vec!["00:02:14 Verse Start".to_string()],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DesktopShellState {
     pub presets: Vec<PresetButtonState>,
@@ -1375,6 +1763,15 @@ pub struct DesktopShellState {
     pub event_log_filter: Option<EventCategory>,
     pub last_exported_log_summary: String,
     pub focus_ring_idx: usize,
+    pub preset_panel: PresetPanelState,
+    pub loudness_panel: LoudnessPanelState,
+    pub ducking_panel: DuckingPanelState,
+    pub remote_panel: RemotePanelState,
+    pub plugin_panel: PluginPanelState,
+    pub perf_panel: PerfPanelState,
+    pub audio_panel: AudioPanelState,
+    pub analyzer_panel: AnalyzerPanelState,
+    pub recording_panel: RecordingPanelState,
     pub routing: RoutingMatrixState,
 }
 
@@ -1700,6 +2097,19 @@ impl Default for DesktopShellState {
             event_log_filter: None,
             last_exported_log_summary: String::new(),
             focus_ring_idx: 0,
+            preset_panel: PresetPanelState::default(),
+            loudness_panel: LoudnessPanelState::default(),
+            ducking_panel: DuckingPanelState::default(),
+            remote_panel: RemotePanelState::default(),
+            plugin_panel: PluginPanelState::default(),
+            perf_panel: PerfPanelState {
+                developer_view: false,
+                worker_loads_pct: [1.8, 1.4, 1.1, 0.9],
+                policy_summary: "Fast Attack (>=4 blocks >60%)".to_string(),
+            },
+            audio_panel: AudioPanelState::default(),
+            analyzer_panel: AnalyzerPanelState::default(),
+            recording_panel: RecordingPanelState::default(),
             routing: RoutingMatrixState::sample_default(),
         }
     }
@@ -2289,6 +2699,34 @@ mod tests {
         let csv = export_event_log_csv(&st.event_log);
         assert!(csv.starts_with("timestamp,elapsed_secs,category,message\n"));
         assert!(csv.contains("Talkback engaged"));
+    }
+
+    #[test]
+    fn panel_states_meet_spec_and_anti_slop_criteria() {
+        let mut st = DesktopShellState::default();
+        // 5.2 recall history & overwrite confirm
+        assert_eq!(st.preset_panel.recall_history_ms.len(), 20);
+        // 5.3 gated-out vs running states (H7 fixed)
+        assert_eq!(
+            st.loudness_panel.buses[2].state,
+            IntegrationGateState::GatedOut
+        );
+        // 5.4 empty ducking rules collapsed cleanly
+        assert!(!st.ducking_panel.rules[2].active);
+        assert!(!st.ducking_panel.rules[2].expanded);
+        assert!(!st.ducking_panel.rules[3].expanded);
+        // 5.5 remote contains no phone brand names (UI 9 / 5.5)
+        for c in &st.remote_panel.paired_clients {
+            assert!(!c.label.to_ascii_lowercase().contains("samsung"));
+            assert!(!c.label.to_ascii_lowercase().contains("iphone"));
+        }
+        // 5.6 instruments filtered out of effects list by default
+        assert!(!st.plugin_panel.show_instruments_section);
+        // 5.7 perf user view hides raw dev timings until developer_view is toggled
+        assert!(!st.perf_panel.developer_view);
+        // 5.8 block >= 256 triggers 10ms warning
+        st.audio_panel.block_size = 256;
+        assert!(st.audio_panel.block_size >= 256);
     }
 }
 

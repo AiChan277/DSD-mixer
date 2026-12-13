@@ -1,4 +1,5 @@
 use crate::fonts::{embedded_typefaces, make_font};
+use crate::panels_detail::{draw_detail_panel_body, handle_detail_panel_click};
 use crate::routing_matrix::RoutingMatrixView;
 use crate::shell_state::{
     export_event_log_csv, export_event_log_obs_chapters, find_first_overlap, DesktopShellState,
@@ -606,6 +607,19 @@ impl View for SidePanelGenericBodyView {
                         }
                         cx.needs_redraw();
                     }
+                } else {
+                    let active_tab = self.state.borrow().panel_host.active_tab;
+                    let mut st = self.state.borrow_mut();
+                    if handle_detail_panel_click(
+                        active_tab,
+                        &mut st,
+                        b,
+                        pt,
+                        scale,
+                        self.on_cmd.as_ref(),
+                    ) {
+                        cx.needs_redraw();
+                    }
                 }
             }
         });
@@ -778,6 +792,14 @@ impl View for SidePanelGenericBodyView {
                 );
                 y += 27.0 * scale;
             }
+            return;
+        }
+
+        if matches!(
+            st.panel_host.active_tab,
+            SidePanelId::Presets | SidePanelId::Loudness | SidePanelId::Ducking
+        ) {
+            draw_detail_panel_body(st.panel_host.active_tab, &st, canvas, b, scale);
             return;
         }
 

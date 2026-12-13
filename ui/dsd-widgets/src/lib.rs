@@ -2,6 +2,7 @@
 pub mod egui_spike;
 pub mod fonts;
 pub mod meter;
+pub mod panels_detail;
 pub mod routing_matrix;
 pub mod shell_state;
 pub mod shell_view;
