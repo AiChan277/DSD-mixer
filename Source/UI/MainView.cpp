@@ -126,7 +126,6 @@ namespace dsd
 
     void MainView::timerCallback()
     {
-        audioEngineRef.reclaimRetiredResources();
         audioEngineRef.getParamStore().flushDirtyNotifications();
         topBar.updateStats();
 

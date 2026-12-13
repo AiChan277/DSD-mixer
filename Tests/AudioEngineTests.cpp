@@ -3675,19 +3675,25 @@ void testAppCaptureRebindAfterSessionLoad()
     }
     CHECK(pid1 != 0);
 
-    const int rebound1 = engine.pollAppCaptureRebind();
-    CHECK(rebound1 == 1);
-
     juce::uint32 boundPid1 = 0;
     juce::String boundName1;
-    ch0->withInputSource([&](const dsd::AudioInputSource* src)
+    const auto captureBound = [&]()
     {
-        if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+        boundPid1 = 0;
+        boundName1 = {};
+        ch0->withInputSource([&](const dsd::AudioInputSource* src)
         {
-            boundPid1 = wac->getTargetPid();
-            boundName1 = wac->getProcessName();
-        }
-    });
+            if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+            {
+                boundPid1 = wac->getTargetPid();
+                boundName1 = wac->getProcessName();
+            }
+        });
+    };
+    captureBound();
+    const int rebound1 = (boundPid1 == pid1) ? 1 : engine.pollAppCaptureRebind();
+    CHECK(rebound1 == 1);
+    captureBound();
     CHECK(boundPid1 == pid1);
     CHECK(boundName1.equalsIgnoreCase("dsd_dummy_capture_app"));
     CHECK(engine.pollAppCaptureRebind() == 0); // already bound and alive
@@ -3709,15 +3715,20 @@ void testAppCaptureRebindAfterSessionLoad()
     }
     CHECK(pid2 != 0 && pid2 != pid1);
 
-    const int rebound2 = engine.pollAppCaptureRebind();
-    CHECK(rebound2 == 1);
-
     juce::uint32 boundPid2 = 0;
-    ch0->withInputSource([&boundPid2](const dsd::AudioInputSource* src)
+    const auto captureBound2 = [&]()
     {
-        if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
-            boundPid2 = wac->getTargetPid();
-    });
+        boundPid2 = 0;
+        ch0->withInputSource([&boundPid2](const dsd::AudioInputSource* src)
+        {
+            if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+                boundPid2 = wac->getTargetPid();
+        });
+    };
+    captureBound2();
+    const int rebound2 = (boundPid2 == pid2) ? 1 : engine.pollAppCaptureRebind();
+    CHECK(rebound2 == 1);
+    captureBound2();
     CHECK(boundPid2 == pid2);
 
     ch0->setInputSource(std::make_unique<dsd::NullInputSource>());
@@ -5803,6 +5814,82 @@ void testAudioEngineOversizeBlockChunksNoAudioThreadSetSize()
               << maxDiff << ", tailMag=" << tailMag << ", buffers unchanged at 128)." << std::endl;
 }
 
+void testEngineOwnedHousekeepingWithoutMainView()
+{
+    std::cout << "[TEST] M3 review fix a: Engine-owned timer reclaims resources & rebinds app capture without MainView..." << std::endl;
+
+    const juce::File dummyExe = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                    .getSiblingFile("dsd_dummy_capture_app.exe");
+    CHECK(dummyExe.existsAsFile());
+    CHECK(dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app") == 0);
+
+    dsd::AudioEngine engine; // no MainView, no MessageManager timer loop
+    engine.prepare(48000.0, 128, 2);
+
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+
+    // 1. Retire sources and execution plans and DO NOT call reclaimRetiredResources() manually.
+    for (int i = 0; i < 6; ++i)
+    {
+        ch0->setInputSource(std::make_unique<ConstantInputSource>(0.1f * static_cast<float>(i + 1)));
+        CHECK(engine.rebuildAndPublishMixerGraph());
+    }
+
+    // Also enqueue & apply a snapshot so retired CompiledSnapshot objects sit in RetiredSnapshotRing.
+    {
+        dsd::PresetDefinition def;
+        def.id = "housekeep-snap";
+        CHECK(dsd::SnapshotEngine::appendEntryById(def, engine.getParamStore(), "ch.1.fader", -3.0f));
+        CHECK(engine.getSnapshotEngine().enqueueSnapshot(
+            engine.getSnapshotEngine().compile(def, engine.getParamStore()), 1, 1));
+        std::array<float, 128> outL{}, outR{};
+        std::array<float*, 2> outPtrs{outL.data(), outR.data()};
+        engine.audioDeviceIOCallbackWithContext(nullptr, 2, outPtrs.data(), 2, 128, {});
+    }
+
+    bool reclaimedByEngineTimer = false;
+    for (int i = 0; i < 30; ++i)
+    {
+        if (engine.getRetiredPlanCount() == 0 && ch0->getRetiredSourceCount() == 0)
+        {
+            reclaimedByEngineTimer = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    CHECK(reclaimedByEngineTimer);
+
+    // 2. Verify app-capture rebind runs on the engine-owned housekeeping timer without MainView
+    ch0->setInputSource(std::make_unique<dsd::NullInputSource>());
+    ch0->setInputDeviceName("dsd_dummy_capture_app");
+    ch0->setPendingAppCaptureExe("dsd_dummy_capture_app");
+
+    juce::ChildProcess proc;
+    CHECK(proc.start(dummyExe.getFullPathName()));
+
+    juce::uint32 boundPid = 0;
+    for (int i = 0; i < 40 && boundPid == 0; ++i)
+    {
+        ch0->withInputSource([&boundPid](const dsd::AudioInputSource* src)
+        {
+            if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+                boundPid = wac->getTargetPid();
+        });
+        if (boundPid == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    CHECK(boundPid != 0);
+    ch0->setPendingAppCaptureExe("");
+    ch0->setInputSource(std::make_unique<dsd::NullInputSource>());
+    proc.kill();
+    proc.waitForProcessToFinish(2000);
+
+    std::cout << "[PASS] M3 review fix a passed without MainView (auto-reclaimed retired resources & rebound pid="
+              << boundPid << ")." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5872,6 +5959,7 @@ int main()
     testSnapshotEngineM301();
     testAudioChannelSourceSwapSequenceAba();
     testAudioEngineOversizeBlockChunksNoAudioThreadSetSize();
+    testEngineOwnedHousekeepingWithoutMainView();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

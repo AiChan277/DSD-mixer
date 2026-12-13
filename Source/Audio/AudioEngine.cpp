@@ -101,10 +101,12 @@ namespace dsd
         registerEngineParameters(paramStore, *this);
         syncParamStoreFromEngine(paramStore, *this);
         snapshotEngine.registerDefaultSafes(paramStore);
+        startHousekeepingThread();
     }
 
     AudioEngine::~AudioEngine()
     {
+        stopHousekeepingThread();
         audioDeviceStopped();
         dspScheduler.stopWorkers();
 
@@ -112,6 +114,41 @@ namespace dsd
         ExecutionPlan* remaining = activePlan.exchange(nullptr, std::memory_order_seq_cst);
         delete remaining;
         planReclaimer.drainAll();
+    }
+
+    void AudioEngine::startHousekeepingThread()
+    {
+        {
+            std::lock_guard<std::mutex> lock(housekeepingMutex);
+            if (housekeepingThread.joinable())
+                return;
+            housekeepingStop = false;
+        }
+        housekeepingThread = std::thread([this]()
+        {
+            for (;;)
+            {
+                std::unique_lock<std::mutex> lock(housekeepingMutex);
+                if (housekeepingCv.wait_for(lock, std::chrono::milliseconds(40),
+                                            [this]() { return housekeepingStop; }))
+                {
+                    break;
+                }
+                lock.unlock();
+                reclaimRetiredResources();
+            }
+        });
+    }
+
+    void AudioEngine::stopHousekeepingThread() noexcept
+    {
+        {
+            std::lock_guard<std::mutex> lock(housekeepingMutex);
+            housekeepingStop = true;
+        }
+        housekeepingCv.notify_all();
+        if (housekeepingThread.joinable())
+            housekeepingThread.join();
     }
 
     void AudioEngine::prepare(double sampleRate, int maxBlockSize, int numInputs)
@@ -600,7 +637,8 @@ namespace dsd
     {
         const juce::uint32 now = juce::Time::getMillisecondCounter();
         const juce::uint32 prev = lastRebindPollMs.load(std::memory_order_relaxed);
-        if (now - prev < minIntervalMs)
+        const bool firstPoll = !hasPolledRebindOnce.exchange(true, std::memory_order_relaxed);
+        if (!firstPoll && (now - prev) < minIntervalMs)
             return 0;
         lastRebindPollMs.store(now, std::memory_order_relaxed);
         return pollAppCaptureRebind();

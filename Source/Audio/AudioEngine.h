@@ -16,9 +16,11 @@
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace dsd
@@ -120,6 +122,7 @@ namespace dsd
 
         void reclaimRetiredResources()
         {
+            std::lock_guard<std::mutex> lock(reclaimMutex);
             outputManager.reclaimRetiredSinks();
             channelManager.reclaimRetiredSources();
             snapshotEngine.reclaimRetiredSnapshots(*this);
@@ -162,8 +165,17 @@ namespace dsd
                                int chunkSamples,
                                bool isFirstChunk,
                                int64_t startTicks);
+        void startHousekeepingThread();
+        void stopHousekeepingThread() noexcept;
+
         BlockTimingHistogram blockTimingHistogram;
         std::atomic<juce::uint32> lastRebindPollMs{0};
+        std::atomic<bool> hasPolledRebindOnce{false};
+        mutable std::mutex reclaimMutex;
+        std::mutex housekeepingMutex;
+        std::condition_variable housekeepingCv;
+        bool housekeepingStop{false};
+        std::thread housekeepingThread;
 
         double currentSampleRate{DEFAULT_SAMPLE_RATE};
         int currentBlockSize{DEFAULT_BUFFER_SIZE};
