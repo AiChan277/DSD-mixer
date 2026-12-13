@@ -41,7 +41,9 @@ namespace dsd
 
     private:
         class PresetChipButton;
+        class ShellButtonLookAndFeel;
 
+        std::unique_ptr<ShellButtonLookAndFeel> shellButtonLf;
         AudioDeviceManager& deviceManagerRef;
         AudioEngine& audioEngineRef;
         control::ControlServer* controlServerRef{nullptr};

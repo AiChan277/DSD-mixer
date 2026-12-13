@@ -119,8 +119,55 @@ namespace dsd
         juce::uint64 recalls{0};
     };
 
+    class TopBar::ShellButtonLookAndFeel final : public juce::LookAndFeel_V4
+    {
+    public:
+        void drawButtonBackground(juce::Graphics& g,
+                                  juce::Button& button,
+                                  const juce::Colour& /*backgroundColour*/,
+                                  bool shouldDrawButtonAsHighlighted,
+                                  bool shouldDrawButtonAsDown) override
+        {
+            const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
+            constexpr float radius = 3.0f;
+            auto bg = button.getToggleState()
+                ? DSDLookAndFeel::getShellBgRaised().brighter(0.14f)
+                : DSDLookAndFeel::getShellBgRaised();
+            if (shouldDrawButtonAsDown)
+                bg = DSDLookAndFeel::getShellLine();
+            else if (shouldDrawButtonAsHighlighted)
+                bg = bg.brighter(0.08f);
+
+            g.setColour(bg);
+            g.fillRoundedRectangle(bounds, radius);
+            g.setColour(button.getToggleState()
+                            ? DSDLookAndFeel::getShellStateOk()
+                            : DSDLookAndFeel::getShellLine());
+            g.drawRoundedRectangle(bounds, radius, 1.0f);
+        }
+
+        void drawButtonText(juce::Graphics& g,
+                            juce::TextButton& button,
+                            bool /*shouldDrawButtonAsHighlighted*/,
+                            bool /*shouldDrawButtonAsDown*/) override
+        {
+            const auto font = juce::Font(juce::FontOptions(11.0f, juce::Font::bold));
+            g.setFont(font);
+            g.setColour(button.isEnabled()
+                            ? button.findColour(juce::TextButton::textColourOffId)
+                            : DSDLookAndFeel::getShellTextDisabled());
+            g.drawFittedText(button.getButtonText(),
+                             button.getLocalBounds().reduced(6, 2),
+                             juce::Justification::centred,
+                             1);
+        }
+    };
+
     TopBar::TopBar(AudioDeviceManager& devManager, AudioEngine& audioEngine, control::ControlServer* controlServer)
-        : deviceManagerRef(devManager), audioEngineRef(audioEngine), controlServerRef(controlServer)
+        : shellButtonLf(std::make_unique<ShellButtonLookAndFeel>()),
+          deviceManagerRef(devManager),
+          audioEngineRef(audioEngine),
+          controlServerRef(controlServer)
     {
         titleLabel.setText("DSD", juce::dontSendNotification);
         titleLabel.setJustificationType(juce::Justification::centred);
@@ -130,8 +177,9 @@ namespace dsd
         titleLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getShellTextPrimary());
         addAndMakeVisible(titleLabel);
 
-        auto styleTopBtn = [](juce::TextButton& btn)
+        auto styleTopBtn = [this](juce::TextButton& btn)
         {
+            btn.setLookAndFeel(shellButtonLf.get());
             btn.setColour(juce::TextButton::buttonColourId, DSDLookAndFeel::getShellBgRaised());
             btn.setColour(juce::TextButton::buttonOnColourId, DSDLookAndFeel::getShellLine());
             btn.setColour(juce::TextButton::textColourOffId, DSDLookAndFeel::getShellTextPrimary());
@@ -214,7 +262,15 @@ namespace dsd
         updateStats();
     }
 
-    TopBar::~TopBar() = default;
+    TopBar::~TopBar()
+    {
+        for (juce::TextButton* btn : { &presetsMenuBtn, &settingsBtn, &matrixBtn, &perfBtn,
+                                       &stageInspectorBtn, &remoteBtn, &toolsBtn, &saveSessionBtn,
+                                       &loadSessionBtn, &moreBtn })
+        {
+            btn->setLookAndFeel(nullptr);
+        }
+    }
 
     void TopBar::openAudioSettingsDialog()
     {
