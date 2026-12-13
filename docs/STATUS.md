@@ -64,6 +64,10 @@ Every not-yet-implemented path returns `5010 NotImplemented` naming its owning t
 | Id | Question | Raised by | Spec |
 |---|---|---|---|
 | D-2 / M4-02 | Deferred 2026-12-13 by owner: ASIO SDK skipped for now; WASAPI Exclusive is the low-latency path until hardware/SDK is supplied. | M4-02 | [ADR-0004](adr/0004-audio-backends.md) |
+| OPEN-Q-1 | Aux (`aux.1..8`) and Group (`grp.1..4`) per-channel sends-on-fader crosspoints: `ParamStore` / `RoutingEngine` currently register per-channel send levels only for Output buses (`out.<O>.send.ch.<C>.level`). Until per-channel Aux/Group send params exist in `ParamStore`, the mix selector exposes `MAIN` and `OUT 1..M` and marks `Aux`/`Groups` sends disabled without faking (R-02). | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#42-channel-area-and-surrounding-mix-controls-stream-mixer-study-54) |
+| OPEN-Q-2 | Global `ON AIR` vs `MIC LIVE`: defined in `SPEC_UI_REWORK` 4.1 as any `MainMic` channel (or Channel 1 fallback) unmuted, `on == true`, and `fader > -59.0 dB`; external stream-active (`LIVE`) coupling awaits OBS integration (`M7-08`) and Broadcast `LIVE` state (`M6-08`). | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#41-top-bar-and-global-live-alert-bar-m5-17-rework-three-zones-aligned-to-strip-grid) |
+| OPEN-Q-3 | Preset parameter diff preview before recall: `CommandDispatcher::doPresetList` returns metadata/scope/`fadeMs` without the compiled entry diff list; add a `preset.inspect` / diff payload or keep full per-param diff preview marked `OPEN-Q` until added cleanly. | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#41-top-bar-and-global-live-alert-bar-m5-17-rework-three-zones-aligned-to-strip-grid) |
+| OPEN-Q-4 | `48V Phantom` preamp control (no hardware/API control in engine today), calibrated ITU/IEC PPM Broadcast meter ballistics (`M6-02`), and global engine multi-step Undo (`M6-08`). Each is shown explicitly as disabled/scoped (`M6-02`/`M6-08`/`OPEN-Q`) rather than faked (R-02). | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#10-web-client-wireless-mode-dhd-tx2-language) |
 
 ## 5. Measurements
 

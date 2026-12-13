@@ -36,12 +36,19 @@ namespace dsd::tokens
         inline constexpr uint32_t text_primary = 0xFFE2E8F0u;
         inline constexpr uint32_t text_secondary = 0xFF94A3B8u;
         inline constexpr uint32_t text_disabled = 0xFF64748Bu;
+        inline constexpr uint32_t text_on_accent = 0xFF121417u;
         inline constexpr uint32_t accent = 0xFFFF9100u;
         inline constexpr uint32_t state_ok = 0xFF10B981u;
         inline constexpr uint32_t state_warn = 0xFFF59E0Bu;
         inline constexpr uint32_t state_alarm = 0xFFEF4444u;
+        inline constexpr uint32_t state_live = 0xFFB91C1Cu;
+        inline constexpr uint32_t state_live_bright = 0xFFEF4444u;
         inline constexpr uint32_t state_info = 0xFF3B82F6u;
+        inline constexpr uint32_t state_select = 0xFF1D4ED8u;
+        inline constexpr uint32_t state_yellow = 0xFFEAB308u;
         inline constexpr uint32_t state_rec = 0xFFEF4444u;
+        inline constexpr uint32_t surface_key = 0xFF2B313Bu;
+        inline constexpr uint32_t surface_crosshair = 0xFF2A241Cu;
     } // namespace shell
 
     namespace metal

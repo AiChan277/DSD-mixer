@@ -14,24 +14,45 @@
 </head>
 <body>
     <div id="app">
+        <!-- Global Live Mic Alert Bar -->
+        <div class="mic-alert-bar hidden" id="mic-alert-bar">
+            <div class="alert-left">
+                <span class="alert-title" id="alert-mic-text">MIC ON</span>
+                <span class="alert-echo hidden" id="alert-echo-pill">ECHO RISK: MIC TO MONITOR</span>
+            </div>
+            <div class="alert-right mono-stat">
+                <span id="alert-mon-label">MON STREAM</span>
+                <span id="alert-hp-label">HP ACTIVE</span>
+            </div>
+        </div>
+
+        <!-- Three-Zone Reworked TopBar -->
         <header class="top-bar">
-            <div class="brand-group">
+            <div class="zone-left">
                 <span class="brand-mark">DSD Mixer</span>
-                <span class="preset-pill" id="active-preset-pill">Preset: --</span>
-                <span class="badge-live hidden" id="badge-live">LIVE</span>
-                <span class="badge-rec hidden" id="badge-rec">REC</span>
-                <span class="badge-alarm hidden" id="badge-alarm">ALARM</span>
+                <div class="preset-grid" id="preset-grid"></div>
+                <button type="button" class="slate-key" id="preset-list-btn">PRESET LIST</button>
             </div>
 
-            <div class="telemetry-group">
-                <span class="mono-stat" id="stat-lufs" title="Stream Bus Short-Term Loudness">LUFS --.-</span>
-                <span class="mono-stat" id="stat-dsp" title="Engine DSP Load">DSP --.-%</span>
-                <span class="mono-stat" id="stat-latency" title="WebSocket Ping Latency">RTT -- ms</span>
+            <div class="zone-center">
+                <span class="live-chip" id="top-on-air-chip">OFF AIR</span>
+                <span class="mono-stat clock-readout" id="top-clock-hms">00:00:00</span>
+                <span class="monitor-chip" id="top-monitor-chip">MON MAIN</span>
             </div>
 
-            <div class="controls-group">
-                <div class="segmented" role="group" aria-label="Layout mode">
-                    <button type="button" class="seg-btn active" id="mode-tablet-btn">Tablet</button>
+            <div class="zone-right">
+                <div class="telemetry-pod">
+                    <span class="mono-stat" id="stat-rate">48 kHz</span>
+                    <span class="mono-stat" id="stat-buf">128 smp</span>
+                    <span class="mono-stat" id="stat-lufs">LUFS -inf</span>
+                    <span class="mono-stat" id="stat-dsp">DSP 0.0%</span>
+                    <span class="mono-stat" id="stat-latency">RTT -- ms</span>
+                    <span class="device-lamp" id="device-lamp" title="Engine Status"></span>
+                </div>
+
+                <div class="segmented" role="group" aria-label="Surface mode">
+                    <button type="button" class="seg-btn active" id="mode-simple-btn">Simple</button>
+                    <button type="button" class="seg-btn" id="mode-detailed-btn">Detailed</button>
                     <button type="button" class="seg-btn" id="mode-deck-btn">Deck</button>
                 </div>
 
@@ -41,34 +62,114 @@
                     <span class="role-badge" id="role-badge"></span>
                 </button>
 
-                <button type="button" class="icon-btn" id="fullscreen-btn" title="Toggle Fullscreen">FULL</button>
+                <button type="button" class="slate-key compact-key" id="fullscreen-btn" title="Toggle Fullscreen">FULL</button>
             </div>
         </header>
 
-        <section class="preset-actions-bar">
-            <div class="preset-grid" id="preset-grid"></div>
-            <div class="action-buttons" id="action-buttons">
-                <button type="button" class="action-btn" id="btn-mute-mic">MUTE MIC</button>
-                <button type="button" class="action-btn" id="btn-cough">COUGH</button>
-                <button type="button" class="action-btn" id="btn-brb">BRB</button>
-                <button type="button" class="action-btn" id="btn-talkback">TALKBACK</button>
-                <button type="button" class="action-btn" id="btn-rec">REC</button>
+        <!-- Surrounding Mix Focus & Meter Bar -->
+        <section class="mix-control-bar" id="mix-control-bar">
+            <div class="bank-and-mix">
+                <div class="bank-tabs" id="bank-tabs"></div>
+                <div class="mix-focus-group" id="mix-focus-group">
+                    <span class="section-micro-label">MIX</span>
+                    <button type="button" class="mini-pill active" data-mix="main">MAIN</button>
+                    <button type="button" class="mini-pill" data-mix="out.1">OUT 1</button>
+                    <button type="button" class="mini-pill" data-mix="out.2">OUT 2</button>
+                    <button type="button" class="mini-pill" data-mix="out.3">OUT 3</button>
+                    <button type="button" class="mini-pill" data-mix="out.4">OUT 4</button>
+                    <button type="button" class="mini-pill disabled-state" disabled title="Per-channel Aux sends await ParamStore expansion (OPEN-Q-1)">AUX (OPEN-Q)</button>
+                </div>
+            </div>
+
+            <div class="meter-and-actions">
+                <div class="segmented" role="group" aria-label="Meter mode">
+                    <button type="button" class="seg-btn active" id="meter-peak-btn">PEAK</button>
+                    <button type="button" class="seg-btn" id="meter-bcast-btn" title="RMS/Hold display; calibrated ITU/IEC PPM ballistics complete in M6-02">BROADCAST (M6-02)</button>
+                </div>
             </div>
         </section>
 
-        <section class="bank-strip-bar">
-            <div class="bank-tabs" id="bank-tabs"></div>
-            <div class="loudness-strip" id="loudness-strip">
-                <span class="loudness-label">STREAM / MASTER LOUDNESS</span>
-                <span class="mono-stat" id="loud-m">M --.- LUFS</span>
-                <span class="mono-stat" id="loud-i">I --.- LUFS</span>
-                <span class="mono-stat" id="loud-tp">TP --.- dBTP</span>
-            </div>
-        </section>
-
+        <!-- Main TX2 / Detailed / Producer Workspace -->
         <main class="surface-main" id="surface-main">
-            <div class="fader-bank" id="fader-bank"></div>
-            <div class="deck-grid hidden" id="deck-grid"></div>
+            <!-- Standard / Simple Console View + Detailed Tabs Host -->
+            <div class="tx2-workspace" id="tx2-workspace">
+                <div class="tx2-console-region" id="tx2-console-region">
+                    <div class="fader-bank" id="fader-bank"></div>
+
+                    <!-- Detailed Page Overlay / Panel (shown when mode=detailed and page active) -->
+                    <section class="detailed-panel hidden" id="detailed-panel">
+                        <div class="detailed-page-header">
+                            <span class="detailed-page-title" id="detailed-page-title">CHANNEL</span>
+                            <div class="detailed-page-tabs" id="detailed-page-tabs">
+                                <button type="button" class="page-tab active" data-page="channel">CHANNEL</button>
+                                <button type="button" class="page-tab" data-page="sources">SOURCES</button>
+                                <button type="button" class="page-tab" data-page="eqdyn">EQ / DYN</button>
+                                <button type="button" class="page-tab" data-page="bus">BUS</button>
+                                <button type="button" class="page-tab" data-page="routing">ROUTING</button>
+                            </div>
+                        </div>
+                        <div class="detailed-page-body" id="detailed-page-body"></div>
+                    </section>
+                </div>
+
+                <!-- Right-Hand Broadcast Column (ON AIR, SVG Dot-Ring Clock, Actions, Tall PGM Master Meter) -->
+                <aside class="tx2-right-bay" id="tx2-right-bay">
+                    <div class="clock-onair-card">
+                        <div class="onair-block" id="right-on-air-block">ON AIR</div>
+                        <div class="clock-ring-wrap">
+                            <svg class="clock-ring-svg" id="clock-ring-svg" viewBox="0 0 120 120" aria-hidden="true"></svg>
+                            <div class="clock-ring-center">
+                                <span class="mono-stat clock-big" id="right-clock-hms">00:00:00</span>
+                                <span class="clock-sub" id="right-clock-sub">READY</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="broadcast-actions-grid">
+                        <button type="button" class="action-btn" id="btn-mute-mic">MUTE MIC</button>
+                        <button type="button" class="action-btn" id="btn-cough">COUGH</button>
+                        <button type="button" class="action-btn disabled-state" id="btn-brb" title="Completes in M7-13">BRB (M7-13)</button>
+                        <button type="button" class="action-btn disabled-state" id="btn-talkback" title="Completes in M6-04">TALKBACK</button>
+                        <button type="button" class="action-btn disabled-state" id="btn-rec" title="Completes in M6-07">REC</button>
+                    </div>
+
+                    <div class="master-meter-card">
+                        <div class="section-heading">
+                            <span>PGM / MASTER</span>
+                            <span class="section-rule rule-ok"></span>
+                        </div>
+                        <div class="master-body">
+                            <div class="fader-with-scale">
+                                <div class="db-scale mono-stat">
+                                    <span>+12</span>
+                                    <span>0</span>
+                                    <span>-10</span>
+                                    <span>-20</span>
+                                    <span>-40</span>
+                                    <span>-inf</span>
+                                </div>
+                                <div class="fader-track master-track" id="master-fader-track">
+                                    <div class="fader-fill" id="master-fader-fill"></div>
+                                    <div class="fader-thumb" id="master-fader-thumb"></div>
+                                </div>
+                            </div>
+                            <div class="meter-col tall-meter">
+                                <div class="meter-bar-bg"><div class="meter-bar-fill" id="master-meter-l"></div></div>
+                                <div class="meter-bar-bg"><div class="meter-bar-fill" id="master-meter-r"></div></div>
+                            </div>
+                        </div>
+                        <div class="master-readouts mono-stat">
+                            <span id="master-db-val">0.0 dB</span>
+                            <span id="loud-m">M -inf</span>
+                            <span id="loud-i">I -inf</span>
+                            <span id="loud-tp">TP -inf</span>
+                        </div>
+                    </div>
+                </aside>
+            </div>
+
+            <!-- Producer Button Deck View -->
+            <div class="deck-producer-wrap hidden" id="deck-producer-wrap"></div>
         </main>
 
         <footer class="status-footer">
@@ -77,6 +178,18 @@
         </footer>
     </div>
 
+    <!-- Preset List Modal -->
+    <div class="modal-overlay hidden" id="preset-list-modal">
+        <div class="modal-box">
+            <div class="modal-header">
+                <span class="modal-title">Preset List & Scope Preview</span>
+                <button type="button" class="modal-close-btn" id="close-preset-list-btn">Close</button>
+            </div>
+            <div class="modal-body" id="preset-list-body"></div>
+        </div>
+    </div>
+
+    <!-- Remote Connection Modal -->
     <div class="modal-overlay hidden" id="connection-modal">
         <div class="modal-box">
             <div class="modal-header">

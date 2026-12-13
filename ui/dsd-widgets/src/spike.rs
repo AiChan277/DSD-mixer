@@ -68,8 +68,8 @@ struct SharedSpikeStats {
 
 impl SharedSpikeStats {
     fn new() -> Self {
-        let mut meters = vec![MeterState::default(); 40];
-        advance_meter_bank(&mut meters, 0.5, 1.0 / 60.0);
+        let mut meters = vec![MeterState::default(); 32];
+        advance_meter_bank(&mut meters, 0.5, 1.0 / 30.0);
         Self {
             meters: Rc::new(RefCell::new(meters)),
             strip: Rc::new(RefCell::new(StripWidgetState::default())),
@@ -234,7 +234,7 @@ impl MainBenchHarness {
             .background_color(to_vizia_color(shell::BG_BASE));
 
             let shared_timer = shared.clone();
-            let timer = cx.add_timer(Duration::from_millis(16), None, move |cx, action| {
+            let timer = cx.add_timer(Duration::from_millis(33), None, move |cx, action| {
                 if let TimerAction::Tick(_) = action {
                     cx.emit_to(harness_ent, SpikeTickMsg { close_now: false });
                     if let Some(aux) = shared_timer.borrow().aux_view_entity {
@@ -268,7 +268,7 @@ impl View for MainBenchHarness {
                 st.warmup_frames += 1;
                 {
                     let mut m = st.meters.borrow_mut();
-                    advance_meter_bank(&mut m, elapsed, 1.0 / 60.0);
+                    advance_meter_bank(&mut m, elapsed, 1.0 / 30.0);
                 }
                 let mut strip = st.strip.borrow_mut();
                 strip.fader_db = -6.0 + 5.0 * (elapsed * 1.4).sin();
@@ -288,7 +288,7 @@ impl View for MainBenchHarness {
             }
 
             let frame_count = self.shared.borrow().win1_draw_us.borrow().len();
-            let finished = elapsed >= self.duration_secs && frame_count >= 180;
+            let finished = elapsed >= self.duration_secs && frame_count >= 90;
             if finished {
                 self.closed.set(true);
                 let (w1, w2, aux) = {
@@ -638,6 +638,9 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
         pos: (i32, i32),
         with_strip_and_meters: bool,
         use_two_windows: bool,
+        idle_no_redraw: bool,
+        timer_ms: u64,
+        meter_count: usize,
     }
 
     let cases = [
@@ -648,6 +651,9 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
             pos: (40, 40),
             with_strip_and_meters: false,
             use_two_windows: false,
+            idle_no_redraw: false,
+            timer_ms: 16,
+            meter_count: 40,
         },
         ProfileCase {
             name: "empty_2560_1win",
@@ -656,6 +662,9 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
             pos: (-32000, -32000),
             with_strip_and_meters: false,
             use_two_windows: false,
+            idle_no_redraw: false,
+            timer_ms: 16,
+            meter_count: 40,
         },
         ProfileCase {
             name: "full_2560_1win_meters",
@@ -664,6 +673,9 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
             pos: (-32000, -32000),
             with_strip_and_meters: true,
             use_two_windows: false,
+            idle_no_redraw: false,
+            timer_ms: 16,
+            meter_count: 40,
         },
         ProfileCase {
             name: "full_2560_2win_static_aux",
@@ -672,6 +684,31 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
             pos: (-32000, -32000),
             with_strip_and_meters: true,
             use_two_windows: true,
+            idle_no_redraw: false,
+            timer_ms: 16,
+            meter_count: 40,
+        },
+        ProfileCase {
+            name: "idle_2560",
+            w: 2560,
+            h: 1440,
+            pos: (-32000, -32000),
+            with_strip_and_meters: true,
+            use_two_windows: false,
+            idle_no_redraw: true,
+            timer_ms: 33,
+            meter_count: 32,
+        },
+        ProfileCase {
+            name: "active_30hz_32m_2560",
+            w: 2560,
+            h: 1440,
+            pos: (-32000, -32000),
+            with_strip_and_meters: true,
+            use_two_windows: false,
+            idle_no_redraw: false,
+            timer_ms: 33,
+            meter_count: 32,
         },
     ];
 
@@ -690,7 +727,7 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
     let meter_ent: Rc<Cell<Option<Entity>>> = Rc::new(Cell::new(None));
     let root_ent: Rc<Cell<Option<Entity>>> = Rc::new(Cell::new(None));
 
-    let meters = Rc::new(RefCell::new(vec![MeterState::default(); 40]));
+    let meters = Rc::new(RefCell::new(vec![MeterState::default(); cfg.meter_count]));
     let strip = Rc::new(RefCell::new(StripWidgetState::default()));
 
     let f_app = frames.clone();
@@ -764,38 +801,55 @@ pub fn run_spike_profile_case(case_name: &str) -> Result<(), String> {
             let s_t = s_w1.clone();
             let t0 = Instant::now();
 
-            let timer = cx.add_timer(Duration::from_millis(16), None, move |cx, action| {
-                if let TimerAction::Tick(_) = action {
-                    let cur = f_t.get() + 1;
-                    f_t.set(cur);
-                    if cur == 15 {
-                        ts_t.set(Some(Instant::now()));
-                        pc_t.set(process_cpu_seconds());
-                        tc_t.set(thread_cpu_seconds());
-                    }
-                    if cfg.with_strip_and_meters {
-                        let el = t0.elapsed().as_secs_f32();
-                        advance_meter_bank(&mut m_t.borrow_mut(), el, 1.0 / 60.0);
-                        s_t.borrow_mut().meter = m_t.borrow()[0];
-                        if let Some(e) = se_t.get() {
+            let timer = cx.add_timer(
+                Duration::from_millis(cfg.timer_ms),
+                None,
+                move |cx, action| {
+                    if let TimerAction::Tick(_) = action {
+                        let cur = f_t.get() + 1;
+                        f_t.set(cur);
+                        if cur == 15 {
+                            ts_t.set(Some(Instant::now()));
+                            pc_t.set(process_cpu_seconds());
+                            tc_t.set(thread_cpu_seconds());
+                        }
+                        if cfg.idle_no_redraw {
+                            if cur >= 75 {
+                                if let Some(w) = w2_t.get() {
+                                    cx.emit_to(w, WindowEvent::WindowClose);
+                                }
+                                if let Some(w) = w1_t.get() {
+                                    cx.emit_to(w, WindowEvent::WindowClose);
+                                }
+                            }
+                            return;
+                        }
+                        if cfg.with_strip_and_meters {
+                            let el = t0.elapsed().as_secs_f32();
+                            let dt = (cfg.timer_ms as f32) / 1000.0;
+                            advance_meter_bank(&mut m_t.borrow_mut(), el, dt);
+                            s_t.borrow_mut().meter = m_t.borrow()[0];
+                            if let Some(e) = se_t.get() {
+                                cx.with_current(e, |cx| cx.needs_redraw());
+                            }
+                            if let Some(e) = me_t.get() {
+                                cx.with_current(e, |cx| cx.needs_redraw());
+                            }
+                        } else if let Some(e) = re_t.get() {
                             cx.with_current(e, |cx| cx.needs_redraw());
                         }
-                        if let Some(e) = me_t.get() {
-                            cx.with_current(e, |cx| cx.needs_redraw());
-                        }
-                    } else if let Some(e) = re_t.get() {
-                        cx.with_current(e, |cx| cx.needs_redraw());
-                    }
-                    if cur >= 135 {
-                        if let Some(w) = w2_t.get() {
-                            cx.emit_to(w, WindowEvent::WindowClose);
-                        }
-                        if let Some(w) = w1_t.get() {
-                            cx.emit_to(w, WindowEvent::WindowClose);
+                        let target_frames = if cfg.timer_ms >= 30 { 90 } else { 135 };
+                        if cur >= target_frames {
+                            if let Some(w) = w2_t.get() {
+                                cx.emit_to(w, WindowEvent::WindowClose);
+                            }
+                            if let Some(w) = w1_t.get() {
+                                cx.emit_to(w, WindowEvent::WindowClose);
+                            }
                         }
                     }
-                }
-            });
+                },
+            );
             cx.start_timer(timer);
         })
         .title(cfg.name)

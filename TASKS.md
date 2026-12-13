@@ -209,6 +209,7 @@ the UI (AGENTS R-18).
   (from the UI audit) ticked in the Rust UI; owner sign-off; remove the JUCE main window, dialogs and
   `--ui=juce`; JUCE G-UI gates replaced by the Rust ones. Accept: `.\tools\ci.ps1` green after removal;
   owner sign-off quoted in the commit.
+- [ ] **M5-17 TopBar rework, surrounding UI, and TX2 wireless mode** (UI 1.1, 4.1, 4.2, 5.1, 10; brief `docs/phases/M5-17-owner-brief-2026-12-13.md`). Rework the desktop Rust three-zone TopBar + global `MIC ON` bar + 5.3 dark-token grouped Routing Matrix + 5.4 surrounding mix/monitor/meter controls, optimize idle/~30 Hz meter redraw (`<= 10 %` CPU at `2560x1440`), and upgrade `WebClient/` to DHD TX2 Simple view, persisted Detailed mode (`CHANNEL`/`SOURCES`/`EQ-DYN`/`BUS`/`ROUTING`), and Producer Button Deck. Channel strip stays frozen except display panel interior. Accept: targeted Rust (`dsd-tokens`/`dsd-widgets`/`dsd-ui` incl. G-UI-5/G-UI-6 and 30 Hz `--spike-bench`) and WebClient protocol tests pass; before/after snapshots (desktop 1280/1920/2560 @ 100/150/200%, tablet 1024x768, phone 390x844, Simple & Detailed) under `docs/phases/snapshots/M5-17/` reviewed and visually approved by the owner in the M5 PR.
 
 **M5 Verification Gate**: `.\tools\ci.ps1` with G-UI-1 to G-UI-8; 60-minute soak at 128 samples with
 the UI killed every 5 minutes: zero xruns caused by UI restarts; owner review of the gallery.

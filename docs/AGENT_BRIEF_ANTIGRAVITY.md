@@ -157,6 +157,15 @@ Per milestone `docs/phases/M<n>-report.md`: tasks done with commit ids, the gate
 measured numbers against ARCHITECTURE 9.3, gallery diff summary with links to snapshots, open items
 and owner questions. Keep it factual; say plainly what failed or was skipped.
 
+## 8a. Owner notes log
+
+Dated owner instructions that apply from the given time on. Read the newest first.
+
+| Date and time | Note |
+|---|---|
+| 2026-12-13 19:07 (UTC+07:00) | [Addendum: strip frozen and only the surrounding UI changes; TX2 style for wireless mode with a Detailed option; routing matrix reference; study of other stream mixers](phases/M5-17-owner-brief-2026-12-13.md#5-addendum-2026-12-13-1907-utc0700-scope-wireless-mode-detailed-mode-other-stream-mixers) |
+| 2026-12-13 19:00 (UTC+07:00) | [M5-17 owner brief: D-10 Option A, visual approvals, TopBar rework with DHD study](phases/M5-17-owner-brief-2026-12-13.md) |
+
 ## 9. Ringkasan untuk Rachel (Bahasa Indonesia)
 
 - AG mulai dari M0. Di M0 ia merapikan repo (dengan persetujuan Anda), membuat `tools/ci.ps1`,

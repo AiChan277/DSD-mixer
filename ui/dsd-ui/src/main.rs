@@ -61,6 +61,26 @@ fn main() -> Result<(), ApplicationError> {
         return Ok(());
     }
 
+    if let Some(dir_str) = parse_arg_value(&args, "--snapshot=") {
+        let dir = PathBuf::from(dir_str);
+        let state = dsd_widgets::shell_state::DesktopShellState::default();
+        match dsd_widgets::shell_view::run_m517_desktop_snapshots(&dir, &state) {
+            Ok(results) => {
+                for (name, r) in results {
+                    println!(
+                        "DESKTOP_SNAPSHOT_OK file={} size={}x{} render_ms={:.2} encode_ms={:.2}",
+                        name, r.width_px, r.height_px, r.render_ms, r.encode_ms
+                    );
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("DESKTOP_SNAPSHOT_ERR: {err}");
+                std::process::exit(2);
+            }
+        }
+    }
+
     if let Some(dir_str) = parse_arg_value(&args, "--spike-snapshot=") {
         let dir = PathBuf::from(dir_str);
         match dsd_widgets::spike::run_spike_snapshot(&dir) {
@@ -166,12 +186,15 @@ fn main() -> Result<(), ApplicationError> {
 
     Application::new(|cx| {
         dsd_widgets::register_embedded_fonts(cx);
-        Window::new(cx, |cx| {
-            VStack::new(cx, |cx| {
-                Label::new(cx, "DSD Mixer UI")
-                    .color(dsd_widgets::to_vizia_color(dsd_tokens::shell::TEXT_PRIMARY));
-            })
-            .background_color(dsd_widgets::to_vizia_color(dsd_tokens::shell::BG_BASE));
+        let state = std::rc::Rc::new(std::cell::RefCell::new(
+            dsd_widgets::shell_state::DesktopShellState::default(),
+        ));
+        Window::new(cx, move |cx| {
+            dsd_widgets::shell_view::build_desktop_shell_scene(
+                cx,
+                state.clone(),
+                dsd_widgets::shell_state::ActiveSurfaceView::MainConsole,
+            );
         })
         .title("DSD Mixer UI")
         .inner_size((1280, 720));

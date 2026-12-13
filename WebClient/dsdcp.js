@@ -430,6 +430,37 @@ class DSDCPClient {
         return this.sendCommand('preset.recall', params);
     }
 
+    presetStore(name, scope = {}, fadeMs = 3.0, id = null) {
+        const params = { name: String(name), scope, fadeMs: Number(fadeMs) };
+        if (id) params.id = String(id);
+        return this.sendCommand('preset.store', params);
+    }
+
+    presetDelete(id) {
+        return this.sendCommand('preset.delete', { id: String(id) });
+    }
+
+    sourceList(ch = null) {
+        const params = ch ? { ch: Number(ch) } : {};
+        return this.sendCommand('source.list', params);
+    }
+
+    sourceAssign(ch, source) {
+        return this.sendCommand('source.assign', { ch: Number(ch), source });
+    }
+
+    pluginList(ch) {
+        return this.sendCommand('plugin.list', { ch: Number(ch) });
+    }
+
+    pluginBypass(ch, slot, bypassed) {
+        return this.sendCommand('plugin.bypass', { ch: Number(ch), slot: Number(slot), bypassed: Boolean(bypassed) });
+    }
+
+    routeSet(from, to, fields = {}) {
+        return this.sendCommand('route.set', Object.assign({ from: String(from), to: String(to) }, fields));
+    }
+
     systemInfo() {
         return this.sendCommand('system.info', {});
     }

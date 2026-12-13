@@ -84,6 +84,40 @@ mod tests {
             ratio_secondary_raised >= 4.5,
             "secondary vs bg.raised contrast was {ratio_secondary_raised:.2}"
         );
+
+        let ratio_on_accent = shell::TEXT_ON_ACCENT.contrast_ratio(shell::ACCENT);
+        let ratio_on_ok = shell::TEXT_ON_ACCENT.contrast_ratio(shell::STATE_OK);
+        let ratio_on_yellow = shell::TEXT_ON_ACCENT.contrast_ratio(shell::STATE_YELLOW);
+        let ratio_primary_live = shell::TEXT_PRIMARY.contrast_ratio(shell::STATE_LIVE);
+        let ratio_primary_select = shell::TEXT_PRIMARY.contrast_ratio(shell::STATE_SELECT);
+        let ratio_primary_key = shell::TEXT_PRIMARY.contrast_ratio(shell::SURFACE_KEY);
+        let ratio_primary_cross = shell::TEXT_PRIMARY.contrast_ratio(shell::SURFACE_CROSSHAIR);
+
+        assert!(
+            ratio_on_accent >= 4.5,
+            "on_accent vs accent {ratio_on_accent:.2}"
+        );
+        assert!(ratio_on_ok >= 4.5, "on_accent vs state_ok {ratio_on_ok:.2}");
+        assert!(
+            ratio_on_yellow >= 4.5,
+            "on_accent vs state_yellow {ratio_on_yellow:.2}"
+        );
+        assert!(
+            ratio_primary_live >= 4.5,
+            "primary vs state_live {ratio_primary_live:.2}"
+        );
+        assert!(
+            ratio_primary_select >= 4.5,
+            "primary vs state_select {ratio_primary_select:.2}"
+        );
+        assert!(
+            ratio_primary_key >= 4.5,
+            "primary vs surface_key {ratio_primary_key:.2}"
+        );
+        assert!(
+            ratio_primary_cross >= 4.5,
+            "primary vs surface_crosshair {ratio_primary_cross:.2}"
+        );
     }
 
     #[test]

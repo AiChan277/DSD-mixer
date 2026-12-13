@@ -199,6 +199,33 @@ async function main() {
             (err) => Number(err.code) === 5010
         );
 
+        // M5-17 Detailed mode endpoints: source.list/assign, route.set, EQ/DYN params, routing preset store/recall/delete
+        await client.sourceAssign(2, { kind: 'sine', frequencyHz: 1000, amplitude: 0.25 });
+        const slist = await client.sourceList(2);
+        assert.equal(slist.ok, true);
+        assert.equal(slist.result?.channels?.[0]?.source?.kind, 'generator.sine');
+        await client.sourceAssign(2, { kind: 'none' });
+
+        await client.routeSet('ch.1', 'out.2', { enabled: true, level: -3.0, pre: false });
+        const routeCheck = await client.paramGet('out.2.send.ch.1.enabled');
+        assert.equal(routeCheck.result?.values?.['out.2.send.ch.1.enabled'], true);
+
+        await client.paramSet('ch.1.eq.low.gain', 3.5);
+        const eqGet = await client.paramGet('ch.1.eq.low.gain');
+        assert.ok(Math.abs(Number(eqGet.result?.values?.['ch.1.eq.low.gain']) - 3.5) < 0.05);
+
+        const pListRes = await client.pluginList(1);
+        assert.equal(pListRes.ok, true);
+
+        const stored = await client.presetStore('M517 Matrix Test', { mix: false, processing: false, routing: true, system: false }, 3.0);
+        assert.equal(stored.ok, true);
+        const storedId = stored.result?.id;
+        assert.ok(storedId);
+        const recMat = await client.presetRecall(storedId);
+        assert.equal(recMat.ok, true);
+        const delMat = await client.presetDelete(storedId);
+        assert.equal(delMat.ok, true);
+
         client.disconnect();
         console.log('[PASS] WebClient DSDCP v2 integration test passed all checks');
     } finally {

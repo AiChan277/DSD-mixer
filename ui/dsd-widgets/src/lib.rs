@@ -2,9 +2,13 @@
 pub mod egui_spike;
 pub mod fonts;
 pub mod meter;
+pub mod routing_matrix;
+pub mod shell_state;
+pub mod shell_view;
 pub mod snapshot;
 pub mod spike;
 pub mod strip;
+pub mod topbar;
 
 use dsd_tokens::RgbaColor;
 use vizia::prelude::{Color, Context};
@@ -55,5 +59,60 @@ mod tests {
         );
         assert_eq!(shell_grid_px(), 4);
         assert_eq!(shell_corner_radius_px(), 3);
+    }
+
+    #[test]
+    fn topbar_has_zero_control_overlaps_across_widths_and_scales() {
+        let state = shell_state::DesktopShellState::default();
+        for &scale in &[1.0_f32, 1.5, 2.0] {
+            for &logical_w in &[1280.0_f32, 1440.0, 1920.0, 2560.0] {
+                let layout =
+                    topbar::compute_topbar_layout(0.0, 0.0, logical_w * scale, scale, &state);
+                let overlap = shell_state::find_first_overlap(&layout.collision_boxes);
+                assert!(
+                    overlap.is_none(),
+                    "overlap at width={logical_w} scale={scale}: {overlap:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn routing_matrix_group_rollup_reports_check_dot_and_empty() {
+        let mut matrix = shell_state::RoutingMatrixState::sample_default();
+        matrix.collapsed_groups.push("Desktop & Apps".to_string());
+        let rows = routing_matrix::build_display_rows(&matrix);
+        let group_row = rows
+            .iter()
+            .find_map(|r| match r {
+                routing_matrix::DisplayRow::GroupHeader {
+                    group,
+                    child_indices,
+                    ..
+                } if group == "Desktop & Apps" => Some(child_indices.clone()),
+                _ => None,
+            })
+            .expect("collapsed Desktop & Apps group present");
+        assert_eq!(
+            routing_matrix::group_cell_mark(&matrix, &group_row, 0),
+            shell_state::CrosspointMark::Routed
+        );
+        assert_eq!(
+            routing_matrix::group_cell_mark(&matrix, &group_row, 1),
+            shell_state::CrosspointMark::Partial
+        );
+        assert_eq!(
+            routing_matrix::group_cell_mark(&matrix, &group_row, 2),
+            shell_state::CrosspointMark::Partial
+        );
+        for s in &mut matrix.sources {
+            if s.group == "Desktop & Apps" {
+                s.sends_enabled[2] = false;
+            }
+        }
+        assert_eq!(
+            routing_matrix::group_cell_mark(&matrix, &group_row, 2),
+            shell_state::CrosspointMark::Empty
+        );
     }
 }
