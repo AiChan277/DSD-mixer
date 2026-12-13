@@ -66,7 +66,21 @@ namespace dsd::SnapshotGallery
 
         bool renderComponent(juce::Component& component, const juce::File& file, float scaleFactor)
         {
-            return writePng(component.createComponentSnapshot(component.getLocalBounds(), true, scaleFactor), file);
+            const auto r = component.getLocalBounds();
+            if (r.isEmpty())
+                return false;
+
+            const int w = juce::roundToInt(scaleFactor * static_cast<float>(r.getWidth()));
+            const int h = juce::roundToInt(scaleFactor * static_cast<float>(r.getHeight()));
+            juce::Image image(component.isOpaque() ? juce::Image::RGB : juce::Image::ARGB,
+                              w, h, true, juce::SoftwareImageType{});
+            juce::Graphics g(image);
+            if (w != r.getWidth() || h != r.getHeight())
+                g.addTransform(juce::AffineTransform::scale(
+                    static_cast<float>(w) / static_cast<float>(r.getWidth()),
+                    static_cast<float>(h) / static_cast<float>(r.getHeight())));
+            component.paintEntireComponent(g, true);
+            return writePng(image, file);
         }
 
         class BackdropHost : public juce::Component
@@ -182,7 +196,13 @@ namespace dsd::SnapshotGallery
                   workArea(0, 0, workWidth, workHeight)
             {
                 mainViewRef.setSize(workWidth, workHeight);
-                backdropSnapshot = mainViewRef.createComponentSnapshot(mainViewRef.getLocalBounds(), true, 1.0f);
+                backdropSnapshot = juce::Image(
+                    mainViewRef.isOpaque() ? juce::Image::RGB : juce::Image::ARGB,
+                    workWidth, workHeight, true, juce::SoftwareImageType{});
+                {
+                    juce::Graphics bg(backdropSnapshot);
+                    mainViewRef.paintEntireComponent(bg, true);
+                }
 
                 const juce::BorderSize<int> frame(32, 8, 8, 8);
                 const auto clamped = WindowBounds::computeClampedBounds(

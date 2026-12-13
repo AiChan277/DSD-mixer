@@ -29,16 +29,21 @@ namespace dsd
         if (!isSnapshotMode)
             SceneManager::getInstance().loadFromFile(SceneManager::getDefaultFile());
 
-        // 3. Create and initialise Audio Device Manager (WASAPI default)
+        // 3. Create and initialise Audio Device Manager (deterministic reference device in snapshot mode)
         deviceManager = std::make_unique<AudioDeviceManager>();
-        const auto savedDeviceXml = isSnapshotMode ? std::unique_ptr<juce::XmlElement>()
-                                                   : settings.getAudioDeviceSetupXml();
-        deviceManager->initialize(2, 2, savedDeviceXml.get());
-        if (!isSnapshotMode)
+        if (isSnapshotMode)
+        {
+            deviceManager->initializeForSnapshot();
+        }
+        else
+        {
+            const auto savedDeviceXml = settings.getAudioDeviceSetupXml();
+            deviceManager->initialize(2, 2, savedDeviceXml.get());
             deviceManager->getJuceManager().addChangeListener(this);
 
-        // 4. Initialize Multi-Device Manager for Windows Audio streams
-        MultiDeviceManager::getInstance().initialize(deviceManager->getJuceManager());
+            // 4. Initialize Multi-Device Manager for Windows Audio streams
+            MultiDeviceManager::getInstance().initialize(deviceManager->getJuceManager());
+        }
 
         // 5. Auto-scan VST3 plugins in the background (skipped in snapshot mode to avoid scan status races)
         if (!isSnapshotMode)

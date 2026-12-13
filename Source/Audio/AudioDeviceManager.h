@@ -16,6 +16,9 @@ namespace dsd
         bool initialize(int numInputChannels = 2,
                         int numOutputChannels = 2,
                         const juce::XmlElement* savedStateXml = nullptr);
+        /** Initializes a fixed in-memory reference audio device for deterministic UI snapshots
+            (48 kHz, 128 samples, independent of Windows default audio hardware). */
+        bool initializeForSnapshot();
         void shutdown();
 
         /** Picks targetSize when supported, else the smallest supported size >= targetSize. */

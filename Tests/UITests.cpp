@@ -367,6 +367,23 @@ static void testDefaultBlockSizeOnWasapiAndSettingsPersistence()
     std::cout << "[PASS] M0-08 WASAPI default block size and AppSettings persistence passed." << std::endl;
 }
 
+static void testDeterministicSnapshotDeviceState()
+{
+    std::cout << "[TEST] M0-03 Deterministic snapshot device state independent of Windows audio hardware..." << std::endl;
+
+    dsd::AudioDeviceManager snapMgr;
+    CHECK(snapMgr.initializeForSnapshot());
+    auto* dev = snapMgr.getJuceManager().getCurrentAudioDevice();
+    CHECK(dev != nullptr);
+    CHECK(dev->getTypeName() == "Reference Audio");
+    CHECK(dev->getName() == "Reference Output (Ch 1-2)");
+    CHECK(snapMgr.getCurrentSampleRate() == 48000.0);
+    CHECK(snapMgr.getCurrentBufferSize() == 128);
+    CHECK(snapMgr.getJuceManager().getAvailableDeviceTypes().size() == 1);
+
+    std::cout << "[PASS] M0-03 Snapshot device state fixed at Reference Audio, 48000 Hz, 128 smp." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -380,6 +397,7 @@ int main()
     testDialogWorkAreaClamping();
     testPerformanceMonitorCaptureLabelRefresh();
     testDefaultBlockSizeOnWasapiAndSettingsPersistence();
+    testDeterministicSnapshotDeviceState();
 
     dsd::AppSettings::getInstance().shutdown();
 

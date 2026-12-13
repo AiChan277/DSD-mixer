@@ -26,7 +26,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   G-UI-1), prints `ALL GATES PASSED` or the failing gate and exits non-zero.
   Accept: on a clean checkout `.\tools\ci.ps1` prints ALL GATES PASSED; a deliberately failing CHECK
   makes it exit non-zero (shown in the commit body, then reverted).
-- [x] **M0-03 Snapshot gallery** (UI 8, G-UI-2). Extend `--snapshot` (`Source/Application/DSDApplication.cpp`)
+- [ ] **M0-03 Snapshot gallery** (UI 8, G-UI-2). Extend `--snapshot` (`Source/Application/DSDApplication.cpp`)
   to render, in addition to today's main view and 7 dialogs: the TOOLS menu, Audio Device, Plugin Rack
   (empty and with DSD EQ), the DSD EQ editor, Stage Meters, the tray menu; at scale factors 1.0, 1.5,
   2.0 and widths 1280, 1920, 2560 logical px. Accept absolute paths for the output folder. Store the
