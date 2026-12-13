@@ -26,7 +26,23 @@ pub struct PresetButtonState {
     pub active: bool,
     pub modified: bool,
     pub recall_ms: f32,
+    pub scope: String,
+    pub fade_ms: f32,
 }
+
+#[derive(Clone, Debug)]
+pub enum ShellCommand {
+    RecallPreset(String),
+    StorePreset { name: String },
+    SetParamFloat { id: String, value: f32 },
+    SetParamBool { id: String, value: bool },
+    RequestStateRefresh,
+    TogglePanel(String),
+    SetMixFocus(MixFocus),
+    SetMeterMode(MeterDisplayMode),
+}
+
+pub type ShellCommandCallback = std::rc::Rc<dyn Fn(ShellCommand)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DestWarning {
@@ -228,6 +244,11 @@ pub struct DesktopShellState {
     pub session_name: String,
     pub session_dirty: bool,
     pub active_panel: String,
+    pub preset_list_open: bool,
+    pub overflow_menu_open: bool,
+    pub link_status: String,
+    pub pipe_connected: bool,
+    pub status_message: String,
     pub mix_focus: MixFocus,
     pub meter_mode: MeterDisplayMode,
     pub master_meter: MeterState,
@@ -285,6 +306,8 @@ impl Default for DesktopShellState {
                     active: false,
                     modified: false,
                     recall_ms: 2.4,
+                    scope: "All".to_string(),
+                    fade_ms: 5.0,
                 },
                 PresetButtonState {
                     id: "mode.chat".to_string(),
@@ -292,6 +315,8 @@ impl Default for DesktopShellState {
                     active: false,
                     modified: false,
                     recall_ms: 2.1,
+                    scope: "All".to_string(),
+                    fade_ms: 5.0,
                 },
                 PresetButtonState {
                     id: "mode.narrator".to_string(),
@@ -299,6 +324,8 @@ impl Default for DesktopShellState {
                     active: false,
                     modified: false,
                     recall_ms: 2.3,
+                    scope: "All".to_string(),
+                    fade_ms: 5.0,
                 },
                 PresetButtonState {
                     id: "mode.radio".to_string(),
@@ -306,6 +333,8 @@ impl Default for DesktopShellState {
                     active: true,
                     modified: false,
                     recall_ms: 2.6,
+                    scope: "All".to_string(),
+                    fade_ms: 5.0,
                 },
             ],
             mic_live: true,
@@ -325,6 +354,11 @@ impl Default for DesktopShellState {
             session_name: "EveningBroadcast.dsd".to_string(),
             session_dirty: false,
             active_panel: String::new(),
+            preset_list_open: false,
+            overflow_menu_open: false,
+            link_status: "LOCAL LINK OK".to_string(),
+            pipe_connected: true,
+            status_message: String::new(),
             mix_focus: MixFocus::Main,
             meter_mode: MeterDisplayMode::Peak,
             master_meter: MeterState::from_db(-7.5, -8.1),
@@ -333,6 +367,112 @@ impl Default for DesktopShellState {
             strips,
             routing: RoutingMatrixState::sample_default(),
         }
+    }
+}
+
+impl DesktopShellState {
+    pub fn trigger_preset_slot(&mut self, slot_1_based: usize) -> Option<String> {
+        if slot_1_based == 0 || slot_1_based > self.presets.len().min(9) {
+            return None;
+        }
+        let target_id = self.presets[slot_1_based - 1].id.clone();
+        self.activate_preset_by_id(&target_id);
+        Some(target_id)
+    }
+
+    pub fn activate_preset_by_id(&mut self, id: &str) -> bool {
+        let mut found = false;
+        for p in &mut self.presets {
+            if p.id == id {
+                p.active = true;
+                p.modified = false;
+                found = true;
+            } else {
+                p.active = false;
+                p.modified = false;
+            }
+        }
+        found
+    }
+
+    pub fn mark_active_preset_modified(&mut self) {
+        for p in &mut self.presets {
+            if p.active {
+                p.modified = true;
+            }
+        }
+    }
+
+    /// Recomputes `mic_live` and `echo_risk` from live strip & routing state per SPEC_UI_REWORK 4.1.
+    pub fn refresh_live_flags(&mut self) {
+        let ch1_live = self
+            .strips
+            .first()
+            .map(|s| s.on && !s.muted && s.fader_db > -59.0)
+            .unwrap_or(false);
+        let any_mic_row_live = self
+            .routing
+            .sources
+            .iter()
+            .filter(|src| src.live_mic)
+            .any(|src| {
+                let ch_idx = src
+                    .id
+                    .strip_prefix("ch.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .map(|n| n.saturating_sub(1));
+                ch_idx
+                    .and_then(|i| self.strips.get(i))
+                    .map(|s| s.on && !s.muted && s.fader_db > -59.0)
+                    .unwrap_or(!src.muted)
+            });
+
+        self.mic_live = ch1_live || any_mic_row_live;
+        self.on_air = self.mic_live;
+
+        let echo = self.mic_live
+            && self
+                .routing
+                .sources
+                .iter()
+                .filter(|s| s.live_mic && !s.muted)
+                .any(|src| {
+                    self.routing.dests.iter().enumerate().any(|(col, d)| {
+                        d.monitor && !d.muted && src.sends_enabled.get(col) == Some(&true)
+                    })
+                });
+        self.echo_risk = echo;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_slots_and_live_flags_behave_per_spec() {
+        let mut st = DesktopShellState::default();
+        assert_eq!(st.trigger_preset_slot(1).as_deref(), Some("mode.singing"));
+        assert!(st.presets[0].active);
+        assert!(!st.presets[3].active);
+        st.mark_active_preset_modified();
+        assert!(st.presets[0].modified);
+
+        assert_eq!(st.trigger_preset_slot(2).as_deref(), Some("mode.chat"));
+        assert!(!st.presets[0].modified);
+        assert!(st.presets[1].active);
+
+        st.strips[0].muted = true;
+        st.routing.sources[0].muted = true;
+        st.refresh_live_flags();
+        assert!(!st.mic_live);
+        assert!(!st.echo_risk);
+
+        st.strips[0].muted = false;
+        st.routing.sources[0].muted = false;
+        st.refresh_live_flags();
+        assert!(st.mic_live);
+        assert!(st.echo_risk);
     }
 }
 

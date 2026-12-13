@@ -11,6 +11,7 @@ pub mod strip;
 pub mod strip_assets;
 pub mod strip_geom;
 pub mod topbar;
+pub mod win32_shell;
 
 use dsd_tokens::RgbaColor;
 use vizia::prelude::{Color, Context};
@@ -65,16 +66,35 @@ mod tests {
 
     #[test]
     fn topbar_has_zero_control_overlaps_across_widths_and_scales() {
-        let state = shell_state::DesktopShellState::default();
-        for &scale in &[1.0_f32, 1.5, 2.0] {
-            for &logical_w in &[1280.0_f32, 1440.0, 1920.0, 2560.0] {
-                let layout =
-                    topbar::compute_topbar_layout(0.0, 0.0, logical_w * scale, scale, &state);
-                let overlap = shell_state::find_first_overlap(&layout.collision_boxes);
-                assert!(
-                    overlap.is_none(),
-                    "overlap at width={logical_w} scale={scale}: {overlap:?}"
-                );
+        let mut state_4 = shell_state::DesktopShellState::default();
+        let mut state_9 = shell_state::DesktopShellState::default();
+        for idx in 5..=9 {
+            state_9.presets.push(shell_state::PresetButtonState {
+                id: format!("user.{idx}"),
+                label: format!("USER MODE {idx}"),
+                active: idx == 5,
+                modified: idx == 5,
+                recall_ms: 2.0,
+                scope: "All".to_string(),
+                fade_ms: 5.0,
+            });
+        }
+
+        for (label, st_base) in [("default_4", &mut state_4), ("user_9", &mut state_9)] {
+            for (mic, echo) in [(false, false), (true, false), (true, true)] {
+                st_base.mic_live = mic;
+                st_base.on_air = mic;
+                st_base.echo_risk = echo;
+                for &scale in &[1.0_f32, 1.5, 2.0] {
+                    for &logical_w in &[1280.0_f32, 1440.0, 1920.0, 2560.0] {
+                        let overlap =
+                            topbar::verify_topbar_text_bounds(logical_w * scale, scale, st_base);
+                        assert!(
+                            overlap.is_none(),
+                            "G-UI-6 overlap [{label} mic={mic} echo={echo}] at width={logical_w} scale={scale}: {overlap:?}"
+                        );
+                    }
+                }
             }
         }
     }

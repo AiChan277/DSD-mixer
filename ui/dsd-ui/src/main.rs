@@ -1,4 +1,9 @@
+mod live_bridge;
+
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use vizia::prelude::*;
 
 fn parse_arg_value(args: &[String], prefix: &str) -> Option<String> {
@@ -203,20 +208,116 @@ fn main() -> Result<(), ApplicationError> {
         }
     }
 
-    Application::new(|cx| {
+    dsd_widgets::win32_shell::enable_per_monitor_dpi_v2();
+
+    let pipe_arg = parse_arg_value(&args, "--pipe=");
+    let shm_arg = parse_arg_value(&args, "--telemetry-shm=");
+    let standalone = args.iter().any(|a| a == "--standalone");
+    let quit_after_secs = parse_arg_value(&args, "--quit-after=")
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|&v| v > 0.0);
+
+    Application::new(move |cx| {
         dsd_widgets::register_embedded_fonts(cx);
-        let state = std::rc::Rc::new(std::cell::RefCell::new(
+        let state = Rc::new(RefCell::new(
             dsd_widgets::shell_state::DesktopShellState::default(),
         ));
-        Window::new(cx, move |cx| {
-            dsd_widgets::shell_view::build_desktop_shell_scene(
+        let (hms, sec) = live_bridge::format_local_hms_now();
+        {
+            let mut st = state.borrow_mut();
+            st.clock_hms = hms;
+            st.clock_second_tick = sec;
+        }
+
+        let bridge = Rc::new(RefCell::new(live_bridge::LiveBridgeHandle::start(
+            pipe_arg.clone(),
+            shm_arg.clone(),
+            standalone,
+        )));
+        let strip_handles: dsd_widgets::shell_view::StripHandleList =
+            Rc::new(RefCell::new(Vec::new()));
+        let win_entity: Rc<Cell<Option<Entity>>> = Rc::new(Cell::new(None));
+        let root_entity: Rc<Cell<Option<Entity>>> = Rc::new(Cell::new(None));
+
+        let st_win = state.clone();
+        let br_win = bridge.clone();
+        let sh_win = strip_handles.clone();
+        let we_win = win_entity.clone();
+        let re_win = root_entity.clone();
+        let launched = Instant::now();
+
+        let w = Window::new(cx, move |cx| {
+            let br_cmd = br_win.clone();
+            let on_cmd: dsd_widgets::shell_state::ShellCommandCallback = Rc::new(move |cmd| {
+                br_cmd.borrow().send_command(cmd);
+            });
+
+            let root_e = dsd_widgets::shell_view::build_live_desktop_shell_with_handles(
                 cx,
-                state.clone(),
+                st_win.clone(),
                 dsd_widgets::shell_state::ActiveSurfaceView::MainConsole,
+                1280,
+                Some(on_cmd),
+                Some(sh_win.clone()),
             );
+            re_win.set(Some(root_e));
+
+            let dark_styled = Rc::new(Cell::new(false));
+            let st_t = st_win.clone();
+            let br_t = br_win.clone();
+            let sh_t = sh_win.clone();
+            let we_t = we_win.clone();
+            let re_t = re_win.clone();
+            let ds_t = dark_styled.clone();
+
+            let timer = cx.add_timer(Duration::from_millis(33), None, move |cx, action| {
+                if let TimerAction::Tick(_) = action {
+                    if !ds_t.get()
+                        && dsd_widgets::win32_shell::apply_dark_title_bar_to_process_windows() > 0
+                    {
+                        ds_t.set(true);
+                    }
+
+                    let mut need_draw = false;
+                    {
+                        let mut st = st_t.borrow_mut();
+                        if br_t.borrow_mut().poll_updates(&mut st) {
+                            let handles = sh_t.borrow();
+                            for (i, h) in handles.iter().enumerate() {
+                                if let Some(updated) = st.strips.get(i) {
+                                    *h.borrow_mut() = updated.clone();
+                                }
+                            }
+                            need_draw = true;
+                        }
+                        let (hms_now, sec_now) = live_bridge::format_local_hms_now();
+                        if st.clock_second_tick != sec_now {
+                            st.clock_hms = hms_now;
+                            st.clock_second_tick = sec_now;
+                            need_draw = true;
+                        }
+                    }
+
+                    if need_draw {
+                        if let Some(re) = re_t.get() {
+                            cx.with_current(re, |cx| cx.needs_redraw());
+                        }
+                    }
+
+                    if let Some(limit) = quit_after_secs {
+                        if launched.elapsed().as_secs_f32() >= limit {
+                            if let Some(win_e) = we_t.get() {
+                                cx.emit_to(win_e, WindowEvent::WindowClose);
+                            }
+                        }
+                    }
+                }
+            });
+            cx.start_timer(timer);
         })
         .title("DSD Mixer UI")
         .inner_size((1280, 720));
+        win_entity.set(Some(w.entity()));
     })
     .run()
 }

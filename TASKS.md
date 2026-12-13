@@ -185,7 +185,7 @@ the UI (AGENTS R-18).
 - [ ] **M5-05 Rust channel strip** (UI 2, ADR-0008 amendment). `--dump-strip-geometry` in the JUCE app,
   `strip_geometry.toml`, strip widget reading it, same image assets. Accept: G-UI-4 (Rust) at 1.0, 1.5,
   2.0; side-by-side JUCE/Rust crops approved by the owner.
-- [ ] **M5-06 Shell window and top bar** (UI 4.1, 7). Three-zone top bar, dark title bar, per-monitor
+- [x] **M5-06 Shell window and top bar** (UI 4.1, 7). Three-zone top bar, dark title bar, per-monitor
   DPI v2, preset bar from M3-10 ported. Accept: G-UI-6 at 1280, 1920, 2560.
 - [ ] **M5-07 Channel area and output section** (UI 4.2, 4.3). Bank selector, snapping scroll, output
   strips, de-duplicated device names. Accept: no half strip at rest in the gallery.

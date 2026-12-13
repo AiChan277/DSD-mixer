@@ -1,0 +1,566 @@
+use dsd_link::{
+    canonical_pipe_name, canonical_telemetry_shm_name, LocalHelloMessage, LocalLinkClient,
+    TelemetryShmReader, DSD_TELEMETRY_CLIP_POST, DSD_TELEMETRY_CLIP_PRE,
+};
+use dsd_widgets::meter::{db_to_meter_norm, MeterState};
+use dsd_widgets::shell_state::{DesktopShellState, PresetButtonState, ShellCommand};
+use serde_json::{json, Value};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub enum BridgeUpdate {
+    ConnectionChanged { connected: bool, status: String },
+    FullSync(Value),
+    PresetList(Value),
+    SystemInfo(Value),
+    Event(Value),
+    PresetRecalled { id: String, recall_ms: f32 },
+    CommandFailed(String),
+}
+
+pub struct LiveBridgeHandle {
+    cmd_tx: Sender<ShellCommand>,
+    update_rx: Receiver<BridgeUpdate>,
+    shm_reader: Option<TelemetryShmReader>,
+    explicit_shm_name: Option<String>,
+}
+
+fn linear_amp_to_db(lin: f32) -> f32 {
+    if lin <= 0.000_01 {
+        -100.0
+    } else {
+        (20.0 * lin.log10()).clamp(-100.0, 12.0)
+    }
+}
+
+impl LiveBridgeHandle {
+    pub fn start(
+        explicit_pipe: Option<String>,
+        explicit_shm: Option<String>,
+        standalone: bool,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<ShellCommand>();
+        let (update_tx, update_rx) = mpsc::channel::<BridgeUpdate>();
+
+        if !standalone {
+            thread::spawn(move || {
+                run_pipe_worker(explicit_pipe, cmd_rx, update_tx);
+            });
+        } else {
+            let _ = update_tx.send(BridgeUpdate::ConnectionChanged {
+                connected: false,
+                status: "STANDALONE MODE".to_string(),
+            });
+        }
+
+        let shm_reader = if standalone {
+            None
+        } else {
+            open_telemetry_shm(explicit_shm.as_deref())
+        };
+
+        Self {
+            cmd_tx,
+            update_rx,
+            shm_reader,
+            explicit_shm_name: explicit_shm,
+        }
+    }
+
+    pub fn send_command(&self, cmd: ShellCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    pub fn poll_updates(&mut self, state: &mut DesktopShellState) -> bool {
+        let mut changed = false;
+
+        while let Ok(upd) = self.update_rx.try_recv() {
+            apply_bridge_update(state, upd);
+            if state.pipe_connected && self.shm_reader.is_none() {
+                self.shm_reader = open_telemetry_shm(self.explicit_shm_name.as_deref());
+            }
+            changed = true;
+        }
+
+        if let Some(ref shm) = self.shm_reader {
+            if let Ok(snap) = shm.read_latest() {
+                let hdr = snap.block.header;
+                let n_ch = (hdr.activeChannels as usize).min(state.strips.len());
+                for (i, strip) in state.strips.iter_mut().take(n_ch).enumerate() {
+                    let in_slot = snap.block.channelInputs[i];
+                    let post_slot = snap.block.channels[i];
+                    let in_db_l = linear_amp_to_db(in_slot.peakL);
+                    let in_db_r = linear_amp_to_db(in_slot.peakR);
+                    let peak_db = in_db_l.max(in_db_r);
+                    let peak_l = db_to_meter_norm(in_db_l);
+                    let peak_r = db_to_meter_norm(in_db_r);
+                    let hold_l = db_to_meter_norm(linear_amp_to_db(in_slot.peakHoldL)).max(peak_l);
+                    let hold_r = db_to_meter_norm(linear_amp_to_db(in_slot.peakHoldR)).max(peak_r);
+                    let clipped = ((in_slot.clipFlags | post_slot.clipFlags)
+                        & (DSD_TELEMETRY_CLIP_PRE | DSD_TELEMETRY_CLIP_POST))
+                        != 0;
+                    if (strip.meter.peak_l - peak_l).abs() > 0.004
+                        || (strip.meter.peak_r - peak_r).abs() > 0.004
+                        || (strip.pre_gain_dbfs - peak_db).abs() > 0.2
+                        || strip.clipped != clipped
+                    {
+                        strip.meter = MeterState {
+                            peak_l,
+                            peak_r,
+                            hold_l,
+                            hold_r,
+                            peak_db: peak_db.clamp(-60.0, 0.0),
+                            clip: clipped,
+                        };
+                        strip.pre_gain_dbfs = peak_db;
+                        strip.clipped = clipped;
+                        changed = true;
+                    }
+                }
+
+                // Bus 12 is master bus per TelemetryShmLayout.h
+                let master_slot = snap.block.buses[12];
+                let m_peak_l = db_to_meter_norm(linear_amp_to_db(master_slot.peakL));
+                let m_peak_r = db_to_meter_norm(linear_amp_to_db(master_slot.peakR));
+                if (state.master_meter.peak_l - m_peak_l).abs() > 0.004
+                    || (state.master_meter.peak_r - m_peak_r).abs() > 0.004
+                {
+                    let m_hold_l =
+                        db_to_meter_norm(linear_amp_to_db(master_slot.peakHoldL)).max(m_peak_l);
+                    let m_hold_r =
+                        db_to_meter_norm(linear_amp_to_db(master_slot.peakHoldR)).max(m_peak_r);
+                    let m_clip = (master_slot.clipFlags
+                        & (DSD_TELEMETRY_CLIP_PRE | DSD_TELEMETRY_CLIP_POST))
+                        != 0;
+                    state.master_meter = MeterState {
+                        peak_l: m_peak_l,
+                        peak_r: m_peak_r,
+                        hold_l: m_hold_l,
+                        hold_r: m_hold_r,
+                        peak_db: linear_amp_to_db(master_slot.peakL.max(master_slot.peakR))
+                            .clamp(-60.0, 0.0),
+                        clip: m_clip,
+                    };
+                    changed = true;
+                }
+
+                let loud_slot = snap.block.loudness[8];
+                if loud_slot.valid != 0
+                    && loud_slot.momentaryLufs.is_finite()
+                    && (state.master_lufs_m - loud_slot.momentaryLufs).abs() >= 0.1
+                {
+                    state.master_lufs_m = loud_slot.momentaryLufs;
+                    changed = true;
+                }
+
+                if hdr.sampleRate > 0 && state.sample_rate_hz != hdr.sampleRate {
+                    state.sample_rate_hz = hdr.sampleRate;
+                    changed = true;
+                }
+                if hdr.blockSize > 0 && state.block_size != hdr.blockSize {
+                    state.block_size = hdr.blockSize;
+                    changed = true;
+                }
+                if (state.dsp_load_pct - hdr.dspLoadPercent).abs() >= 0.1 {
+                    state.dsp_load_pct = hdr.dspLoadPercent;
+                    changed = true;
+                }
+                if state.xrun_count != hdr.xrunCount {
+                    state.xrun_count = hdr.xrunCount;
+                    state.device_healthy = hdr.xrunCount == 0;
+                    changed = true;
+                }
+            }
+        }
+
+        changed
+    }
+}
+
+fn open_telemetry_shm(explicit_name: Option<&str>) -> Option<TelemetryShmReader> {
+    let name = explicit_name
+        .map(ToString::to_string)
+        .or_else(|| canonical_telemetry_shm_name().ok())?;
+    TelemetryShmReader::open(&name).ok()
+}
+
+fn run_pipe_worker(
+    explicit_pipe: Option<String>,
+    cmd_rx: Receiver<ShellCommand>,
+    update_tx: Sender<BridgeUpdate>,
+) {
+    let pipe_name = match explicit_pipe.or_else(|| canonical_pipe_name().ok()) {
+        Some(p) => p,
+        None => {
+            let _ = update_tx.send(BridgeUpdate::ConnectionChanged {
+                connected: false,
+                status: "STANDALONE (NO PIPE)".to_string(),
+            });
+            return;
+        }
+    };
+
+    let hello = LocalHelloMessage::new(env!("CARGO_PKG_VERSION"));
+    let mut client: Option<LocalLinkClient> = None;
+    let mut last_connect_attempt = Instant::now() - Duration::from_secs(10);
+    let mut announced_offline = false;
+
+    loop {
+        if client.is_none() && last_connect_attempt.elapsed() >= Duration::from_secs(2) {
+            last_connect_attempt = Instant::now();
+            match LocalLinkClient::connect(&pipe_name, &hello) {
+                Ok(c) => {
+                    let _ = update_tx.send(BridgeUpdate::ConnectionChanged {
+                        connected: true,
+                        status: "LOCAL LINK OK".to_string(),
+                    });
+                    let _ = update_tx.send(BridgeUpdate::FullSync(c.initial_sync().clone()));
+                    if let Ok(resp) =
+                        c.send_command("preset.list", json!({}), Duration::from_millis(500))
+                    {
+                        let _ = update_tx.send(BridgeUpdate::PresetList(resp));
+                    }
+                    if let Ok(resp) =
+                        c.send_command("system.info", json!({}), Duration::from_millis(500))
+                    {
+                        let _ = update_tx.send(BridgeUpdate::SystemInfo(resp));
+                    }
+                    client = Some(c);
+                    announced_offline = false;
+                }
+                Err(_) => {
+                    if !announced_offline {
+                        announced_offline = true;
+                        let _ = update_tx.send(BridgeUpdate::ConnectionChanged {
+                            connected: false,
+                            status: "STANDALONE (WAITING FOR ENGINE)".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(ref c) = client {
+            while let Some(ev) = c.try_recv_event() {
+                let _ = update_tx.send(BridgeUpdate::Event(ev));
+            }
+            if !c.is_connected() {
+                client = None;
+                announced_offline = false;
+                let _ = update_tx.send(BridgeUpdate::ConnectionChanged {
+                    connected: false,
+                    status: "LINK DISCONNECTED (RETRYING)".to_string(),
+                });
+            }
+        }
+
+        match cmd_rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(cmd) => {
+                if let Some(ref c) = client {
+                    handle_outgoing_command(c, cmd, &update_tx);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn handle_outgoing_command(
+    client: &LocalLinkClient,
+    cmd: ShellCommand,
+    update_tx: &Sender<BridgeUpdate>,
+) {
+    let timeout = Duration::from_millis(250);
+    match cmd {
+        ShellCommand::RecallPreset(id) => {
+            let t0 = Instant::now();
+            match client.send_command("preset.recall", json!({ "id": id }), timeout) {
+                Ok(_) => {
+                    let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    let _ = update_tx.send(BridgeUpdate::PresetRecalled { id, recall_ms: ms });
+                }
+                Err(e) => {
+                    let _ = update_tx.send(BridgeUpdate::CommandFailed(e.to_string()));
+                }
+            }
+        }
+        ShellCommand::StorePreset { name } => {
+            if client
+                .send_command("preset.store", json!({ "name": name }), timeout)
+                .is_ok()
+            {
+                if let Ok(resp) = client.send_command("preset.list", json!({}), timeout) {
+                    let _ = update_tx.send(BridgeUpdate::PresetList(resp));
+                }
+            }
+        }
+        ShellCommand::SetParamFloat { id, value } => {
+            let _ = client.send_command("param.set", json!({ "id": id, "value": value }), timeout);
+        }
+        ShellCommand::SetParamBool { id, value } => {
+            let _ = client.send_command("param.set", json!({ "id": id, "value": value }), timeout);
+        }
+        ShellCommand::RequestStateRefresh => {
+            if let Ok(resp) = client.send_command("preset.list", json!({}), timeout) {
+                let _ = update_tx.send(BridgeUpdate::PresetList(resp));
+            }
+            if let Ok(resp) = client.send_command("system.info", json!({}), timeout) {
+                let _ = update_tx.send(BridgeUpdate::SystemInfo(resp));
+            }
+        }
+        ShellCommand::TogglePanel(_)
+        | ShellCommand::SetMixFocus(_)
+        | ShellCommand::SetMeterMode(_) => {}
+    }
+}
+
+pub fn apply_bridge_update(state: &mut DesktopShellState, upd: BridgeUpdate) {
+    match upd {
+        BridgeUpdate::ConnectionChanged { connected, status } => {
+            state.pipe_connected = connected;
+            state.link_status = status;
+        }
+        BridgeUpdate::FullSync(val) => {
+            apply_sync_json(state, &val);
+        }
+        BridgeUpdate::PresetList(val) => {
+            apply_preset_list_json(state, &val);
+        }
+        BridgeUpdate::SystemInfo(val) => {
+            apply_system_info_json(state, &val);
+        }
+        BridgeUpdate::PresetRecalled { id, recall_ms } => {
+            state.activate_preset_by_id(&id);
+            for p in &mut state.presets {
+                if p.id == id {
+                    p.recall_ms = recall_ms;
+                }
+            }
+        }
+        BridgeUpdate::Event(val) => {
+            apply_event_json(state, &val);
+        }
+        BridgeUpdate::CommandFailed(msg) => {
+            state.status_message = msg;
+        }
+    }
+}
+
+pub fn apply_sync_json(state: &mut DesktopShellState, val: &Value) {
+    let payload = val.get("result").unwrap_or(val);
+    if let Some(arr) = payload.get("channels").and_then(|v| v.as_array()) {
+        for ch_val in arr {
+            let Some(idx) = ch_val.get("index").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if let Some(strip) = state.strips.get_mut(idx as usize) {
+                if let Some(name) = ch_val.get("name").and_then(|v| v.as_str()) {
+                    strip.name = name.to_string();
+                }
+                if let Some(g) = ch_val.get("gain").and_then(|v| v.as_f64()) {
+                    strip.gain_db = g as f32;
+                }
+                if let Some(f) = ch_val.get("fader").and_then(|v| v.as_f64()) {
+                    strip.fader_db = f as f32;
+                }
+                if let Some(p) = ch_val.get("pan").and_then(|v| v.as_f64()) {
+                    strip.pan = p as f32;
+                }
+                if let Some(m) = ch_val.get("mute").and_then(|v| v.as_bool()) {
+                    strip.muted = m;
+                }
+                if let Some(s) = ch_val
+                    .get("pfl")
+                    .or_else(|| ch_val.get("solo"))
+                    .and_then(|v| v.as_bool())
+                {
+                    strip.solo = s;
+                }
+                if let Some(on) = ch_val.get("on").and_then(|v| v.as_bool()) {
+                    strip.on = on;
+                }
+                if let Some(dm) = ch_val.get("dm").and_then(|v| v.as_bool()) {
+                    strip.direct_monitor = dm;
+                }
+                if let Some(ph) = ch_val.get("phase").and_then(|v| v.as_bool()) {
+                    strip.phase_invert = ph;
+                }
+                if let Some(mo) = ch_val.get("mono").and_then(|v| v.as_bool()) {
+                    strip.mono = mo;
+                }
+                if let Some(hp) = ch_val.get("hpf").and_then(|v| v.as_bool()) {
+                    strip.hpf = hp;
+                }
+                if let Some(pa) = ch_val.get("pad").and_then(|v| v.as_bool()) {
+                    strip.pad = pa;
+                }
+            }
+        }
+    }
+    state.refresh_live_flags();
+}
+
+pub fn apply_preset_list_json(state: &mut DesktopShellState, val: &Value) {
+    let payload = val.get("result").unwrap_or(val);
+    let Some(arr) = payload.get("presets").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let mut parsed = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let label = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(id)
+            .to_uppercase();
+        let active = item
+            .get("active")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let modified = item
+            .get("modified")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let fade_ms = item.get("fadeMs").and_then(|v| v.as_f64()).unwrap_or(5.0) as f32;
+        parsed.push(PresetButtonState {
+            id: id.to_string(),
+            label,
+            active,
+            modified,
+            recall_ms: 0.0,
+            scope: "All".to_string(),
+            fade_ms,
+        });
+    }
+    if !parsed.is_empty() {
+        state.presets = parsed;
+    }
+}
+
+pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
+    let payload = val.get("result").unwrap_or(val);
+    if let Some(sr) = payload.get("sampleRate").and_then(|v| v.as_f64()) {
+        if sr > 0.0 {
+            state.sample_rate_hz = sr.round() as u32;
+        }
+    }
+    if let Some(bs) = payload.get("blockSize").and_then(|v| v.as_u64()) {
+        if bs > 0 {
+            state.block_size = bs as u32;
+        }
+    }
+    if let Some(dsp) = payload.get("dspLoadPercent").and_then(|v| v.as_f64()) {
+        state.dsp_load_pct = dsp as f32;
+    }
+    if let Some(xruns) = payload.get("xrunCount").and_then(|v| v.as_u64()) {
+        state.xrun_count = xruns as u32;
+        state.device_healthy = xruns == 0;
+    }
+}
+
+fn apply_event_json(state: &mut DesktopShellState, val: &Value) {
+    let ty = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if ty == "sync" {
+        apply_sync_json(state, val);
+    } else if ty == "presetRecalled" {
+        if let Some(id) = val.pointer("/data/id").and_then(|v| v.as_str()) {
+            state.activate_preset_by_id(id);
+        }
+    }
+}
+
+pub fn format_local_hms_now() -> (String, u32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            w_year: u16,
+            w_month: u16,
+            w_day_of_week: u16,
+            w_day: u16,
+            w_hour: u16,
+            w_minute: u16,
+            w_second: u16,
+            w_milliseconds: u16,
+        }
+        extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTime);
+        }
+        let mut st = SystemTime {
+            w_year: 0,
+            w_month: 0,
+            w_day_of_week: 0,
+            w_day: 0,
+            w_hour: 0,
+            w_minute: 0,
+            w_second: 0,
+            w_milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        (
+            format!("{:02}:{:02}:{:02}", st.w_hour, st.w_minute, st.w_second),
+            st.w_second as u32,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            % 86400) as u32;
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        (format!("{h:02}:{m:02}:{s:02}"), s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hydrates_presets_system_info_and_channel_sync_json() {
+        let mut st = DesktopShellState::default();
+        let plist = json!({
+            "type": "response",
+            "result": {
+                "presets": [
+                    { "id": "mode.singing", "name": "Singing", "active": false, "modified": false, "fadeMs": 5.0 },
+                    { "id": "mode.chat", "name": "Chat", "active": true, "modified": true, "fadeMs": 8.0 },
+                    { "id": "user.1", "name": "Late Night", "active": false, "modified": false, "fadeMs": 10.0 }
+                ]
+            }
+        });
+        apply_preset_list_json(&mut st, &plist);
+        assert_eq!(st.presets.len(), 3);
+        assert!(st.presets[1].active);
+        assert!(st.presets[1].modified);
+        assert_eq!(st.presets[2].label, "LATE NIGHT");
+
+        let sync = json!({
+            "type": "sync",
+            "channels": [
+                { "index": 0, "name": "Main Vocal", "gain": 6.5, "fader": -1.5, "mute": false, "on": true, "hpf": true }
+            ]
+        });
+        apply_sync_json(&mut st, &sync);
+        assert_eq!(st.strips[0].name, "Main Vocal");
+        assert!((st.strips[0].gain_db - 6.5).abs() < 1e-4);
+        assert!(st.strips[0].hpf);
+
+        let sys = json!({
+            "result": { "sampleRate": 48000.0, "blockSize": 64, "dspLoadPercent": 3.4, "xrunCount": 0 }
+        });
+        apply_system_info_json(&mut st, &sys);
+        assert_eq!(st.block_size, 64);
+        assert!((st.dsp_load_pct - 3.4).abs() < 1e-4);
+        assert!(st.device_healthy);
+    }
+}

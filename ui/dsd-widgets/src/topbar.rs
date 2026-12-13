@@ -84,9 +84,17 @@ pub fn compute_topbar_layout(
     push_box("brand", brand_rect);
 
     let preset_w = if compact { 68.0 * scale } else { 82.0 * scale };
+    let max_presets_for_width = if w >= 2200.0 * scale {
+        8
+    } else if w >= 1760.0 * scale {
+        6
+    } else {
+        4
+    };
+    let visible_presets = state.presets.len().min(max_presets_for_width);
     let mut cursor_x = brand_rect.right + g * 2.0;
     let mut preset_rects = Vec::new();
-    for (idx, _p) in state.presets.iter().take(4).enumerate() {
+    for idx in 0..visible_presets {
         let r = Rect::from_xywh(cursor_x, key_y, preset_w, key_h);
         push_box(&format!("preset_{idx}"), r);
         preset_rects.push((idx, r));
@@ -461,18 +469,50 @@ impl View for DhdTopBarView {
             } else {
                 shell::TEXT_PRIMARY
             }));
-            let label = if p.modified && p.active {
-                format!("{} *", p.label)
-            } else {
-                p.label.clone()
-            };
-            let (_, mb) = font_sm.measure_str(&label, Some(&lbl_p));
+
+            let show_dot = p.active && p.modified;
+            let dot_reserve = if show_dot { 9.0 * scale } else { 0.0 };
+            let max_text_w = (r.width() - 10.0 * scale - dot_reserve).max(16.0 * scale);
+            let mut label = p.label.clone();
+            let (_, mut mb) = font_sm.measure_str(&label, Some(&lbl_p));
+            while mb.width() > max_text_w && label.chars().count() > 3 {
+                label.pop();
+                let mut truncated = label.clone();
+                truncated.push_str("..");
+                let (_, tb) = font_sm.measure_str(&truncated, Some(&lbl_p));
+                if tb.width() <= max_text_w {
+                    label = truncated;
+                    mb = tb;
+                    break;
+                }
+            }
+
+            let content_w = mb.width().min(max_text_w) + dot_reserve;
+            let text_x = r.center_x() - content_w * 0.5;
+            canvas.save();
+            canvas.clip_rect(
+                Rect::from_xywh(
+                    r.left + 4.0 * scale,
+                    r.top,
+                    (r.width() - 8.0 * scale).max(4.0),
+                    r.height(),
+                ),
+                None,
+                true,
+            );
             canvas.draw_str(
                 &label,
-                Point::new(r.center_x() - mb.width() * 0.5, r.center_y() + 4.0 * scale),
+                Point::new(text_x, r.center_y() + 4.0 * scale),
                 &font_sm,
                 &lbl_p,
             );
+            if show_dot {
+                let dot_r = 2.5 * scale;
+                let dot_x = text_x + mb.width().min(max_text_w) + 5.0 * scale;
+                fill_paint.set_color(to_skia_color(shell::TEXT_ON_ACCENT));
+                canvas.draw_circle((dot_x, r.center_y()), dot_r, &fill_paint);
+            }
+            canvas.restore();
         }
 
         // PRESET LIST key (fixes P5)
@@ -647,6 +687,184 @@ impl View for DhdTopBarView {
         }
         let _ = find_first_overlap(&layout.collision_boxes);
     }
+}
+
+/// Returns the secondary menu IDs that overflowed into the `MORE` dropdown at the given width.
+pub fn topbar_overflow_menu_ids(w: f32, scale: f32, state: &DesktopShellState) -> Vec<String> {
+    let layout = compute_topbar_layout(0.0, 0.0, w, scale, state);
+    let visible_ids: Vec<&str> = layout.menu_keys.iter().map(|m| m.id.as_str()).collect();
+    ["DEVICE", "ROUTING", "REMOTE", "SESSION"]
+        .into_iter()
+        .filter(|id| !visible_ids.contains(id))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Measures actual Skia glyph bounds for every rendered text item in the TopBar and returns the
+/// first colliding text-bounds pair if any (for G-UI-6 verification).
+pub fn verify_topbar_text_bounds(
+    w: f32,
+    scale: f32,
+    state: &DesktopShellState,
+) -> Option<(LabeledRect, LabeledRect)> {
+    let layout = compute_topbar_layout(0.0, 0.0, w, scale, state);
+    if let Some((a, b)) = find_first_overlap(&layout.collision_boxes) {
+        return Some((a.clone(), b.clone()));
+    }
+
+    let tf = embedded_typefaces();
+    let font_sm = make_font(&tf.inter_semibold, 11.0 * scale);
+    let font_md = make_font(&tf.inter_semibold, 12.0 * scale);
+    let font_brand = make_font(&tf.inter_semibold, 14.0 * scale);
+    let font_mono = make_font(&tf.mono_medium, 11.0 * scale);
+    let font_clock = make_font(&tf.mono_bold, 14.0 * scale);
+    let paint = Paint::default();
+
+    let mut text_boxes = Vec::new();
+    let push_text =
+        |boxes: &mut Vec<LabeledRect>, name: &str, r: Rect, txt: &str, font: &vizia::vg::Font| {
+            let (_, mb) = font.measure_str(txt, Some(&paint));
+            let tw = mb.width().min(r.width());
+            let th = font.size().min(r.height());
+            boxes.push(LabeledRect {
+                name: name.to_string(),
+                x: r.center_x() - tw * 0.5,
+                y: r.center_y() - th * 0.5,
+                w: tw,
+                h: th,
+            });
+        };
+
+    if let Some(ar) = layout.alert_rect {
+        let (_, mb1) = font_md.measure_str("MIC ON", Some(&paint));
+        let right_txt = format!("MON {}   HP {}", state.monitor_label, state.headphone_label);
+        let (_, mb2) = font_mono.measure_str(&right_txt, Some(&paint));
+        let b1 = LabeledRect {
+            name: "alert_left".to_string(),
+            x: ar.left + 12.0 * scale,
+            y: ar.center_y() - 6.0 * scale,
+            w: mb1.width(),
+            h: 12.0 * scale,
+        };
+        let b2 = LabeledRect {
+            name: "alert_right".to_string(),
+            x: ar.right - 12.0 * scale - mb2.width(),
+            y: ar.center_y() - 6.0 * scale,
+            w: mb2.width(),
+            h: 12.0 * scale,
+        };
+        if let Some((a, b)) = find_first_overlap(&[b1, b2]) {
+            return Some((a.clone(), b.clone()));
+        }
+    }
+
+    push_text(
+        &mut text_boxes,
+        "brand",
+        layout.brand_rect,
+        "DSD Mixer",
+        &font_brand,
+    );
+    for (idx, r) in &layout.preset_rects {
+        push_text(
+            &mut text_boxes,
+            &format!("preset_{idx}"),
+            *r,
+            &state.presets[*idx].label,
+            &font_sm,
+        );
+    }
+    push_text(
+        &mut text_boxes,
+        "preset_list",
+        layout.preset_list_rect,
+        "PRESET LIST",
+        &font_sm,
+    );
+    push_text(
+        &mut text_boxes,
+        "live",
+        layout.live_rect,
+        if state.on_air { "ON AIR" } else { "OFF AIR" },
+        &font_sm,
+    );
+    push_text(
+        &mut text_boxes,
+        "clock",
+        layout.clock_rect,
+        &state.clock_hms,
+        &font_clock,
+    );
+    let mon_lbl = if layout.monitor_rect.width() < 64.0 * scale {
+        "MON".to_string()
+    } else {
+        format!("MON {}", state.monitor_label)
+    };
+    push_text(
+        &mut text_boxes,
+        "monitor",
+        layout.monitor_rect,
+        &mon_lbl,
+        &font_sm,
+    );
+    if let Some(er) = layout.echo_rect {
+        let txt = if er.width() < 56.0 * scale {
+            "ECHO"
+        } else {
+            "ECHO RISK"
+        };
+        push_text(&mut text_boxes, "echo", er, txt, &font_sm);
+    }
+    let tele_txt = if layout.telemetry_rect.width() < 240.0 * scale {
+        format!(
+            "{}k {}s {:.1}ms {:.1}%",
+            state.sample_rate_hz / 1000,
+            state.block_size,
+            state.latency_ms,
+            state.dsp_load_pct
+        )
+    } else {
+        format!(
+            "RATE {}kHz  BUF {}smp  LAT {:.1}ms  DSP {:.1}%",
+            state.sample_rate_hz / 1000,
+            state.block_size,
+            state.latency_ms,
+            state.dsp_load_pct
+        )
+    };
+    let (_, tb) = font_mono.measure_str(&tele_txt, Some(&paint));
+    text_boxes.push(LabeledRect {
+        name: "telemetry_text".to_string(),
+        x: layout.telemetry_rect.left + 8.0 * scale,
+        y: layout.telemetry_rect.center_y() - 5.5 * scale,
+        w: tb.width(),
+        h: 11.0 * scale,
+    });
+    text_boxes.push(LabeledRect {
+        name: "dsp_bar".to_string(),
+        x: layout.dsp_bar_bg.left,
+        y: layout.dsp_bar_bg.top,
+        w: layout.dsp_bar_bg.width(),
+        h: layout.dsp_bar_bg.height(),
+    });
+    text_boxes.push(LabeledRect {
+        name: "device_lamp".to_string(),
+        x: layout.lamp_center.x - layout.lamp_radius,
+        y: layout.lamp_center.y - layout.lamp_radius,
+        w: layout.lamp_radius * 2.0,
+        h: layout.lamp_radius * 2.0,
+    });
+    for mk in &layout.menu_keys {
+        push_text(
+            &mut text_boxes,
+            &format!("menu_{}", mk.id),
+            mk.rect,
+            &mk.label,
+            &font_sm,
+        );
+    }
+
+    find_first_overlap(&text_boxes).map(|(a, b)| (a.clone(), b.clone()))
 }
 
 fn draw_slate_key(
