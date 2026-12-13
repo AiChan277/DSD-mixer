@@ -549,6 +549,7 @@ namespace dsd::control
             case CommandMethod::RecMarker:
             case CommandMethod::TalkbackSet:
             case CommandMethod::MonitorSet:
+            case CommandMethod::DelayDump:
             case CommandMethod::SyncRequest:
             case CommandMethod::SystemInfo:
                 return true;

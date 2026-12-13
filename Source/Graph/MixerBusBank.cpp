@@ -9,13 +9,15 @@ namespace dsd
     // MixBusNode
     // =========================================================================
     MixBusNode::MixBusNode(NodeType busType, int busIndex, const std::string& busName,
-                           bool withRack, bool withLimiter, bool withLoudness)
+                           bool withRack, bool withLimiter, bool withLoudness,
+                           bool withBroadcastDelay)
         : type(busType),
           index(busIndex),
           name(busName),
           useRack(withRack),
           useLimiter(withLimiter),
-          useLoudness(withLoudness)
+          useLoudness(withLoudness),
+          useDelay(withBroadcastDelay)
     {
     }
 
@@ -27,6 +29,12 @@ namespace dsd
 
         busBuffer.setSize(2, safeBlock, false, true, true);
         busBuffer.clear();
+        if (useDelay)
+        {
+            preDelayBuffer.setSize(2, safeBlock, false, true, true);
+            preDelayBuffer.clear();
+            broadcastDelay.prepare(safeRate, safeBlock);
+        }
 
         faderProcessor.prepare(safeRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load(std::memory_order_relaxed)));
@@ -49,6 +57,9 @@ namespace dsd
     void MixBusNode::releaseResources()
     {
         busBuffer.setSize(0, 0);
+        preDelayBuffer.setSize(0, 0);
+        if (useDelay)
+            broadcastDelay.releaseResources();
         if (useRack)
             pluginRack.releaseResources();
         meterProcessor.reset();
@@ -241,6 +252,16 @@ namespace dsd
             busBuffer.clear(0, numSamples);
         }
 
+        if (useDelay)
+        {
+            if (preDelayBuffer.getNumSamples() >= numSamples && preDelayBuffer.getNumChannels() >= 2)
+            {
+                preDelayBuffer.copyFrom(0, 0, busBuffer, 0, 0, numSamples);
+                preDelayBuffer.copyFrom(1, 0, busBuffer, 1, 0, numSamples);
+            }
+            broadcastDelay.process(busBuffer.getWritePointer(0), busBuffer.getWritePointer(1), numSamples);
+        }
+
         if (useLimiter)
             limiter.process(busBuffer.getWritePointer(0), busBuffer.getWritePointer(1), numSamples);
         if (useLoudness)
@@ -375,10 +396,14 @@ namespace dsd
                 busBuffer.copyFrom(1, 0, externalInputBuf->getReadPointer(chR), numSamples);
             }
         }
-        else if (selectedBus != nullptr && selectedBus->getBuffer().getNumSamples() >= numSamples)
+        else if (selectedBus != nullptr)
         {
-            busBuffer.copyFrom(0, 0, selectedBus->getBuffer().getReadPointer(0), numSamples);
-            busBuffer.copyFrom(1, 0, selectedBus->getBuffer().getReadPointer(1), numSamples);
+            const auto& tapBuf = selectedBus->getMonitorTapBuffer();
+            if (tapBuf.getNumSamples() >= numSamples && tapBuf.getNumChannels() >= 2)
+            {
+                busBuffer.copyFrom(0, 0, tapBuf, 0, 0, numSamples);
+                busBuffer.copyFrom(1, 0, tapBuf, 1, 0, numSamples);
+            }
         }
 
         const int numCh = channels.getNumChannels();
@@ -559,7 +584,7 @@ namespace dsd
             masters.push_back(std::make_unique<MixBusNode>(NodeType::Master, i, "Master", true, true, true));
 
         for (int i = 0; i < mtxCount; ++i)
-            matrices.push_back(std::make_unique<MixBusNode>(NodeType::Matrix, i, "Matrix " + std::to_string(i + 1), false, true, true));
+            matrices.push_back(std::make_unique<MixBusNode>(NodeType::Matrix, i, "Matrix " + std::to_string(i + 1), false, true, true, true));
 
         for (int i = 0; i < monCount; ++i)
             monitors.push_back(std::make_unique<MonitorBusNode>(i));

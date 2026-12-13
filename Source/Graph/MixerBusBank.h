@@ -2,6 +2,7 @@
 
 #include "Audio/AudioTypes.h"
 #include "Channel/ChannelManager.h"
+#include "DSP/BroadcastDelay.h"
 #include "DSP/GainProcessor.h"
 #include "DSP/LinearSwitchRamp.h"
 #include "DSP/LoudnessMeter.h"
@@ -46,7 +47,8 @@ namespace dsd
     {
     public:
         MixBusNode(NodeType busType, int busIndex, const std::string& busName,
-                   bool withRack, bool withLimiter, bool withLoudness);
+                   bool withRack, bool withLimiter, bool withLoudness,
+                   bool withBroadcastDelay = false);
         ~MixBusNode() = default;
 
         void prepare(double sampleRate, int maxBlockSize);
@@ -99,9 +101,15 @@ namespace dsd
         bool hasPluginRackEnabled() const noexcept { return useRack; }
         bool hasLimiterEnabled() const noexcept { return useLimiter; }
         bool hasLoudnessEnabled() const noexcept { return useLoudness; }
+        bool hasBroadcastDelayEnabled() const noexcept { return useDelay; }
+
+        BroadcastDelay& getBroadcastDelay() noexcept { return broadcastDelay; }
+        const BroadcastDelay& getBroadcastDelay() const noexcept { return broadcastDelay; }
 
         juce::AudioBuffer<float>& getBuffer() noexcept { return busBuffer; }
         const juce::AudioBuffer<float>& getBuffer() const noexcept { return busBuffer; }
+        const juce::AudioBuffer<float>& getPreDelayBuffer() const noexcept { return useDelay ? preDelayBuffer : busBuffer; }
+        const juce::AudioBuffer<float>& getMonitorTapBuffer() const noexcept { return useDelay ? preDelayBuffer : busBuffer; }
 
     private:
         NodeType type;
@@ -110,6 +118,7 @@ namespace dsd
         bool useRack{false};
         bool useLimiter{false};
         bool useLoudness{false};
+        bool useDelay{false};
 
         std::atomic<float> faderDb{0.0f};
         std::atomic<float> vcaOffsetDb{0.0f};
@@ -124,11 +133,13 @@ namespace dsd
         PluginRack pluginRack;
         TruePeakLimiter limiter;
         LoudnessMeter loudness;
+        BroadcastDelay broadcastDelay;
         std::atomic<float> loudnessTargetLufs{-14.0f};
         MeterProcessor meterProcessor;
         MeterValues meterValues;
         juce::MidiBuffer midiBuffer;
         juce::AudioBuffer<float> busBuffer;
+        juce::AudioBuffer<float> preDelayBuffer;
         int preparedBlockCap{DEFAULT_BUFFER_SIZE};
     };
 

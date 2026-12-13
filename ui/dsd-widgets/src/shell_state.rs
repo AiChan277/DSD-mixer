@@ -245,6 +245,13 @@ pub enum ShellCommand {
     Redo,
     SetSurfaceLock(bool),
     SetTalkback(bool),
+    DelaySet {
+        bus: String,
+        seconds: f32,
+    },
+    DelayDump {
+        bus: String,
+    },
     RenameChannel {
         ch_1_based: usize,
         name: String,
@@ -516,6 +523,7 @@ pub enum PaletteActionId {
     Redo,
     ToggleSurfaceLock,
     ToggleTalkback,
+    TriggerDelayDump,
     RenameSelectedChannel,
     CycleMeterMode,
     ExportEventLogObs,
@@ -637,6 +645,17 @@ pub fn build_command_registry(state: &DesktopShellState) -> Vec<CommandAction> {
             "Engage Talkback".to_string()
         },
         shortcut: "Space",
+    });
+    actions.push(CommandAction {
+        id: PaletteActionId::TriggerDelayDump,
+        category: "Broadcast",
+        label: format!(
+            "Dump Broadcast Delay (-{:.1}s, {:.1}s/{:.1}s)",
+            state.audio_panel.delay_dump_sec,
+            state.audio_panel.delay_current_sec,
+            state.audio_panel.delay_target_sec
+        ),
+        shortcut: "",
     });
     let sel_ch = state.selected_channel_idx + 1;
     actions.push(CommandAction {
@@ -1905,6 +1924,11 @@ pub struct AudioPanelState {
     pub backend: String,
     pub block_size: u32,
     pub pdc_enabled: bool,
+    pub delay_bus: String,
+    pub delay_target_sec: f32,
+    pub delay_current_sec: f32,
+    pub delay_dump_sec: f32,
+    pub delay_catching_up: bool,
     pub secondary_devices: Vec<(String, f32, f32, u32)>,
 }
 
@@ -1914,6 +1938,11 @@ impl Default for AudioPanelState {
             backend: "WASAPI Shared".to_string(),
             block_size: 128,
             pdc_enabled: true,
+            delay_bus: "mtx.1".to_string(),
+            delay_target_sec: 0.0,
+            delay_current_sec: 0.0,
+            delay_dump_sec: 7.0,
+            delay_catching_up: false,
             secondary_devices: vec![
                 ("Headphones (Realtek USB2.0)".to_string(), 52.0, 0.04, 0),
                 ("CABLE Input (Virtual Cable)".to_string(), 49.0, -0.02, 0),
@@ -2672,6 +2701,22 @@ impl DesktopShellState {
                     },
                 );
                 out.commands.push(ShellCommand::SetTalkback(tb));
+            }
+            PaletteActionId::TriggerDelayDump => {
+                let bus = self.audio_panel.delay_bus.clone();
+                self.audio_panel.delay_current_sec = (self.audio_panel.delay_current_sec
+                    - self.audio_panel.delay_dump_sec)
+                    .max(0.0);
+                self.audio_panel.delay_catching_up =
+                    self.audio_panel.delay_target_sec > self.audio_panel.delay_current_sec + 0.05;
+                self.log_event(
+                    EventCategory::System,
+                    format!(
+                        "Broadcast delay DUMP (-{:.1}s on {bus})",
+                        self.audio_panel.delay_dump_sec
+                    ),
+                );
+                out.commands.push(ShellCommand::DelayDump { bus });
             }
             PaletteActionId::RenameSelectedChannel => {
                 let idx = self

@@ -7637,6 +7637,140 @@ void testM604MonitorTalkbackOscillatorAndSoloRework()
     std::cout << "[PASS] M6-04 monitor section, talkback + auto-dim, oscillator + 10s slate, HP ceiling, and D6 solo rework passed." << std::endl;
 }
 
+void testM605BroadcastDelayDumpAndCatchUp()
+{
+    std::cout << "[TEST] M6-05 Broadcast delay (0..30 s), click-free DUMP, <=4% pitch-preserving WSOLA catch-up, and Monitor exclusion..." << std::endl;
+
+    auto toneMagDbfs = [](const float* data, int nSamples, double freqHz, double sr) -> double
+    {
+        double re = 0.0, im = 0.0, winSum = 0.0;
+        const double twoPi = 6.28318530717958647692;
+        for (int n = 0; n < nSamples; ++n)
+        {
+            const double w = 0.5 * (1.0 - std::cos(twoPi * static_cast<double>(n) / static_cast<double>(nSamples - 1)));
+            const double ang = twoPi * freqHz * static_cast<double>(n) / sr;
+            const double x = static_cast<double>(data[n]) * w;
+            re += x * std::cos(ang);
+            im -= x * std::sin(ang);
+            winSum += w;
+        }
+        const double amp = 2.0 * std::sqrt(re * re + im * im) / std::max(winSum, 1.0);
+        return 20.0 * std::log10(std::max(amp, 1.0e-12));
+    };
+
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+    constexpr double kSr = 48000.0;
+    constexpr int kBs = 128;
+    engine.prepare(kSr, kBs, 2);
+
+    auto& chMgr = engine.getChannelManager();
+    auto& busBank = engine.getBusBank();
+    auto& outMgr = engine.getOutputManager();
+    auto* mtx0 = busBank.getMatrix(0);
+    auto* mon = busBank.getMonitor(0);
+    CHECK(mtx0 != nullptr && mon != nullptr);
+
+    // Enable 1000 Hz source on CH 1 -> Master -> Matrix 1 (Out 1); Monitor listens to Matrix 1 (MUST stay live pre-delay!)
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.40f);
+    sine->setEnabled(true);
+    chMgr.getChannel(0)->setInputSource(std::move(sine));
+    mon->setSourceKind(dsd::MonitorBusNode::SourceKind::Matrix);
+    mon->setSourceIndex(0);
+
+    // 1. Configure 4.0 s delay on Stream Matrix 1 before going live (+ check 30.0 s max on Matrix 3)
+    mtx0->getBroadcastDelay().setTargetSeconds(4.0f);
+    mtx0->getBroadcastDelay().setDefaultDumpSeconds(2.0f);
+    busBank.getMatrix(2)->getBroadcastDelay().setTargetSeconds(30.0f);
+    CHECK(std::abs(busBank.getMatrix(2)->getBroadcastDelay().getTargetSeconds() - 30.0f) < 1.0e-4f);
+
+    juce::AudioBuffer<float> hwOut(8, kBs);
+    juce::AudioIODeviceCallbackContext ctx{};
+    auto stepBlock = [&](std::vector<float>* capOut1 = nullptr,
+                         std::vector<float>* capMon  = nullptr,
+                         float* outMaxStep = nullptr,
+                         float* prevLastOut = nullptr)
+    {
+        hwOut.clear();
+        float* ptrs[8]{};
+        for (int o = 0; o < 8; ++o) ptrs[o] = hwOut.getWritePointer(o);
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, kBs, ctx);
+
+        const auto* b1 = outMgr.getOutput(0)->getBuffer().getReadPointer(0);
+        if (outMaxStep != nullptr && prevLastOut != nullptr)
+        {
+            for (int s = 0; s < kBs; ++s)
+            {
+                *outMaxStep = std::max(*outMaxStep, std::abs(b1[s] - *prevLastOut));
+                *prevLastOut = b1[s];
+            }
+        }
+        if (capOut1 != nullptr)
+            capOut1->insert(capOut1->end(), b1, b1 + kBs);
+        if (capMon != nullptr)
+        {
+            const auto* bm = mon->getBuffer().getReadPointer(0);
+            capMon->insert(capMon->end(), bm, bm + kBs);
+        }
+    };
+
+    // Run 0.5 s (188 blocks): Monitor hears live 1000 Hz immediately, Out 1 delayed broadcast stays silent!
+    std::vector<float> monCap, outCap;
+    for (int b = 0; b < 188; ++b)
+        stepBlock(b >= 156 ? &outCap : nullptr, b >= 156 ? &monCap : nullptr);
+    CHECK(toneMagDbfs(monCap.data(), static_cast<int>(monCap.size()), 1000.0, kSr) > -16.0);
+    CHECK(toneMagDbfs(outCap.data(), static_cast<int>(outCap.size()), 1000.0, kSr) < -96.0);
+
+    // Run remaining 4.5 s (to t = 5.0 s): delayed Out 1 now carries steady 1000 Hz at full 4.00 s delay
+    outCap.clear();
+    float maxDiff = 0.0f;
+    float prevOut = 0.0f;
+    for (int b = 0; b < 1688; ++b)
+    {
+        stepBlock(b >= 1650 ? &outCap : nullptr, nullptr);
+        prevOut = outMgr.getOutput(0)->getBuffer().getReadPointer(0)[kBs - 1];
+    }
+    CHECK(toneMagDbfs(outCap.data(), static_cast<int>(outCap.size()), 1000.0, kSr) > -16.0);
+    CHECK(std::abs(mtx0->getBroadcastDelay().getCurrentDelaySeconds() - 4.0f) < 0.02f);
+    CHECK(!mtx0->getBroadcastDelay().isCatchingUp());
+
+    // 2. Click-free DUMP (-2.0 s -> current drops 4.0 -> 2.0 s)
+    mtx0->getBroadcastDelay().triggerDump(2.0f);
+    stepBlock(nullptr, nullptr, &maxDiff, &prevOut);
+    CHECK(std::abs(mtx0->getBroadcastDelay().getCurrentDelaySeconds() - 2.0f) < 0.02f);
+    CHECK(mtx0->getBroadcastDelay().isCatchingUp());
+
+    // Run 10.0 s (3750 blocks) of WSOLA catch-up & capture mid-window for pitch check + step continuity
+    std::vector<float> catchCap;
+    const double t0Delay = mtx0->getBroadcastDelay().getCurrentDelaySeconds();
+    for (int b = 0; b < 3750; ++b)
+    {
+        stepBlock(b >= 1000 && b < 1064 ? &catchCap : nullptr, nullptr, &maxDiff, &prevOut);
+    }
+    const double t10Delay = mtx0->getBroadcastDelay().getCurrentDelaySeconds();
+    const double rebuildRate = (t10Delay - t0Delay) / 10.0;
+    CHECK(maxDiff < 0.12f); // Click-free dump fade + WSOLA overlap-add
+    CHECK(rebuildRate > 0.025 && rebuildRate <= 0.042); // <= 4% catch-up rate
+    CHECK(mtx0->getBroadcastDelay().isCatchingUp());
+
+    // Pitch preservation check: 1000 Hz sine must remain at 1000 Hz, NOT shifted to 960 Hz (-4%) or 1040 Hz!
+    const double mag1000 = toneMagDbfs(catchCap.data(), static_cast<int>(catchCap.size()), 1000.0, kSr);
+    const double mag960  = toneMagDbfs(catchCap.data(), static_cast<int>(catchCap.size()),  960.0, kSr);
+    const double mag1040 = toneMagDbfs(catchCap.data(), static_cast<int>(catchCap.size()), 1040.0, kSr);
+    CHECK(mag1000 > -16.0);
+    CHECK((mag1000 - mag960) > 25.0);
+    CHECK((mag1000 - mag1040) > 25.0);
+
+    // Run another 50.0 s (18750 blocks): delay finishes rebuilding to 4.00 s and stops catching up
+    for (int b = 0; b < 18750; ++b)
+        stepBlock(nullptr, nullptr, &maxDiff, &prevOut);
+    CHECK(maxDiff < 0.12f); // Exit crossfade also click-free
+    CHECK(std::abs(mtx0->getBroadcastDelay().getCurrentDelaySeconds() - 4.0f) < 0.02f);
+    CHECK(!mtx0->getBroadcastDelay().isCatchingUp());
+
+    std::cout << "[PASS] M6-05 broadcast delay (0..30s), Monitor pre-delay tap, click-free dump, and <=4% WSOLA catch-up passed." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     std::string filter;
@@ -7732,6 +7866,7 @@ int main(int argc, char* argv[])
     maybeRun("testM602MeterModesBallisticsAtFourBlockSizes", testM602MeterModesBallisticsAtFourBlockSizes);
     maybeRun("testM603MixMinusRejectionAndMusicExclusion", testM603MixMinusRejectionAndMusicExclusion);
     maybeRun("testM604MonitorTalkbackOscillatorAndSoloRework", testM604MonitorTalkbackOscillatorAndSoloRework);
+    maybeRun("testM605BroadcastDelayDumpAndCatchUp", testM605BroadcastDelayDumpAndCatchUp);
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

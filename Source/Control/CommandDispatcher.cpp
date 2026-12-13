@@ -346,8 +346,8 @@ namespace dsd::control
             case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
             case CommandMethod::RecStop:        resp = doNotImplemented(command, "M6-07"); break;
             case CommandMethod::RecMarker:      resp = doNotImplemented(command, "M6-07"); break;
-            case CommandMethod::DelayDump:      resp = doNotImplemented(command, "M6-05"); break;
-            case CommandMethod::DelaySet:       resp = doNotImplemented(command, "M6-05"); break;
+            case CommandMethod::DelayDump:      resp = doDelayDump     (command); break;
+            case CommandMethod::DelaySet:       resp = doDelaySet      (command); break;
             case CommandMethod::TalkbackSet:    resp = doTalkbackSet   (command); break;
             case CommandMethod::MonitorSet:     resp = doMonitorSet    (command); break;
             case CommandMethod::OscillatorSet:  resp = doOscillatorSet (command); break;
@@ -2372,6 +2372,138 @@ namespace dsd::control
         return enqueueAtomicBatch(cmd, batchDef);
     }
 
+    namespace
+    {
+        std::optional<int> resolveDelayMatrixIndex(const AudioEngine& engine, const juce::var& params)
+        {
+            if (!params.hasProperty("bus"))
+                return 0; // Default: Stream / Matrix 1 (SPEC_BROADCAST 7)
+            const auto& bv = params["bus"];
+            if (bv.isInt() || bv.isInt64())
+            {
+                const int idx1 = static_cast<int>(bv);
+                if (idx1 >= 1 && idx1 <= engine.getBusBank().getNumMatrices())
+                    return idx1 - 1;
+                return std::nullopt;
+            }
+            if (!bv.isString())
+                return std::nullopt;
+
+            const std::string s = toLowerTrimmed(bv.toString().toStdString());
+            if (s == "stream" || s == "mtx.1")
+                return 0;
+            int idx1 = 0;
+            if (parseOneBasedTargetIndex(bv, "mtx", idx1) && idx1 >= 1 && idx1 <= engine.getBusBank().getNumMatrices())
+                return idx1 - 1;
+            return std::nullopt;
+        }
+
+        juce::var makeDelayStatusVar(const MixBusNode& mtx, int idx0)
+        {
+            const auto& dl = mtx.getBroadcastDelay();
+            auto obj = std::make_unique<juce::DynamicObject>();
+            obj->setProperty("bus", juce::String("mtx.") + juce::String(idx0 + 1));
+            obj->setProperty("name", juce::String(mtx.getName()));
+            obj->setProperty("targetSec", dl.getTargetSeconds());
+            obj->setProperty("currentSec", dl.getCurrentDelaySeconds());
+            obj->setProperty("dumpSec", dl.getDefaultDumpSeconds());
+            obj->setProperty("catchingUp", dl.isCatchingUp());
+            return juce::var(obj.release());
+        }
+    } // namespace
+
+    DSDCPResponse CommandDispatcher::doDelaySet(const DSDCPCommand& cmd)
+    {
+        const auto mtxOpt = resolveDelayMatrixIndex(engine_, cmd.params);
+        if (!mtxOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Broadcast delay applies only to Matrix buses (stream, mtx.1..mtx.8)");
+
+        auto* mtx = engine_.getBusBank().getMatrix(*mtxOpt);
+        if (mtx == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Matrix bus not available");
+
+        const bool hasSec  = cmd.params.hasProperty("seconds");
+        const bool hasDump = cmd.params.hasProperty("dumpSeconds");
+        if (!hasSec && !hasDump)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required delay field: seconds or dumpSeconds");
+
+        auto& store = engine_.getParamStore();
+        PresetDefinition batchDef;
+        batchDef.id = "delay.set";
+        batchDef.name = "delay.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        const std::string base = "mtx." + std::to_string(*mtxOpt + 1) + ".delay.";
+        float nextTarget = mtx->getBroadcastDelay().getTargetSeconds();
+        float nextDump = mtx->getBroadcastDelay().getDefaultDumpSeconds();
+
+        if (hasSec)
+        {
+            const auto idxOpt = store.findIndex(base + "target_sec");
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Delay target parameter missing");
+            ErrorCode code = ErrorCode::InvalidParameterType;
+            juce::String msg;
+            if (!parseEngineeringFloat(*descOpt, cmd.params["seconds"], nextTarget, code, msg))
+                return DSDCPResponse::forCommandFail(cmd, code, msg);
+            SnapshotEngine::appendEntryById(batchDef, store, base + "target_sec", nextTarget, 0.0f);
+        }
+
+        if (hasDump)
+        {
+            const auto idxOpt = store.findIndex(base + "dump_sec");
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Delay dump parameter missing");
+            ErrorCode code = ErrorCode::InvalidParameterType;
+            juce::String msg;
+            if (!parseEngineeringFloat(*descOpt, cmd.params["dumpSeconds"], nextDump, code, msg))
+                return DSDCPResponse::forCommandFail(cmd, code, msg);
+            SnapshotEngine::appendEntryById(batchDef, store, base + "dump_sec", nextDump, 0.0f);
+        }
+
+        auto resp = enqueueAtomicBatch(cmd, batchDef);
+        if (resp.success)
+        {
+            auto resObj = std::make_unique<juce::DynamicObject>();
+            resObj->setProperty("bus", juce::String("mtx.") + juce::String(*mtxOpt + 1));
+            resObj->setProperty("targetSec", nextTarget);
+            resObj->setProperty("currentSec", engine_.isAudioCallbackActive() ? mtx->getBroadcastDelay().getCurrentDelaySeconds() : nextTarget);
+            resObj->setProperty("dumpSec", nextDump);
+            resObj->setProperty("catchingUp", mtx->getBroadcastDelay().isCatchingUp());
+            resp.data = juce::var(resObj.release());
+        }
+        return resp;
+    }
+
+    DSDCPResponse CommandDispatcher::doDelayDump(const DSDCPCommand& cmd)
+    {
+        const auto mtxOpt = resolveDelayMatrixIndex(engine_, cmd.params);
+        if (!mtxOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Broadcast delay applies only to Matrix buses (stream, mtx.1..mtx.8)");
+
+        auto* mtx = engine_.getBusBank().getMatrix(*mtxOpt);
+        if (mtx == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Matrix bus not available");
+
+        float dumpSec = -1.0f;
+        if (cmd.params.hasProperty("seconds"))
+        {
+            const auto& v = cmd.params["seconds"];
+            if (!v.isDouble() && !v.isInt() && !v.isInt64())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'seconds' must be numeric");
+            const double d = static_cast<double>(v);
+            if (!std::isfinite(d) || d < BroadcastDelay::kMinDumpSeconds || d > BroadcastDelay::kMaxDelaySeconds)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Dump seconds out of range [0.5, 30.0]");
+            dumpSec = static_cast<float>(d);
+        }
+
+        mtx->getBroadcastDelay().triggerDump(dumpSec);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, makeDelayStatusVar(*mtx, *mtxOpt)));
+    }
+
     DSDCPResponse CommandDispatcher::doSystemInfo(const DSDCPCommand& cmd)
     {
         engine_.getSnapshotEngine().drainEventsNonRt();
@@ -2401,6 +2533,14 @@ namespace dsd::control
         infoObj->setProperty("processedSamples", static_cast<juce::int64>(engine_.getProcessedSampleCount()));
         infoObj->setProperty("latency", serialiseLatencyReportVar(latencySummary));
         infoObj->setProperty("buses", juce::var(busesObj.release()));
+        juce::Array<juce::var> delayArr;
+        for (int m = 0; m < engine_.getBusBank().getNumMatrices(); ++m)
+        {
+            if (const auto* mtx = engine_.getBusBank().getMatrix(m))
+                delayArr.add(makeDelayStatusVar(*mtx, m));
+        }
+        infoObj->setProperty("broadcastDelay", juce::var(delayArr));
+
         infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
         infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 

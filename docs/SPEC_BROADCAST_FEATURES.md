@@ -148,11 +148,10 @@ Monitor, Talkback, Oscillator, and Solo parameters: `ch.<N>.afl`, `mon.source_ki
 
 ## 7. Broadcast delay
 
-- On any Matrix (default: Stream), 0 to 30 s, set before going live.
-- DUMP removes the last N seconds (configurable, default 7 s) from the delayed output.
-- Catch-up: after a dump the delay rebuilds by time-stretching up to 4 % (no pitch change) until the
-  configured delay is reached again; the UI shows current versus target delay.
-- Delay is excluded from the Monitor path so the user hears themself live.
+- On any Matrix (default: Matrix 1 / Stream), 0 to 30 s (`mtx.<M>.delay.target_sec`), set before going live.
+- DUMP (`delay.dump`, default 7 s via `mtx.<M>.delay.dump_sec` in `[0.5, 30.0]`) removes the last N seconds from the delayed output using a click-free crossfade.
+- Catch-up: after a dump the delay rebuilds by pitch-preserving WSOLA time-stretching up to 4 % until the configured delay (`target_sec`) is reached again; `mtx.<M>.delay.current_sec` and `catchingUp` are exposed via telemetry (`system` event + `delay.set`/`delay.dump` replies), and the UI shows current versus target delay.
+- Delay is excluded from the Monitor path (`MonitorBusNode` reads each Matrix's pre-delay tap) so the user hears themself live.
 
 ## 8. Alarms
 

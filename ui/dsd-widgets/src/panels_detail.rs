@@ -391,6 +391,44 @@ pub fn handle_detail_panel_click(
                 st.audio_panel.pdc_enabled = !st.audio_panel.pdc_enabled;
                 return true;
             }
+            y += 30.0 * scale;
+            if st.audio_panel.block_size >= 256 {
+                y += 30.0 * scale;
+            }
+            y += 28.0 * scale;
+            y += 18.0 * scale + (st.audio_panel.secondary_devices.len() as f32) * 27.0 * scale;
+            y += 18.0 * scale + 30.0 * scale;
+            let presets = [0.0_f32, 7.0, 10.0, 30.0];
+            let pw = ((w - 18.0 * scale) / 4.0).max(40.0 * scale);
+            for (i, &sec) in presets.iter().enumerate() {
+                let r = Rect::from_xywh(x + i as f32 * (pw + 6.0 * scale), y, pw, 22.0 * scale);
+                if r.contains(pt) {
+                    st.audio_panel.delay_target_sec = sec;
+                    st.audio_panel.delay_current_sec = sec;
+                    st.audio_panel.delay_catching_up = false;
+                    if let Some(cb) = on_cmd {
+                        cb(ShellCommand::DelaySet {
+                            bus: st.audio_panel.delay_bus.clone(),
+                            seconds: sec,
+                        });
+                    }
+                    return true;
+                }
+            }
+            y += 26.0 * scale;
+            let dump_r = Rect::from_xywh(x, y, w, 24.0 * scale);
+            if dump_r.contains(pt) {
+                st.audio_panel.delay_current_sec =
+                    (st.audio_panel.delay_current_sec - st.audio_panel.delay_dump_sec).max(0.0);
+                st.audio_panel.delay_catching_up =
+                    st.audio_panel.delay_target_sec > st.audio_panel.delay_current_sec + 0.05;
+                if let Some(cb) = on_cmd {
+                    cb(ShellCommand::DelayDump {
+                        bus: st.audio_panel.delay_bus.clone(),
+                    });
+                }
+                return true;
+            }
             false
         }
         SidePanelId::Analyzer => {
@@ -1402,6 +1440,86 @@ pub fn draw_detail_panel_body(
                 );
                 y += 27.0 * scale;
             }
+
+            tp.set_color(to_skia_color(shell::TEXT_SECONDARY));
+            canvas.draw_str(
+                "BROADCAST DELAY (STREAM MATRIX)",
+                Point::new(x, y + 12.0 * scale),
+                &font_sm,
+                &tp,
+            );
+            y += 18.0 * scale;
+            let dcard = Rect::from_xywh(x, y, w, 26.0 * scale);
+            draw_card(
+                canvas,
+                dcard,
+                scale,
+                if st.audio_panel.delay_catching_up {
+                    shell::STATE_WARN
+                } else {
+                    shell::LINE
+                },
+            );
+            tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
+            canvas.draw_str(
+                &format!(
+                    "{} ({})",
+                    st.audio_panel.delay_bus.to_uppercase(),
+                    if st.audio_panel.delay_catching_up {
+                        "CATCHING UP <=4%"
+                    } else {
+                        "LOCKED"
+                    }
+                ),
+                Point::new(x + 8.0 * scale, dcard.center_y() + 3.5 * scale),
+                &font_reg,
+                &tp,
+            );
+            draw_right_mono(
+                canvas,
+                &format!(
+                    "{:.1}s / {:.1}s",
+                    st.audio_panel.delay_current_sec, st.audio_panel.delay_target_sec
+                ),
+                dcard.right - 8.0 * scale,
+                dcard.center_y() + 3.5 * scale,
+                &font_mono,
+                if st.audio_panel.delay_catching_up {
+                    shell::STATE_WARN
+                } else {
+                    shell::ACCENT
+                },
+            );
+            y += 30.0 * scale;
+            let presets = [0.0_f32, 7.0, 10.0, 30.0];
+            let pw = ((w - 18.0 * scale) / 4.0).max(40.0 * scale);
+            for (i, &sec) in presets.iter().enumerate() {
+                let r = Rect::from_xywh(x + i as f32 * (pw + 6.0 * scale), y, pw, 22.0 * scale);
+                let active = (st.audio_panel.delay_target_sec - sec).abs() < 0.05;
+                draw_btn(
+                    canvas,
+                    r,
+                    &format!("{sec:.0}s"),
+                    active,
+                    scale,
+                    &font_mono,
+                    None,
+                );
+            }
+            y += 26.0 * scale;
+            draw_btn(
+                canvas,
+                Rect::from_xywh(x, y, w, 24.0 * scale),
+                &format!("DUMP (-{:.1}s)", st.audio_panel.delay_dump_sec),
+                st.audio_panel.delay_current_sec > 0.5,
+                scale,
+                &font_sm,
+                if st.audio_panel.delay_current_sec > 0.5 {
+                    Some(shell::STATE_REC)
+                } else {
+                    None
+                },
+            );
         }
         SidePanelId::Analyzer => {
             let mode_r = Rect::from_xywh(x, y, w, 24.0 * scale);

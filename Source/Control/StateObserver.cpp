@@ -310,6 +310,24 @@ namespace dsd::control
                 sysObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
                 sysObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
 
+                juce::Array<juce::var> delayArr;
+                const auto& busBank = engine_.getBusBank();
+                for (int m = 0; m < busBank.getNumMatrices(); ++m)
+                {
+                    if (const auto* mtx = busBank.getMatrix(m))
+                    {
+                        auto dObj = std::make_unique<juce::DynamicObject>();
+                        dObj->setProperty("bus", juce::String("mtx.") + juce::String(m + 1));
+                        dObj->setProperty("name", juce::String(mtx->getName()));
+                        dObj->setProperty("targetSec", mtx->getBroadcastDelay().getTargetSeconds());
+                        dObj->setProperty("currentSec", mtx->getBroadcastDelay().getCurrentDelaySeconds());
+                        dObj->setProperty("dumpSec", mtx->getBroadcastDelay().getDefaultDumpSeconds());
+                        dObj->setProperty("catchingUp", mtx->getBroadcastDelay().isCatchingUp());
+                        delayArr.add(juce::var(dObj.release()));
+                    }
+                }
+                sysObj->setProperty("broadcastDelay", juce::var(delayArr));
+
                 if (extraProvider)
                 {
                     const auto extra = extraProvider();

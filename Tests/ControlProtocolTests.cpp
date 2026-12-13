@@ -2684,18 +2684,20 @@ void testDscpV2EveryMethodM304()
         CHECK(rSys.data["latency"].hasProperty("totalInputToOutputMs"));
     }
 
-    // 9. R-02 explicit M6 stubs (rec.*, delay.*, surface.lock) + implemented talkback.set
+    // 9. R-02 explicit M6 stubs (rec.*, surface.lock) + implemented talkback.set & delay.*
     {
         auto rRec = runV2(31, "rec.start", "{}");
         CHECK(!rRec.success && rRec.errorCode == ErrorCode::NotImplemented && rRec.errorMessage.contains("M6-07"));
-        auto rDel = runV2(32, "delay.dump", "{\"bus\":\"master\"}");
-        CHECK(!rDel.success && rDel.errorCode == ErrorCode::NotImplemented && rDel.errorMessage.contains("M6-05"));
-        auto rTb = runV2(33, "talkback.set", "{\"on\":true}");
+        auto rDelBad = runV2(32, "delay.dump", "{\"bus\":\"master\"}");
+        CHECK(!rDelBad.success && rDelBad.errorCode == ErrorCode::ParameterOutOfRange);
+        CHECK(runV2(33, "delay.set", "{\"bus\":\"stream\",\"seconds\":10.0}").success);
+        CHECK(runV2(34, "delay.dump", "{\"bus\":\"mtx.1\",\"seconds\":5.0}").success);
+        auto rTb = runV2(35, "talkback.set", "{\"on\":true}");
         CHECK(rTb.success);
         CHECK(engine->getBusBank().isTalkbackEnabled());
-        CHECK(runV2(35, "talkback.set", "{\"on\":false}").success);
+        CHECK(runV2(36, "talkback.set", "{\"on\":false}").success);
         CHECK(!engine->getBusBank().isTalkbackEnabled());
-        auto rLock = runV2(34, "surface.lock", "{\"locked\":true}");
+        auto rLock = runV2(37, "surface.lock", "{\"locked\":true}");
         CHECK(!rLock.success && rLock.errorCode == ErrorCode::NotImplemented && rLock.errorMessage.contains("M6-08"));
     }
 
@@ -5911,6 +5913,79 @@ void testMonitorTalkbackOscillatorAflM604()
     std::cout << "[PASS] M6-04 monitor, talkback, oscillator, AFL, and OSC /dsd/talkback passed." << std::endl;
 }
 
+void testBroadcastDelayAndDumpM605()
+{
+    std::cout << "[TEST] M6-05 delay.set, delay.dump, ParamStore mtx.<N>.delay.*, Operator ACL, and system telemetry..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->initializeV2Defaults();
+    CommandDispatcher dispatcher(*engine);
+
+    juce::int64 nextSeq = 1;
+    auto runCmd = [&](const char* method, const char* paramsJson, ClientRole role = ClientRole::Control) -> DSDCPResponse
+    {
+        DSDCPCommand cmd;
+        cmd.id = juce::String("d") + juce::String(nextSeq);
+        cmd.seq = nextSeq++;
+        cmd.protocolVersion = DSDCP_VERSION_V2;
+        cmd.method = commandMethodFromString(method);
+        cmd.params = juce::JSON::parse(paramsJson);
+        std::string denyReason;
+        if (!ClientManager::isCommandAllowedForRole(role, cmd, denyReason))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::PermissionDenied, juce::String(denyReason));
+        return dispatcher.execute(cmd, 1, static_cast<uint64_t>(*cmd.seq), false);
+    };
+
+    // 1. delay.set configures targetSec (0..30) and dumpSeconds (0.5..30) on Matrix (alias "stream" -> mtx.1)
+    auto rSet = runCmd("delay.set", "{\"bus\":\"stream\",\"seconds\":12.0,\"dumpSeconds\":5.5}");
+    CHECK(rSet.success);
+    CHECK(rSet.data["bus"].toString() == "mtx.1");
+    CHECK(std::abs(static_cast<double>(rSet.data["targetSec"]) - 12.0) < 0.01);
+    CHECK(std::abs(static_cast<double>(rSet.data["dumpSec"]) - 5.5) < 0.01);
+
+    auto* mtx1 = engine->getBusBank().getMatrix(0);
+    auto* mtx2 = engine->getBusBank().getMatrix(1);
+    CHECK(mtx1 != nullptr && mtx2 != nullptr);
+    CHECK(std::abs(mtx1->getBroadcastDelay().getTargetSeconds() - 12.0f) < 0.01f);
+    CHECK(std::abs(mtx1->getBroadcastDelay().getDefaultDumpSeconds() - 5.5f) < 0.01f);
+
+    // Secondary matrix addressing & validation errors
+    CHECK(runCmd("delay.set", "{\"bus\":\"mtx.2\",\"seconds\":24.0}").success);
+    CHECK(std::abs(mtx2->getBroadcastDelay().getTargetSeconds() - 24.0f) < 0.01f);
+    CHECK(!runCmd("delay.set", "{\"bus\":\"stream\",\"seconds\":31.0}").success);
+    CHECK(!runCmd("delay.set", "{\"bus\":\"master\",\"seconds\":5.0}").success);
+    CHECK(!runCmd("delay.set", "{\"bus\":\"stream\"}").success);
+
+    // Role enforcement: Operator allowed to trigger delay.dump, NOT alter delay.set setup
+    CHECK(!runCmd("delay.set", "{\"bus\":\"stream\",\"seconds\":4.0}", ClientRole::Operator).success);
+    auto rDumpOp = runCmd("delay.dump", "{\"bus\":\"stream\"}", ClientRole::Operator);
+    CHECK(rDumpOp.success);
+    CHECK(rDumpOp.data["bus"].toString() == "mtx.1");
+
+    // 2. system.info & StateObserver "system" event expose broadcastDelay status per Matrix
+    auto rSys = runCmd("system.info", "{}");
+    CHECK(rSys.success);
+    CHECK(rSys.data["broadcastDelay"].isArray());
+    const auto* dArr = rSys.data["broadcastDelay"].getArray();
+    CHECK(dArr != nullptr && dArr->size() == 8);
+    CHECK((*dArr)[0]["bus"].toString() == "mtx.1");
+    CHECK(std::abs(static_cast<double>((*dArr)[0]["targetSec"]) - 12.0) < 0.01);
+
+    StateObserver observer(*engine, 60);
+    observer.setSystemTelemetryEnabled(true);
+    const auto events = observer.pollV2Events(true);
+    bool seenDelayTelemetry = false;
+    for (const auto& s : events)
+    {
+        auto parsed = juce::JSON::parse(s);
+        if (parsed["event"].toString() == "system" && parsed["broadcastDelay"].isArray())
+            seenDelayTelemetry = true;
+    }
+    CHECK(seenDelayTelemetry);
+
+    std::cout << "[PASS] M6-05 delay.set, delay.dump, ParamStore, Operator ACL, and telemetry passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -6028,6 +6103,7 @@ static void runTests(const std::string& filter)
     maybeRun("testMeterModeSetAndParamRegistryM602", 20, testMeterModeSetAndParamRegistryM602);
     maybeRun("testMixMinusCommandAndParamsM603", 20, testMixMinusCommandAndParamsM603);
     maybeRun("testMonitorTalkbackOscillatorAflM604", 20, testMonitorTalkbackOscillatorAflM604);
+    maybeRun("testBroadcastDelayAndDumpM605", 20, testBroadcastDelayAndDumpM605);
 }
 
 int main(int argc, char* argv[])

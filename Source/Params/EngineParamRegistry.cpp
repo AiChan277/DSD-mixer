@@ -58,6 +58,14 @@ namespace dsd
         void applyBusLimiterCeil(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setCeilingDb(v); }
         void applyBusLimiterRel(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setReleaseMs(v); }
         void applyBusLoudTarget(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->setLoudnessTargetLufs(v); }
+        void applyBusDelayTarget(void* p, float v) noexcept
+        {
+            if (p) static_cast<MixBusNode*>(p)->getBroadcastDelay().setTargetSeconds(v);
+        }
+        void applyBusDelayDump(void* p, float v) noexcept
+        {
+            if (p) static_cast<MixBusNode*>(p)->getBroadcastDelay().setDefaultDumpSeconds(v);
+        }
         void applyBusName(void* p, const std::string& v) { if (p) static_cast<MixBusNode*>(p)->setName(v); }
 
         void applyVcaFader(void* p, float v) noexcept { if (p) static_cast<VcaBusNode*>(p)->setFaderDb(v); }
@@ -403,6 +411,8 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, mtx, &applyBusLimiterRel));
             store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     mtx, &applyBusLoudTarget));
             store.registerParam(makeDesc(prefix + "meter.mode",      ParamType::Int,   -1.0f,        static_cast<float>(kMaxMeterModeInt), -1.0f, "", ParamTaper::Linear, 0.0f, RecallClass::System, mtx, &applyBusMeterMode));
+            store.registerParam(makeDesc(prefix + "delay.target_sec", ParamType::Float, 0.0f,        static_cast<float>(BroadcastDelay::kMaxDelaySeconds), 0.0f, "s", ParamTaper::Linear, 0.0f, RecallClass::System, mtx, &applyBusDelayTarget));
+            store.registerParam(makeDesc(prefix + "delay.dump_sec",   ParamType::Float, static_cast<float>(BroadcastDelay::kMinDumpSeconds), static_cast<float>(BroadcastDelay::kMaxDelaySeconds), static_cast<float>(BroadcastDelay::kDefaultDumpSec), "s", ParamTaper::Linear, 0.0f, RecallClass::System, mtx, &applyBusDelayDump));
             store.registerStringParam(prefix + "name", RecallClass::System, mtx ? mtx->getName() : "", mtx, &applyBusName);
         }
 
@@ -596,6 +606,8 @@ namespace dsd
                 syncNum(prefix + "limiter.release", mtx->getLimiter().getReleaseMs());
                 syncNum(prefix + "loudness.target", mtx->getLoudnessTargetLufs());
                 syncNum(prefix + "meter.mode",      static_cast<float>(mtx->getMeterModeOverride()));
+                syncNum(prefix + "delay.target_sec", mtx->getBroadcastDelay().getTargetSeconds());
+                syncNum(prefix + "delay.dump_sec",   mtx->getBroadcastDelay().getDefaultDumpSeconds());
                 store.syncStringWithoutApply(prefix + "name", mtx->getName(), ParamWriteSource::Session);
             }
         }

@@ -470,6 +470,16 @@ fn handle_outgoing_command(
         ShellCommand::SetTalkback(on) => {
             let _ = client.send_command("talkback.set", json!({ "on": on }), timeout);
         }
+        ShellCommand::DelaySet { bus, seconds } => {
+            let _ = client.send_command(
+                "delay.set",
+                json!({ "bus": bus, "seconds": seconds }),
+                timeout,
+            );
+        }
+        ShellCommand::DelayDump { bus } => {
+            let _ = client.send_command("delay.dump", json!({ "bus": bus }), timeout);
+        }
         ShellCommand::SessionSave
         | ShellCommand::SessionOpen
         | ShellCommand::Undo
@@ -660,12 +670,39 @@ pub fn apply_system_info_json(state: &mut DesktopShellState, val: &Value) {
         state.xrun_count = xruns as u32;
         state.device_healthy = xruns == 0;
     }
+    if let Some(arr) = payload.get("broadcastDelay").and_then(|v| v.as_array()) {
+        let sel = arr
+            .iter()
+            .find(|e| e.get("bus").and_then(|v| v.as_str()) == Some(&state.audio_panel.delay_bus))
+            .or_else(|| arr.first());
+        if let Some(entry) = sel {
+            if let Some(bus) = entry.get("bus").and_then(|v| v.as_str()) {
+                state.audio_panel.delay_bus = bus.to_string();
+            }
+            if let Some(t) = entry.get("targetSec").and_then(|v| v.as_f64()) {
+                state.audio_panel.delay_target_sec = t as f32;
+            }
+            if let Some(c) = entry.get("currentSec").and_then(|v| v.as_f64()) {
+                state.audio_panel.delay_current_sec = c as f32;
+            }
+            if let Some(d) = entry.get("dumpSec").and_then(|v| v.as_f64()) {
+                state.audio_panel.delay_dump_sec = d as f32;
+            }
+            if let Some(cu) = entry.get("catchingUp").and_then(|v| v.as_bool()) {
+                state.audio_panel.delay_catching_up = cu;
+            }
+        }
+    }
 }
 
 fn apply_event_json(state: &mut DesktopShellState, val: &Value) {
     let ty = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if ty == "sync" {
         apply_sync_json(state, val);
+    } else if ty == "system" {
+        if let Some(data) = val.get("data") {
+            apply_system_info_json(state, data);
+        }
     } else if ty == "presetRecalled" {
         if let Some(id) = val.pointer("/data/id").and_then(|v| v.as_str()) {
             state.activate_preset_by_id(id);

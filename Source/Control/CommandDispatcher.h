@@ -89,6 +89,8 @@ namespace dsd::control
         DSDCPResponse doTalkbackSet    (const DSDCPCommand& cmd);
         DSDCPResponse doMonitorSet     (const DSDCPCommand& cmd);
         DSDCPResponse doOscillatorSet  (const DSDCPCommand& cmd);
+        DSDCPResponse doDelaySet       (const DSDCPCommand& cmd);
+        DSDCPResponse doDelayDump      (const DSDCPCommand& cmd);
         DSDCPResponse doDuckRuleSet   (const DSDCPCommand& cmd);
         DSDCPResponse doSystemInfo    (const DSDCPCommand& cmd);
         DSDCPResponse doNotImplemented(const DSDCPCommand& cmd, const char* owningTask);
