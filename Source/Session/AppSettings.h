@@ -20,6 +20,9 @@ namespace dsd
         juce::String getRemoteServerBindInterface() const;
         void setRemoteServerBindInterface(const juce::String& bindHost);
 
+        bool getRemoteServerUseTls() const;
+        void setRemoteServerUseTls(bool useTls);
+
         bool getMinimizeToTray() const;
         void setMinimizeToTray(bool minimize);
 

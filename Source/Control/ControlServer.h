@@ -17,6 +17,7 @@
 #include "Control/StateObserver.h"
 #include "Control/ClientManager.h"
 #include "Control/WebSocketServer.h"
+#include "Control/TlsIdentity.h"
 #include "Control/OscServer.h"
 #include <memory>
 
@@ -34,8 +35,15 @@ namespace dsd::control
         explicit ControlServer(AudioEngine& engine, int port = DSDCP_DEFAULT_PORT);
         ~ControlServer() override;
 
-        // Server lifecycle & interface selection (CTRL SEC-1)
-        bool start(int port = DSDCP_DEFAULT_PORT, const std::string& host = "127.0.0.1");
+        // Server lifecycle & interface selection (CTRL SEC-1, SEC-2)
+        bool start(int port = DSDCP_DEFAULT_PORT, const std::string& host = "127.0.0.1", bool useTls = false);
+        bool startWithTls(const juce::File& tlsDir,
+                          int port = DSDCP_DEFAULT_PORT,
+                          const std::string& host = "127.0.0.1");
+        bool ensureTlsIdentity(const juce::File& tlsDir, const std::string& commonHost = "");
+        bool isTlsEnabled() const noexcept { return webSocketServer_.isTlsEnabled(); }
+        TlsCertificateIdentity getTlsIdentity() const { return tlsIdentity_; }
+        std::string getTlsFingerprint() const { return tlsIdentity_.sha256Fingerprint; }
         void stop();
         bool isRunning() const;
         int getPort() const;
@@ -102,6 +110,8 @@ namespace dsd::control
         StateObserver stateObserver_;
         ClientManager clientManager_;
         WebSocketServer webSocketServer_;
+        TlsCertificateIdentity tlsIdentity_;
+        std::string lastTlsError_;
         OscServer oscServer_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ControlServer)

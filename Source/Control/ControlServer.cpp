@@ -20,6 +20,7 @@ namespace dsd::control
             dsdcpObj->setProperty("running", webSocketServer_.isRunning());
             dsdcpObj->setProperty("host", juce::String(webSocketServer_.getHost()));
             dsdcpObj->setProperty("port", webSocketServer_.getPort());
+            dsdcpObj->setProperty("tls", webSocketServer_.isTlsEnabled());
 
             auto oscObj = std::make_unique<juce::DynamicObject>();
             oscObj->setProperty("running", oscServer_.isRunning());
@@ -105,15 +106,44 @@ namespace dsd::control
         return getDefaultLanBindAddress();
     }
 
-    bool ControlServer::start(int port, const std::string& host)
+    bool ControlServer::ensureTlsIdentity(const juce::File& tlsDir, const std::string& commonHost)
+    {
+        const std::string host = commonHost.empty() ? getDefaultLanBindAddress() : commonHost;
+        return TlsIdentityManager::ensureSelfSignedIdentity(
+            tlsDir, host, getPrivateLanIPv4Addresses(), tlsIdentity_, lastTlsError_);
+    }
+
+    bool ControlServer::start(int port, const std::string& host, bool useTls)
     {
         port_ = port;
         const std::string bindHost = host.empty() ? std::string("127.0.0.1") : host;
+        if (useTls)
+        {
+            if (tlsIdentity_.certPath.empty() || tlsIdentity_.keyPath.empty())
+            {
+                if (!ensureTlsIdentity(TlsIdentityManager::getDefaultTlsDirectory(), bindHost))
+                    return false;
+            }
+            webSocketServer_.setTlsConfig(true, tlsIdentity_.certPath, tlsIdentity_.keyPath);
+        }
+        else
+        {
+            webSocketServer_.setTlsConfig(false, {}, {});
+        }
+
         if (!webSocketServer_.start(port_, bindHost))
             return false;
 
         stateObserver_.start();
         return true;
+    }
+
+    bool ControlServer::startWithTls(const juce::File& tlsDir, int port, const std::string& host)
+    {
+        const std::string bindHost = host.empty() ? std::string("127.0.0.1") : host;
+        if (!ensureTlsIdentity(tlsDir, bindHost))
+            return false;
+        return start(port, bindHost, true);
     }
 
     void ControlServer::stop()

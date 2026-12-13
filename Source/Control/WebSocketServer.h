@@ -27,6 +27,8 @@ namespace dsd::control
         ~WebSocketServer();
 
         bool start(int port = 9100, const std::string& host = "127.0.0.1");
+        void setTlsConfig(bool enabled, const std::string& certPath, const std::string& keyPath);
+        bool isTlsEnabled() const noexcept { return tlsEnabled_.load(); }
         void stop();
         bool isRunning() const noexcept { return isRunning_.load(); }
         int getPort() const noexcept { return port_; }
@@ -47,6 +49,9 @@ namespace dsd::control
         int port_ { 9100 };
         std::string host_ { "127.0.0.1" };
         std::atomic<bool> isRunning_ { false };
+        std::atomic<bool> tlsEnabled_ { false };
+        std::string certPath_;
+        std::string keyPath_;
     };
 
 } // namespace dsd::control

@@ -83,6 +83,22 @@ namespace dsd
         }
     }
 
+    bool AppSettings::getRemoteServerUseTls() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getBoolValue("remoteServerUseTls", false);
+        return false;
+    }
+
+    void AppSettings::setRemoteServerUseTls(bool useTls)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("remoteServerUseTls", useTls);
+            saveIfNeeded();
+        }
+    }
+
     bool AppSettings::getMinimizeToTray() const
     {
         if (auto* props = appProperties.getUserSettings())

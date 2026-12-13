@@ -98,15 +98,24 @@ namespace dsd
         const int serverPort = settings.getRemoteServerPort();
         controlServer = std::make_unique<control::ControlServer>(*audioEngine, serverPort);
 
+        if (!isSnapshotMode && !isolatedModeActive)
+        {
+            const auto tlsHost = control::ControlServer::sanitizeBindInterface(
+                settings.getRemoteServerBindInterface().trim().toStdString());
+            controlServer->ensureTlsIdentity(
+                control::TlsIdentityManager::getDefaultTlsDirectory(), tlsHost);
+        }
+
         if (!isolatedModeActive && (isSnapshotMode || settings.getStartRemoteServerAuto()))
         {
             std::string bindHost = isSnapshotMode
                 ? control::ControlServer::getDefaultLanBindAddress()
                 : control::ControlServer::sanitizeBindInterface(
                       settings.getRemoteServerBindInterface().trim().toStdString());
-            bool started = controlServer->start(serverPort, bindHost);
+            const bool useWss = !isSnapshotMode && settings.getRemoteServerUseTls();
+            bool started = controlServer->start(serverPort, bindHost, useWss);
             if (!started && bindHost != "127.0.0.1")
-                started = controlServer->start(serverPort, "127.0.0.1");
+                started = controlServer->start(serverPort, "127.0.0.1", false);
             if (!started)
             {
                 DBG("[DSDApplication] Warning: Remote Control Server failed to bind to port " << serverPort);

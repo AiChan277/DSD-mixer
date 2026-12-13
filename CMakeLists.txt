@@ -13,16 +13,39 @@ endif()
 # Add local JUCE repository
 add_subdirectory(JUCE)
 
-# Add IXWebSocket for DSDCP WebSocket transport (Stage C)
+# Add IXWebSocket + Mbed TLS 3.6 LTS for DSDCP WebSocket transport (Stage C & M3-06 SEC-2)
 include(FetchContent)
-set(USE_TLS OFF CACHE BOOL "" FORCE)
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    mbedtls
+    GIT_REPOSITORY https://github.com/Mbed-TLS/mbedtls.git
+    GIT_TAG        v3.6.3
+)
+FetchContent_MakeAvailable(mbedtls)
+
+set(USE_TLS ON CACHE BOOL "" FORCE)
+set(USE_MBED_TLS ON CACHE BOOL "" FORCE)
+set(USE_OPEN_SSL OFF CACHE BOOL "" FORCE)
 set(USE_ZLIB OFF CACHE BOOL "" FORCE)
+set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)
+set(MBEDTLS_FOUND TRUE CACHE BOOL "" FORCE)
+set(MBEDTLS_VERSION_GREATER_THAN_3 TRUE CACHE BOOL "" FORCE)
+set(MBEDTLS_INCLUDE_DIRS "${mbedtls_SOURCE_DIR}/include" CACHE PATH "" FORCE)
+set(MBEDTLS_LIBRARIES mbedtls mbedx509 mbedcrypto CACHE STRING "" FORCE)
 FetchContent_Declare(
     ixwebsocket
     GIT_REPOSITORY https://github.com/machinezone/IXWebSocket.git
     GIT_TAG        v11.4.6
+    PATCH_COMMAND  "${CMAKE_COMMAND}" -DIX_SRC_DIR=<SOURCE_DIR> -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_ixwebsocket_mbedtls.cmake"
 )
 FetchContent_MakeAvailable(ixwebsocket)
+set(IX_SRC_DIR "${ixwebsocket_SOURCE_DIR}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_ixwebsocket_mbedtls.cmake")
+target_compile_definitions(ixwebsocket PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
 
 # Embed binary assets (fader PNG) into the executable
 juce_add_binary_data(DSDMixerBinaryData
@@ -162,6 +185,8 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Control/ClientManager.cpp
     Source/Control/WebSocketServer.h
     Source/Control/WebSocketServer.cpp
+    Source/Control/TlsIdentity.h
+    Source/Control/TlsIdentity.cpp
     Source/Control/OscCodec.h
     Source/Control/OscCodec.cpp
     Source/Control/OscServer.h
@@ -215,6 +240,10 @@ target_link_libraries(DSDMixer PRIVATE
     juce::juce_audio_utils
     DSDMixerBinaryData
     ixwebsocket
+    mbedtls
+    mbedx509
+    mbedcrypto
+    bcrypt
     ws2_32
     crypt32
     avrt
@@ -291,6 +320,7 @@ add_executable(ControlProtocolTests
     Source/Control/StateObserver.cpp
     Source/Control/ClientManager.cpp
     Source/Control/WebSocketServer.cpp
+    Source/Control/TlsIdentity.cpp
     Source/Control/OscCodec.cpp
     Source/Control/OscServer.cpp
     Source/Control/ControlServer.cpp
@@ -341,6 +371,10 @@ target_link_libraries(ControlProtocolTests PRIVATE
     juce::juce_audio_devices
     juce::juce_audio_processors
     ixwebsocket
+    mbedtls
+    mbedx509
+    mbedcrypto
+    bcrypt
     ws2_32
     crypt32
     avrt
@@ -385,6 +419,10 @@ target_link_libraries(UITests PRIVATE
     juce::juce_audio_utils
     DSDMixerBinaryData
     ixwebsocket
+    mbedtls
+    mbedx509
+    mbedcrypto
+    bcrypt
     ws2_32
     crypt32
     avrt

@@ -40,6 +40,7 @@
 #include "Control/StateObserver.h"
 #include "Control/ClientManager.h"
 #include "Control/WebSocketServer.h"
+#include "Control/TlsIdentity.h"
 #include "Control/OscCodec.h"
 #include "Control/OscServer.h"
 #include "Control/ControlServer.h"
@@ -2973,6 +2974,110 @@ void testOscCodecAndServerRoundTripM305()
     std::cout << "[PASS] M3-05 OSC server (UDP + TCP/SLIP + i/f/s/T/F/N/d + -inf + bundles + feedback) passed." << std::endl;
 }
 
+void testWssMbedTlsPinnedFingerprintAndStorageM306()
+{
+    std::cout << "[TEST] M3-06 wss:// Mbed TLS self-signed generation outside repo + pinned fingerprint..." << std::endl;
+
+    // Isolated temp dir outside repository (R-11, R-16)
+    const juce::File tmpTlsDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                     .getChildFile("dsd_m306_tls_test");
+    tmpTlsDir.deleteRecursively();
+
+    auto engine = makeTestEngine();
+    const int port = 9198;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+
+    // First-start generation outside repository
+    CHECK(server.startWithTls(tmpTlsDir, port, "127.0.0.1"));
+    CHECK(server.isRunning());
+    CHECK(server.isTlsEnabled());
+
+    const auto identity = server.getTlsIdentity();
+    CHECK(juce::File(identity.certPath).existsAsFile());
+    CHECK(juce::File(identity.keyPath).existsAsFile());
+    CHECK(identity.sha256FingerprintCompact.size() == 64);
+    CHECK(identity.sha256Fingerprint.size() == 95);
+
+    // Ensure certs stay outside repository workspace and default points to AppData\DSDMixer\tls
+    CHECK(!tmpTlsDir.isAChildOf(juce::File::getCurrentWorkingDirectory()));
+    CHECK(TlsIdentityManager::getDefaultTlsDirectory().getFullPathName().contains("DSDMixer"));
+
+    // Direct Mbed TLS TLS-handshake pinning verification: match succeeds, mismatch fails!
+    std::string actualFp, pinErr;
+    const bool pinOk = TlsIdentityManager::handshakeAndVerifyPinnedFingerprint(
+        "127.0.0.1", port, identity.sha256Fingerprint, actualFp, pinErr);
+    CHECK(pinOk);
+    CHECK(actualFp == identity.sha256Fingerprint);
+
+    std::string wrongFpActual, wrongPinErr;
+    const std::string bogusFp(64, '0');
+    CHECK(!TlsIdentityManager::handshakeAndVerifyPinnedFingerprint(
+        "127.0.0.1", port, bogusFp, wrongFpActual, wrongPinErr));
+    CHECK(wrongPinErr.find("mismatch") != std::string::npos);
+
+    // End-to-end wss:// DSDCP v2 command over Mbed TLS using pinned certificate PEM
+    ix::WebSocket wssClient;
+    ix::SocketTLSOptions tlsOpts;
+    tlsOpts.caFile = identity.certPath;
+    wssClient.setTLSOptions(tlsOpts);
+    wssClient.setUrl("wss://127.0.0.1:9198");
+
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> open{false};
+    wssClient.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            open = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    wssClient.start();
+    for (int i = 0; i < 300 && !open; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(open);
+
+    wssClient.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"WSS\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    wssClient.sendText("{\"type\":\"command\",\"seq\":601,\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.fader\",\"value\":-8.5}}");
+
+    bool gotAck = false;
+    for (int i = 0; i < 300 && !gotAck; ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& s : msgs)
+            {
+                auto p = juce::JSON::parse(juce::String(s));
+                if (p["type"].toString() == "response" && static_cast<juce::int64>(p["seq"]) == 601 && static_cast<bool>(p["ok"]))
+                {
+                    gotAck = true;
+                    break;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(gotAck);
+    CHECK(std::abs(engine->getChannelManager().getChannel(0)->getFaderDb() - (-8.5f)) < 0.05f);
+
+    wssClient.stop();
+    server.stop();
+
+    // Second start reuses the persisted keypair & keeps identical SHA-256 fingerprint
+    ControlServer server2(*engine, port);
+    CHECK(server2.setPin("842719"));
+    CHECK(server2.startWithTls(tmpTlsDir, port, "127.0.0.1"));
+    CHECK(server2.getTlsFingerprint() == identity.sha256Fingerprint);
+    server2.stop();
+
+    tmpTlsDir.deleteRecursively();
+    std::cout << "[PASS] M3-06 wss:// Mbed TLS handshake, SAN/pinning verification, and persistence passed." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -3048,6 +3153,7 @@ int main()
     testDscpV2EveryMethodM304();
     testDscpV2EventsAndTelemetryM304();
     testOscCodecAndServerRoundTripM305();
+    testWssMbedTlsPinnedFingerprintAndStorageM306();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;
