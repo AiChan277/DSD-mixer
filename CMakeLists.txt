@@ -59,6 +59,7 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Audio/AudioEngine.cpp
     Source/Scheduler/DSPScheduler.h
     Source/Scheduler/DSPScheduler.cpp
+    Source/DSP/FaderTaper.h
     Source/DSP/GainProcessor.h
     Source/DSP/LinearSwitchRamp.h
     Source/DSP/PanProcessor.h

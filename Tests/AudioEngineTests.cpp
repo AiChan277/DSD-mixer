@@ -260,6 +260,104 @@ void testLinearGainRampExactTargetAtBlockSizes()
     std::cout << "[PASS] M1-04 Linear gain ramps arrive at exact sample 240 (5 ms @ 48 kHz) across 64/128/256/512." << std::endl;
 }
 
+void testFaderTaperAndMinusInfinity()
+{
+    std::cout << "Testing M1-05: Extracted fader taper table, continuous -inf tail, and v1.2 session load..." << std::endl;
+
+    // 1. Extracted printed-scale taper table has all 10 strip markings in descending order
+    CHECK(dsd::FaderTaper::kPrintedMarks.size() == 10);
+    for (size_t i = 0; i < dsd::FaderTaper::kPrintedMarks.size(); ++i)
+    {
+        const auto& mark = dsd::FaderTaper::kPrintedMarks[i];
+        CHECK(std::abs(dsd::FaderTaper::skewNormalizedPos(mark.db) - mark.normalizedPos) < 1.0e-12);
+        if (i > 0)
+        {
+            CHECK(mark.db < dsd::FaderTaper::kPrintedMarks[i - 1].db);
+            CHECK(mark.normalizedPos < dsd::FaderTaper::kPrintedMarks[i - 1].normalizedPos);
+        }
+    }
+
+    // Check key reference marks: +12 -> 1.0, 0 -> ~0.6445, -40 -> ~0.0457, -60 -> 0.0
+    CHECK(dsd::FaderTaper::kPrintedMarks.front().db == 12.0f);
+    CHECK(dsd::FaderTaper::kPrintedMarks.front().normalizedPos == 1.0);
+    CHECK(dsd::FaderTaper::kPrintedMarks.back().db == -60.0f);
+    CHECK(dsd::FaderTaper::kPrintedMarks.back().normalizedPos == 0.0);
+
+    // 2. Round-trip position <-> dB across all printed marks and interpolated intervals [+12..-40]
+    for (size_t i = 0; i < 9; ++i)
+    {
+        const float markDb = dsd::FaderTaper::kPrintedMarks[i].db;
+        const double markPos = dsd::FaderTaper::kPrintedMarks[i].normalizedPos;
+        CHECK(std::abs(dsd::FaderTaper::positionToDb(markPos) - markDb) < 1.0e-5f);
+        CHECK(std::abs(dsd::FaderTaper::dbToPosition(markDb) - markPos) < 1.0e-9);
+    }
+    const float midPosDb = dsd::FaderTaper::positionToDb(
+        0.5 * (dsd::FaderTaper::kPrintedMarks[2].normalizedPos + dsd::FaderTaper::kPrintedMarks[3].normalizedPos));
+    CHECK(std::abs(midPosDb - (-2.5f)) < 1.0e-4f); // midpoint between 0 and -5 dB interpolated in dB
+
+    // 3. Bottom end stop hits true 0.0 amplitude / -inf with NO jump anywhere along the tail (B7)
+    CHECK(dsd::FaderTaper::positionToLinear(0.0) == 0.0f);
+    CHECK(dsd::FaderTaper::positionToDb(0.0) == -std::numeric_limits<float>::infinity());
+    CHECK(dsd::GainProcessor::dbToLinear(-std::numeric_limits<float>::infinity()) == 0.0f);
+    CHECK(dsd::GainProcessor::dbToLinear(-60.0f) == 0.0f);
+
+    float prevPosAmp = 0.0f;
+    for (int step = 1; step <= 1000; ++step)
+    {
+        const double pos = static_cast<double>(step) / 10000.0; // 0.0001 .. 0.1000 spanning -inf..-33 dB
+        const float amp = dsd::FaderTaper::positionToLinear(pos);
+        CHECK(amp > prevPosAmp);
+        CHECK((amp - prevPosAmp) < 5.0e-4f);
+        prevPosAmp = amp;
+    }
+
+    // Verify GainProcessor::dbToLinear & linearToDb continuity across the [-60, -54] fade tail (B7)
+    float prevDbAmp = 0.0f;
+    for (int i = 1; i <= 400; ++i)
+    {
+        const float db = -60.0f + static_cast<float>(i) * 0.05f; // -59.95 .. -40.0 dB
+        const float amp = dsd::GainProcessor::dbToLinear(db);
+        CHECK(amp > prevDbAmp);
+        CHECK((amp - prevDbAmp) < 1.0e-4f); // no -60 dB cliff (v1.2 jumped 0.00101 -> 0.0)
+        CHECK(std::abs(dsd::GainProcessor::linearToDb(amp) - db) < 1.0e-3f);
+        prevDbAmp = amp;
+    }
+
+    // 4. v1.2 session compatibility: load v1.2 schema JSON and verify exact dB values preserved
+    const char* v12Json = R"JSON({
+        "channels": [
+            { "name": "Vocal", "gainDb": 6.0, "faderDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "Music", "gainDb": 0.0, "faderDb": -15.5, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "SFX",   "gainDb": -10.0, "faderDb": -40.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "Floor", "gainDb": 0.0, "faderDb": -60.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 },
+            { "name": "Hot",   "gainDb": 12.0, "faderDb": 12.0, "pan": 0.0, "mute": false, "solo": false, "directMonitor": false, "disableOutput": false, "phaseInvert": false, "forceMono": false, "inputDeviceName": "None", "inputChannelIndex": -1 }
+        ],
+        "outputs": [
+            { "name": "Main", "faderDb": -2.5, "mute": false, "monitor": false, "deviceChannelOffset": 0, "outputDeviceName": "None" }
+        ]
+    })JSON";
+
+    juce::File v12File = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("test_v12_fader_taper_compat.dsd");
+    CHECK(v12File.replaceWithText(v12Json));
+
+    dsd::AudioEngine sessionEngine;
+    dsd::AudioDeviceManager sessionDevMgr;
+    CHECK(dsd::SessionManager::loadSessionFromFile(v12File, sessionEngine, sessionDevMgr));
+
+    auto& chMgr = sessionEngine.getChannelManager();
+    CHECK(std::abs(chMgr.getChannel(0)->getFaderDb() - 0.0f) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(1)->getFaderDb() - (-15.5f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(2)->getFaderDb() - (-40.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(3)->getFaderDb() - (-60.0f)) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(4)->getFaderDb() - 12.0f) < 1.0e-5f);
+    CHECK(std::abs(chMgr.getChannel(0)->getGainDb() - 6.0f) < 1.0e-5f);
+    CHECK(std::abs(sessionEngine.getOutputManager().getOutput(0)->getFaderDb() - (-2.5f)) < 1.0e-5f);
+    v12File.deleteFile();
+
+    std::cout << "[PASS] M1-05 Fader taper table, continuous -inf tail, and v1.2 dB load compatibility passed." << std::endl;
+}
+
 void testPanProcessor()
 {
     std::cout << "[TEST] Running PanProcessor tests..." << std::endl;
@@ -3193,6 +3291,7 @@ int main()
     testDeviceEnumeration();
     testGainProcessor();
     testLinearGainRampExactTargetAtBlockSizes();
+    testFaderTaperAndMinusInfinity();
     testPanProcessor();
     testMeterProcessor();
     test16x4RoutingAndOutputs();

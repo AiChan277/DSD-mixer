@@ -384,6 +384,33 @@ static void testDeterministicSnapshotDeviceState()
     std::cout << "[PASS] M0-03 Snapshot device state fixed at Reference Audio, 48000 Hz, 128 smp." << std::endl;
 }
 
+static void testFaderComponentTaperMatchesPrintedScale()
+{
+    std::cout << "[TEST] M1-05 FaderComponent printed-scale pixel positions match FaderTaper..." << std::endl;
+
+    dsd::FaderComponent fader("TestFader");
+    fader.setBounds(0, 0, 72, 240);
+    fader.resized();
+
+    auto& slider = fader.getSlider();
+    const double topY = slider.getPositionOfValue(dsd::FaderTaper::kMaxScaleDb);
+    const double botY = slider.getPositionOfValue(dsd::FaderTaper::kMinScaleDb);
+    const double trackSpan = botY - topY;
+    CHECK(trackSpan > 50.0);
+
+    for (const auto& mark : dsd::FaderTaper::kPrintedMarks)
+    {
+        const double prop = slider.valueToProportionOfLength(mark.db);
+        CHECK(std::abs(prop - mark.normalizedPos) < 1.0e-6);
+
+        const double expectedY = botY - mark.normalizedPos * trackSpan;
+        const double actualY = slider.getPositionOfValue(mark.db);
+        CHECK(std::abs(actualY - expectedY) < 0.01);
+    }
+
+    std::cout << "[PASS] M1-05 All 10 FaderComponent printed marks align with FaderTaper (< 0.01 px)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -398,6 +425,7 @@ int main()
     testPerformanceMonitorCaptureLabelRefresh();
     testDefaultBlockSizeOnWasapiAndSettingsPersistence();
     testDeterministicSnapshotDeviceState();
+    testFaderComponentTaperMatchesPrintedScale();
 
     dsd::AppSettings::getInstance().shutdown();
 

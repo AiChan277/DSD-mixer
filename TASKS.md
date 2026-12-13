@@ -64,7 +64,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   phases and meets the metric.
 - [x] **M1-04 Gain ramps** (B6, BCAST 4.2). Linear ramps with exact end at N samples; default 5 ms.
   Accept: test asserts the exact sample where the target is reached at 4 block sizes.
-- [ ] **M1-05 Fader taper and minus infinity** (B7, BCAST 4.2). Extract the strip's printed-scale
+- [x] **M1-05 Fader taper and minus infinity** (B7, BCAST 4.2). Extract the strip's printed-scale
   positions into a unit-tested taper table; continuous to minus infinity. Accept: taper test; v1.2
   sessions keep their dB values on load; strip pixels unchanged (G-UI-4).
 - [ ] **M1-06 Source swap without try_lock** (B5). RCU swap of sources, `prepare()` off the audio

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DSP/FaderTaper.h"
 #include <cmath>
 #include <algorithm>
 
@@ -14,16 +15,14 @@ namespace dsd
 
         static inline float dbToLinear(float db) noexcept
         {
-            if (db <= -60.0f)
-                return 0.0f;
-            return std::pow(10.0f, db / 20.0f);
+            return FaderTaper::dbToLinear(db);
         }
 
         static inline float linearToDb(float linear) noexcept
         {
             if (linear <= 0.000001f)
                 return -60.0f;
-            return 20.0f * std::log10(linear);
+            return FaderTaper::linearToDb(linear);
         }
 
         void prepare(double sampleRate, double defaultRampMs = kDefaultRampMs) noexcept
