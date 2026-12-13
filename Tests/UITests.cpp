@@ -9,6 +9,7 @@
 #include "UI/FaderComponent.h"
 #include "UI/MainView.h"
 #include "UI/MainWindow.h"
+#include "UI/PerformanceMonitorDialog.h"
 #include "UI/WindowBounds.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -226,6 +227,90 @@ static void testSineSourceFromStripMenu()
     std::cout << "[PASS] M0-04 Sine Wave generator enabled and measured at -12 dBFS +/- 0.1 dB." << std::endl;
 }
 
+static void testPerformanceMonitorCaptureLabelRefresh()
+{
+    std::cout << "[TEST] M0-07 Performance Monitor capture-path label refreshes on every source change..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128, 2);
+
+    dsd::AudioDeviceManager devMgr;
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    auto* ch1 = engine.getChannelManager().getChannel(1);
+    CHECK(ch0 != nullptr);
+    CHECK(ch1 != nullptr);
+
+    dsd::ChannelStrip strip0(*ch0, devMgr.getJuceManager());
+    strip0.setSize(120, 620);
+
+    dsd::PerformanceMonitorDialog perfDlg(engine);
+    perfDlg.setSize(640, 900);
+
+    auto pumpTimers = [&perfDlg]()
+    {
+        perfDlg.timerCallback();
+    };
+
+    // 0. Clean state (None)
+    const juce::String noneText = perfDlg.getSourceInfoText();
+    CHECK(noneText.contains("None"));
+    CHECK(!noneText.contains("Sine"));
+    CHECK(!noneText.contains("Pink Noise"));
+    CHECK(!noneText.contains("Direct Hardware"));
+
+    // 1. Switch to Sine Wave (1 kHz)
+    strip0.selectInputSourceById(50);
+    pumpTimers();
+    const juce::String sineText = perfDlg.getSourceInfoText();
+    CHECK(sineText != noneText);
+    CHECK(sineText.contains("CH 01"));
+    CHECK(sineText.contains("Sine"));
+    CHECK(sineText.contains("1 kHz"));
+    CHECK(!sineText.contains("Pink Noise"));
+    CHECK(perfDlg.getPathBreakdown1Text().contains("Internal Generator"));
+
+    // 2. Switch to Pink Noise
+    strip0.selectInputSourceById(51);
+    pumpTimers();
+    const juce::String noiseText = perfDlg.getSourceInfoText();
+    CHECK(noiseText != sineText);
+    CHECK(noiseText.contains("CH 01"));
+    CHECK(noiseText.contains("Pink Noise"));
+    CHECK(!noiseText.contains("Sine"));
+    CHECK(perfDlg.getPathBreakdown1Text().contains("Internal Generator"));
+
+    // 3. Switch to direct hardware device input
+    strip0.selectInputSourceById(10);
+    pumpTimers();
+    const juce::String hwText = perfDlg.getSourceInfoText();
+    CHECK(hwText != noiseText);
+    CHECK(hwText.contains("CH 01"));
+    CHECK(hwText.contains("Direct Hardware"));
+    CHECK(hwText.contains("Primary In 1"));
+    CHECK(!hwText.contains("Pink Noise"));
+    CHECK(perfDlg.getPathBreakdown1Text().contains("Direct Hardware"));
+
+    // 4. Switch to secondary channel summary and back to None
+    ch1->setInputDeviceName("Pink Noise");
+    ch1->setInputSource(std::make_unique<dsd::NoiseInputSource>());
+    pumpTimers();
+    const juce::String multiText = perfDlg.getSourceInfoText();
+    CHECK(multiText.contains("2 active"));
+    CHECK(multiText.contains("CH 01"));
+    CHECK(multiText.contains("CH 02"));
+    CHECK(multiText.contains("Pink Noise"));
+
+    ch1->setInputDeviceName("None");
+    ch1->setInputSource(std::make_unique<dsd::NullInputSource>());
+    strip0.selectInputSourceById(1);
+    pumpTimers();
+    const juce::String resetText = perfDlg.getSourceInfoText();
+    CHECK(resetText.contains("None"));
+    CHECK(!resetText.contains("Direct Hardware"));
+
+    std::cout << "[PASS] M0-07 Performance Monitor capture-path labels track Sine -> Pink Noise -> device input -> None." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -237,6 +322,7 @@ int main()
     testSineSourceFromStripMenu();
     testMouseWheelHandling();
     testDialogWorkAreaClamping();
+    testPerformanceMonitorCaptureLabelRefresh();
 
     dsd::AppSettings::getInstance().shutdown();
 

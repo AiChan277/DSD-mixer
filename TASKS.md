@@ -40,7 +40,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M0-06 Dialogs off screen** (COMPAT H5). Clamp every dialog to the work area of the monitor
   that holds the main window, at every scale factor. Accept: test with a maximized main window at
   1.0 and 2.0 scale; title bars fully visible in the gallery.
-- [ ] **M0-07 Stale capture label** (COMPAT H6). Performance Monitor refreshes capture-path labels on
+- [x] **M0-07 Stale capture label** (COMPAT H6). Performance Monitor refreshes capture-path labels on
   every source change. Accept: test switching Sine -> Pink Noise -> device input updates the label.
 - [ ] **M0-08 Default block size** (ARCH 9.3, UI 7). New installs default to 128 samples where the
   device supports it, else the smallest supported size >= 128; existing settings are kept.
