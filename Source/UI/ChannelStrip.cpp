@@ -5,15 +5,17 @@
 #include "Audio/AudioInputSource.h"
 #include "Audio/MultiDeviceManager.h"
 #include "Audio/AudioTypes.h"
+#include "Params/ParamStore.h"
 
 namespace dsd
 {
     // =========================================================================
     // Constructor
     // =========================================================================
-    ChannelStrip::ChannelStrip(AudioChannel& channel, juce::AudioDeviceManager& deviceManager)
+    ChannelStrip::ChannelStrip(AudioChannel& channel, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore)
         : channelRef(channel),
           devMgrRef(deviceManager),
+          paramStoreRef(paramStore),
           topMeter(false, true)
     {
         // 1. Input device selector
@@ -57,7 +59,11 @@ namespace dsd
         channelNameLabel.setTooltip("Click to rename channel");
         channelNameLabel.onTextChange = [this]()
         {
-            channelRef.setName(channelNameLabel.getText().toStdString());
+            const std::string txt = channelNameLabel.getText().toStdString();
+            if (paramStoreRef != nullptr)
+                writeStringParam("name", txt);
+            else
+                channelRef.setName(txt);
         };
         addAndMakeVisible(channelNameLabel);
 
@@ -87,7 +93,11 @@ namespace dsd
         };
         gainKnob.onValueChanged = [this](double db)
         {
-            channelRef.setGainDb(static_cast<float>(db));
+            const float val = static_cast<float>(db);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("gain", val);
+            else
+                channelRef.setGainDb(val);
         };
         gainKnob.setTooltip("GAIN: channel pre-gain (-20 dB to +20 dB)");
         addAndMakeVisible(gainKnob);
@@ -105,7 +115,11 @@ namespace dsd
         };
         panKnob.onValueChanged = [this](double panVal)
         {
-            channelRef.setPan(static_cast<float>(panVal));
+            const float val = static_cast<float>(panVal);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("pan", val);
+            else
+                channelRef.setPan(val);
         };
         panKnob.setTooltip("PAN: constant-power stereo pan (-1 = L, 0 = C, +1 = R)");
         addAndMakeVisible(panKnob);
@@ -117,7 +131,10 @@ namespace dsd
         fader.setValue(channelRef.getFaderDb(), juce::dontSendNotification);
         fader.setOnValueChanged([this](float db)
         {
-            channelRef.setFaderDb(db);
+            if (paramStoreRef != nullptr)
+                writeFloatParam("fader", db);
+            else
+                channelRef.setFaderDb(db);
             faderReadout.setText(
                 db <= -59.5f ? "-inf dB" : (juce::String(db, 1) + " dB"),
                 juce::dontSendNotification);
@@ -329,6 +346,30 @@ namespace dsd
         }
     }
 
+    void ChannelStrip::writeFloatParam(const char* suffix, float value) noexcept
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "ch." + std::to_string(channelRef.getChannelID()) + "." + suffix;
+        paramStoreRef->setFloatById(id, value, ParamWriteSource::UI);
+    }
+
+    void ChannelStrip::writeBoolParam(const char* suffix, bool value) noexcept
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "ch." + std::to_string(channelRef.getChannelID()) + "." + suffix;
+        paramStoreRef->setBoolById(id, value, ParamWriteSource::UI);
+    }
+
+    void ChannelStrip::writeStringParam(const char* suffix, const std::string& value)
+    {
+        if (paramStoreRef == nullptr)
+            return;
+        const std::string id = "ch." + std::to_string(channelRef.getChannelID()) + "." + suffix;
+        paramStoreRef->setStringById(id, value, ParamWriteSource::UI);
+    }
+
     // =========================================================================
     // Button setup
     // =========================================================================
@@ -341,7 +382,10 @@ namespace dsd
         onBtn.setTooltip("ON: activates channel output. Uses supplied illuminated button.");
         onBtn.onClick = [this]()
         {
-            channelRef.setDisableOutput(false);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("on", true);
+            else
+                channelRef.setDisableOutput(false);
             onBtn.setToggled(true, false);
             offBtn.setToggled(false, false);
         };
@@ -352,7 +396,10 @@ namespace dsd
         offBtn.setTooltip("OFF: deactivates channel output. Uses supplied unlit/illuminated button.");
         offBtn.onClick = [this]()
         {
-            channelRef.setDisableOutput(true);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("on", false);
+            else
+                channelRef.setDisableOutput(true);
             onBtn.setToggled(false, false);
             offBtn.setToggled(true, false);
         };
@@ -363,7 +410,10 @@ namespace dsd
         muteBtn.setTooltip("MUTE: mutes post-fader output. Independent of ON/OFF.");
         muteBtn.onToggled = [this](bool state)
         {
-            channelRef.setMute(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("mute", state);
+            else
+                channelRef.setMute(state);
         };
         addAndMakeVisible(muteBtn);
 
@@ -372,7 +422,10 @@ namespace dsd
         phaseInvertBtn.setTooltip("PH: phase / polarity invert (180 deg)");
         phaseInvertBtn.onToggled = [this](bool state)
         {
-            channelRef.setPhaseInvert(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("phase", state);
+            else
+                channelRef.setPhaseInvert(state);
         };
         addAndMakeVisible(phaseInvertBtn);
 
@@ -381,7 +434,10 @@ namespace dsd
         monoBtn.setTooltip("MONO: force mono sum (L+R)*0.5");
         monoBtn.onToggled = [this](bool state)
         {
-            channelRef.setForceMono(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("mono", state);
+            else
+                channelRef.setForceMono(state);
         };
         addAndMakeVisible(monoBtn);
 
@@ -390,7 +446,10 @@ namespace dsd
         pflBtn.setTooltip("PFL: Pre-Fader Listen - routes pre-fader / post-VST signal to monitor output. Mutually exclusive with DM.");
         pflBtn.onToggled = [this](bool state)
         {
-            channelRef.setPfl(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("pfl", state);
+            else
+                channelRef.setPfl(state);
             if (state)
                 directMonitorBtn.setToggled(false, false);
         };
@@ -402,7 +461,10 @@ namespace dsd
         hpfBtn.setTooltip("HPF: 80 Hz 2nd-order Butterworth high-pass filter");
         hpfBtn.onToggled = [this](bool state)
         {
-            channelRef.setHpfEnabled(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("hpf.on", state);
+            else
+                channelRef.setHpfEnabled(state);
         };
         addAndMakeVisible(hpfBtn);
 
@@ -412,7 +474,10 @@ namespace dsd
         padBtn.setTooltip("PAD: -20 dB input attenuation");
         padBtn.onToggled = [this](bool state)
         {
-            channelRef.setPadEnabled(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("pad", state);
+            else
+                channelRef.setPadEnabled(state);
         };
         addAndMakeVisible(padBtn);
 
@@ -427,7 +492,10 @@ namespace dsd
         directMonitorBtn.setTooltip("DM: Direct Monitor - routes post-fader / post-VST signal to monitor output. Mutually exclusive with PFL.");
         directMonitorBtn.onToggled = [this](bool state)
         {
-            channelRef.setDirectMonitor(state);
+            if (paramStoreRef != nullptr)
+                writeBoolParam("dm", state);
+            else
+                channelRef.setDirectMonitor(state);
             if (state)
                 pflBtn.setToggled(false, false);
         };

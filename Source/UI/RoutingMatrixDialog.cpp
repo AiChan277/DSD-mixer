@@ -1,6 +1,7 @@
 #include "UI/RoutingMatrixDialog.h"
 #include "UI/DSDLookAndFeel.h"
 #include "DSP/GainProcessor.h"
+#include "Params/ParamStore.h"
 #include <cmath>
 
 namespace dsd
@@ -10,6 +11,13 @@ namespace dsd
     // ==============================================================================
     namespace
     {
+        std::string routeParamId(int ch, int out, const char* suffix)
+        {
+            return "out." + std::to_string(out + 1)
+                 + ".send.ch." + std::to_string(ch + 1)
+                 + "." + suffix;
+        }
+
         const juce::Colour colAppBg     (0xffF5F6F7); // 1. Main window background
         const juce::Colour colHeaderBg  (0xffECEEF0); // 2. Header & Column header background
         const juce::Colour colRowEven   (0xffFFFFFF); // 3a. Row even background
@@ -207,8 +215,9 @@ namespace dsd
     // MatrixCanvas Implementation - DHD Broadcast Console Topology
     // ==============================================================================
     RoutingMatrixDialog::MatrixCanvas::MatrixCanvas(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr,
-                                                   std::function<void(int ch, int out)> onCellSelected)
-        : routerRef(router), chMgrRef(chMgr), outMgrRef(outMgr), cellSelectedCallback(std::move(onCellSelected))
+                                                   std::function<void(int ch, int out)> onCellSelected,
+                                                   ParamStore* paramStore)
+        : routerRef(router), chMgrRef(chMgr), outMgrRef(outMgr), paramStoreRef(paramStore), cellSelectedCallback(std::move(onCellSelected))
     {
         setOpaque(true);
     }
@@ -458,7 +467,10 @@ namespace dsd
 
                 // Click cell -> toggle route connection (Topology)
                 const bool cur = routerRef.isRouteEnabled(row, col);
-                routerRef.setRouteEnabled(row, col, !cur);
+                if (paramStoreRef != nullptr)
+                    paramStoreRef->setBoolById(routeParamId(row, col, "enabled"), !cur, ParamWriteSource::UI);
+                else
+                    routerRef.setRouteEnabled(row, col, !cur);
 
                 if (cellSelectedCallback)
                     cellSelectedCallback(selectedRow, selectedCol);
@@ -499,7 +511,10 @@ namespace dsd
                     float curGain = routerRef.getRouteGainDb(row, col);
                     float newGain = std::clamp(curGain + step, -60.0f, 12.0f);
                     newGain = std::round(newGain * 10.0f) / 10.0f;
-                    routerRef.setRouteGainDb(row, col, newGain);
+                    if (paramStoreRef != nullptr)
+                        paramStoreRef->setFloatById(routeParamId(row, col, "level"), newGain, ParamWriteSource::UI);
+                    else
+                        routerRef.setRouteGainDb(row, col, newGain);
 
                     if (cellSelectedCallback)
                         cellSelectedCallback(selectedRow, selectedCol);
@@ -513,8 +528,8 @@ namespace dsd
     // ==============================================================================
     // RoutingMatrixDialog Implementation
     // ==============================================================================
-    RoutingMatrixDialog::RoutingMatrixDialog(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr)
-        : routingEngineRef(router), channelManagerRef(chMgr), outputManagerRef(outMgr)
+    RoutingMatrixDialog::RoutingMatrixDialog(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr, ParamStore* paramStore)
+        : routingEngineRef(router), channelManagerRef(chMgr), outputManagerRef(outMgr), paramStoreRef(paramStore)
     {
         // Apply pure sharp box LookAndFeel (0px radius on all buttons and boxes)
         setLookAndFeel(&matrixLookAndFeel);
@@ -598,7 +613,8 @@ namespace dsd
             [this](int ch, int out)
             {
                 updateInspector(ch, out);
-            });
+            },
+            paramStoreRef);
 
         viewport.setViewedComponent(canvas.get(), false);
         viewport.setScrollBarsShown(true, true);
@@ -614,7 +630,7 @@ namespace dsd
             int ch, out;
             canvas->getSelectedCell(ch, out);
             const bool cur = routingEngineRef.isRouteEnabled(ch, out);
-            routingEngineRef.setRouteEnabled(ch, out, !cur);
+            writeRouteBool(ch, out, "enabled", !cur);
             canvas->repaint();
             updateInspector(ch, out);
         };
@@ -627,7 +643,7 @@ namespace dsd
         {
             int ch, out;
             canvas->getSelectedCell(ch, out);
-            routingEngineRef.setRoutePreFader(ch, out, !routingEngineRef.isRoutePreFader(ch, out));
+            writeRouteBool(ch, out, "pre", !routingEngineRef.isRoutePreFader(ch, out));
             canvas->repaint();
             updateInspector(ch, out);
         };
@@ -648,7 +664,7 @@ namespace dsd
             int ch, out;
             canvas->getSelectedCell(ch, out);
             const float val = static_cast<float>(inspectorGainSlider.getValue());
-            routingEngineRef.setRouteGainDb(ch, out, val);
+            writeRouteFloat(ch, out, "level", val);
             if (val <= -59.5f)
                 inspectorGainReadout.setText("-inf dB", juce::dontSendNotification);
             else
@@ -1007,10 +1023,10 @@ namespace dsd
                     int out = static_cast<int>(item["outputIdx"]);
                     if (ch >= 0 && ch < NUM_CHANNELS_LEVEL1 && out >= 0 && out < NUM_OUTPUT_BUSES_LEVEL1)
                     {
-                        routingEngineRef.setRouteEnabled(ch, out, static_cast<bool>(item["enabled"]));
-                        routingEngineRef.setRouteGainDb(ch, out, static_cast<float>(item["sendGainDb"]));
-                        routingEngineRef.setRoutePan(ch, out, static_cast<float>(item["sendPan"]));
-                        routingEngineRef.setRoutePreFader(ch, out, item.hasProperty("preFader") && static_cast<bool>(item["preFader"]));
+                        writeRouteBool(ch, out, "enabled", static_cast<bool>(item["enabled"]));
+                        writeRouteFloat(ch, out, "level", static_cast<float>(item["sendGainDb"]));
+                        writeRouteFloat(ch, out, "pan", static_cast<float>(item["sendPan"]));
+                        writeRouteBool(ch, out, "pre", item.hasProperty("preFader") && static_cast<bool>(item["preFader"]));
                     }
                 }
                 if (canvas != nullptr)
@@ -1061,6 +1077,30 @@ namespace dsd
             inspectorGainReadout.setText(juce::String(gainDb, 1) + " dB", juce::dontSendNotification);
     }
 
+    void RoutingMatrixDialog::writeRouteBool(int ch, int out, const char* suffix, bool value) noexcept
+    {
+        if (paramStoreRef != nullptr
+            && paramStoreRef->setBoolById(routeParamId(ch, out, suffix), value, ParamWriteSource::UI))
+            return;
+
+        if (std::string(suffix) == "enabled")
+            routingEngineRef.setRouteEnabled(ch, out, value);
+        else if (std::string(suffix) == "pre")
+            routingEngineRef.setRoutePreFader(ch, out, value);
+    }
+
+    void RoutingMatrixDialog::writeRouteFloat(int ch, int out, const char* suffix, float value) noexcept
+    {
+        if (paramStoreRef != nullptr
+            && paramStoreRef->setFloatById(routeParamId(ch, out, suffix), value, ParamWriteSource::UI))
+            return;
+
+        if (std::string(suffix) == "level")
+            routingEngineRef.setRouteGainDb(ch, out, value);
+        else if (std::string(suffix) == "pan")
+            routingEngineRef.setRoutePan(ch, out, value);
+    }
+
     void RoutingMatrixDialog::applyDefaultRouting()
     {
         const int numCh = NUM_CHANNELS_LEVEL1;
@@ -1070,8 +1110,8 @@ namespace dsd
         {
             for (int out = 0; out < numOut; ++out)
             {
-                routingEngineRef.setRouteEnabled(ch, out, (out == 0));
-                routingEngineRef.setRouteGainDb(ch, out, 0.0f);
+                writeRouteBool(ch, out, "enabled", (out == 0));
+                writeRouteFloat(ch, out, "level", 0.0f);
             }
         }
         canvas->repaint();
@@ -1085,8 +1125,8 @@ namespace dsd
         const int numCh = NUM_CHANNELS_LEVEL1;
         for (int ch = 0; ch < numCh; ++ch)
         {
-            routingEngineRef.setRouteEnabled(ch, 0, true);
-            routingEngineRef.setRouteGainDb(ch, 0, 0.0f);
+            writeRouteBool(ch, 0, "enabled", true);
+            writeRouteFloat(ch, 0, "level", 0.0f);
         }
         canvas->repaint();
         int ch, out;
@@ -1103,7 +1143,7 @@ namespace dsd
         {
             for (int out = 0; out < numOut; ++out)
             {
-                routingEngineRef.setRouteEnabled(ch, out, false);
+                writeRouteBool(ch, out, "enabled", false);
             }
         }
         canvas->repaint();

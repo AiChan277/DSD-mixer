@@ -1,4 +1,5 @@
 #include "Audio/AudioEngine.h"
+#include "Params/EngineParamRegistry.h"
 #include <juce_core/juce_core.h>
 
 namespace dsd
@@ -59,6 +60,8 @@ namespace dsd
     AudioEngine::AudioEngine()
     {
         prepare(DEFAULT_SAMPLE_RATE, DEFAULT_BUFFER_SIZE, 2);
+        registerEngineParameters(paramStore, *this);
+        syncParamStoreFromEngine(paramStore, *this);
     }
 
     AudioEngine::~AudioEngine()
@@ -87,6 +90,8 @@ namespace dsd
         outputManager.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
         rebuildAndPublishMixerGraph();
+        registerEngineParameters(paramStore, *this);
+        syncParamStoreFromEngine(paramStore, *this);
 
         const double deadlineMs = (static_cast<double>(currentBlockSize) / currentSampleRate) * 1000.0;
         perfStats.deadlineMs.store(deadlineMs, std::memory_order_relaxed);

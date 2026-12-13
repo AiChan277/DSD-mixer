@@ -22,6 +22,8 @@
 #include <thread>
 #include "Audio/AudioEngine.h"
 #include "Graph/GraphCompiler.h"
+#include "Params/EngineParamRegistry.h"
+#include "Plugin/BuiltInPlugins.h"
 #include "Audio/BlockTimingHistogram.h"
 #include "Audio/AdaptiveResamplingFifo.h"
 #include "Plugin/BuiltInPlugins.h"
@@ -4214,6 +4216,130 @@ void testM201V12FixtureRenderThroughGraphMatchesWithin1e6()
               << maxDiffAll << " (afterRamps=" << maxDiffAfterRamps << " < 1e-6)." << std::endl;
 }
 
+void testParamStoreIdsTaperListenersAndBuiltIns()
+{
+    std::cout << "[TEST] M2-02 ParamStore ID parsing round-trip, v1 completeness, taper, built-ins, and listeners..." << std::endl;
+
+    // 1. Round-trip tests for CTRL 3 parameter ID grammar across all 9 scopes
+    const std::string validIds[] = {
+        "ch.1.fader",
+        "ch.3.gain",
+        "ch.3.eq.band2.gain",
+        "ch.16.gate.threshold",
+        "ch.1.plugin.2.param.5",
+        "grp.2.fader",
+        "aux.2.send.ch.7.level",
+        "aux.2.send.ch.7.pre",
+        "vca.4.fader",
+        "master.loudness.target",
+        "mtx.3.mute",
+        "out.3.limiter.ceiling",
+        "mon.level",
+        "sys.duck.1.threshold"
+    };
+    for (const auto& id : validIds)
+    {
+        const auto parsed = dsd::ParsedParamId::parse(id);
+        CHECK(parsed.has_value());
+        if (parsed)
+            CHECK(parsed->toString() == id);
+    }
+
+    const std::string invalidIds[] = {
+        "",
+        "ch",
+        "ch.fader",
+        "ch.0.fader",
+        "ch.-2.fader",
+        "ch.1",
+        "ch.1.",
+        "ch.1..fader",
+        "ch.1.fader.",
+        "master",
+        "mon.",
+        "unknown.1.fader",
+        "ch.1.bad space"
+    };
+    for (const auto& bad : invalidIds)
+    {
+        CHECK(!dsd::ParsedParamId::parse(bad).has_value());
+    }
+
+    // 2. Engine registers every v1 control, built-in processors (ARCH 6 P-5), and routes
+    dsd::AudioEngine engine;
+    auto& store = engine.getParamStore();
+    CHECK(store.getNumParams() > 200);
+
+    // Check key metadata rules (P-2)
+    {
+        const auto faderIdx = store.findIndex("ch.1.fader");
+        CHECK(faderIdx.has_value());
+        const auto d = store.getDescriptor(*faderIdx);
+        CHECK(d.has_value());
+        if (d)
+        {
+            CHECK(d->taper == dsd::ParamTaper::Fader);
+            CHECK(d->recallClass == dsd::RecallClass::Mix);
+            CHECK(d->minValue == dsd::MIN_FADER_DB);
+            CHECK(d->maxValue == dsd::MAX_FADER_DB);
+            CHECK(std::abs(d->defaultRampMs - 5.0f) < 1.0e-5f);
+        }
+    }
+
+    // 3. Writes with source tags, clamping, PFL <-> DM mutual exclusion, and listener notification (P-4)
+    struct TestListener final : dsd::ParamStore::Listener
+    {
+        std::vector<dsd::ParamChangeEvent> received;
+        void onParamsChanged(const std::vector<dsd::ParamChangeEvent>& changes) override
+        {
+            received.insert(received.end(), changes.begin(), changes.end());
+        }
+    } listener;
+    store.addListener(&listener);
+    store.flushDirtyNotifications(); // clear initial sync dirties
+    listener.received.clear();
+
+    CHECK(store.setFloatById("ch.1.gain", 30.0f, dsd::ParamWriteSource::Network, 42));
+    CHECK(std::abs(store.getFloatById("ch.1.gain") - 20.0f) < 1.0e-5f);
+    CHECK(std::abs(engine.getChannelManager().getChannel(0)->getGainDb() - 20.0f) < 1.0e-5f);
+    const auto gIdx = store.findIndex("ch.1.gain");
+    CHECK(gIdx.has_value());
+    CHECK(store.getLastSource(*gIdx) == dsd::ParamWriteSource::Network);
+    CHECK(store.getSequence(*gIdx) == 42);
+
+    // PFL <-> DM mutual exclusion synced in store & AudioChannel
+    CHECK(store.setBoolById("ch.1.dm", true, dsd::ParamWriteSource::UI));
+    CHECK(store.getBoolById("ch.1.dm") == true);
+    CHECK(store.setBoolById("ch.1.pfl", true, dsd::ParamWriteSource::UI));
+    CHECK(store.getBoolById("ch.1.pfl") == true);
+    CHECK(store.getBoolById("ch.1.dm") == false);
+    CHECK(engine.getChannelManager().getChannel(0)->getPfl() == true);
+    CHECK(engine.getChannelManager().getChannel(0)->getDirectMonitor() == false);
+
+    // Built-in EQ write updates live BuiltInEq instance on channel 1 (P-5)
+    auto eqPlug = dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kEqId);
+    CHECK(eqPlug != nullptr);
+    auto* rawEq = dynamic_cast<dsd::BuiltInProcessorBase*>(eqPlug.get());
+    CHECK(rawEq != nullptr);
+    const auto eqSlotId = engine.getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::move(eqPlug), "DSD EQ");
+    CHECK(eqSlotId != 0);
+    CHECK(store.setFloatById("ch.1.eq.mid1.gain", 6.5f, dsd::ParamWriteSource::Snapshot, 77));
+    CHECK(std::abs(rawEq->getParameterValue("mid1Gain") - 6.5f) < 0.05f);
+
+    // On-demand third-party plugin param mirroring (P-5)
+    const uint32_t dynIdx = store.ensurePluginParam(1, 2, 5, 0.0f, 1.0f, 0.25f, "%");
+    CHECK(dynIdx != UINT32_MAX);
+    CHECK(store.hasId("ch.1.plugin.2.param.5"));
+    CHECK(std::abs(store.getFloat(dynIdx) - 0.25f) < 1.0e-5f);
+
+    const size_t flushed = store.flushDirtyNotifications();
+    CHECK(flushed >= 3);
+    CHECK(listener.received.size() == flushed);
+    store.removeListener(&listener);
+
+    std::cout << "[PASS] M2-02 ParamStore ID parsing, metadata, source tags, P-4 listeners, and P-5 built-ins verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -4272,6 +4398,7 @@ int main()
     testGraphCompilerValidationAndPdc();
     testGraphRcuSwapAndParallelExecution();
     testM201V12FixtureRenderThroughGraphMatchesWithin1e6();
+    testParamStoreIdsTaperListenersAndBuiltIns();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

@@ -2,6 +2,7 @@
 #include "Audio/AudioInputSource.h"
 #include "Audio/MultiDeviceManager.h"
 #include "Audio/WindowAudioCapture.h"
+#include "Params/EngineParamRegistry.h"
 #include "Plugin/PluginManager.h"
 #include "Session/SceneManager.h"
 #include <juce_data_structures/juce_data_structures.h>
@@ -447,6 +448,7 @@ namespace dsd
         if (rootObj->hasProperty("scenes"))
             SceneManager::getInstance().fromVar(rootObj->getProperty("scenes"));
 
+        syncParamStoreFromEngine(engine.getParamStore(), engine);
         return true;
     }
 } // namespace dsd

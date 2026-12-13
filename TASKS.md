@@ -93,7 +93,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M2-01 Graph core** (ARCH 5.1, 5.2). Node types Source, Channel, Output first; `GraphCompiler`,
   `ExecutionPlan`, epoch reclaimer, DSP worker stages. Accept: the v1.2 fixture session rendered through
   the graph equals the v1.2 engine output within 1e-6 after ramps.
-- [ ] **M2-02 Parameter store** (ARCH 6, CTRL 3). Ids, ranges, tapers, ramps, recall classes; UI writes
+- [x] **M2-02 Parameter store** (ARCH 6, CTRL 3). Ids, ranges, tapers, ramps, recall classes; UI writes
   go through it. Accept: every v1 control has an id; round-trip tests for id parsing.
 - [ ] **M2-03 Aux sends with pan** (D2, BCAST 2). Pre/post sends with level and pan; v1 `route.pan` now
   works. Accept: pan law test; `route.pan` protocol test.

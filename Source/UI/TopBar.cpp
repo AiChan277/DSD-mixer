@@ -119,7 +119,8 @@ namespace dsd
     {
         auto dlg = std::make_unique<RoutingMatrixDialog>(audioEngineRef.getRoutingEngine(),
                                                         audioEngineRef.getChannelManager(),
-                                                        audioEngineRef.getOutputManager());
+                                                        audioEngineRef.getOutputManager(),
+                                                        &audioEngineRef.getParamStore());
 
         juce::DialogWindow::LaunchOptions opts;
         opts.content.setOwned(dlg.release());

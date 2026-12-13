@@ -1,4 +1,5 @@
 #include "Control/CommandDispatcher.h"
+#include "Params/EngineParamRegistry.h"
 #include "Channel/ChannelManager.h"
 #include "Output/OutputManager.h"
 #include "Routing/RoutingEngine.h"
@@ -101,7 +102,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setMute(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setMute(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -116,7 +120,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setGainDb(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setFloatById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setGainDb(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -131,7 +138,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setFaderDb(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setFloatById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setFaderDb(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -146,7 +156,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setPan(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setFloatById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setPan(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -161,9 +174,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        // setPfl() already clears directMonitor when enabling — mutual exclusivity
-        // is fully handled by the existing AudioChannel setter.
-        ch->setPfl(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setPfl(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -178,8 +192,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        // setDirectMonitor() already clears pfl when enabling.
-        ch->setDirectMonitor(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setDirectMonitor(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -194,7 +210,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setSolo(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setSolo(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -209,8 +228,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        // "on" = true means the channel is active → disableOutput = false.
-        ch->setDisableOutput(!val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setDisableOutput(!val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -225,7 +246,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setPhaseInvert(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setPhaseInvert(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -240,7 +264,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setForceMono(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setForceMono(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -255,7 +282,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setHpfEnabled(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setHpfEnabled(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -270,7 +300,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setPadEnabled(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            ch->setPadEnabled(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -285,7 +318,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setName(val.toStdString());
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setStringById(*pid, val.toStdString(), ParamWriteSource::Network);
+        else
+            ch->setName(val.toStdString());
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -304,7 +340,10 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setMute(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, 0, idx))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            out->setMute(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -319,7 +358,10 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setFaderDb(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, 0, idx))
+            engine_.getParamStore().setFloatById(*pid, val, ParamWriteSource::Network);
+        else
+            out->setFaderDb(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -334,7 +376,10 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setMonitor(val);
+        if (const auto pid = paramIdForV1Command(cmd.method, 0, idx))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            out->setMonitor(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -349,7 +394,10 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setName(val.toStdString());
+        if (const auto pid = paramIdForV1Command(cmd.method, 0, idx))
+            engine_.getParamStore().setStringById(*pid, val.toStdString(), ParamWriteSource::Network);
+        else
+            out->setName(val.toStdString());
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -378,7 +426,10 @@ namespace dsd::control
         if (!requireRouteIndices(cmd.params, cmd.id, ch, out, err)) return err;
         if (auto e = requireBoolValue(cmd.params, cmd.id, val))     return *e;
 
-        engine_.getRoutingEngine().setRouteEnabled(ch, out, val);
+        if (const auto pid = paramIdForV1Command(cmd.method, ch, out))
+            engine_.getParamStore().setBoolById(*pid, val, ParamWriteSource::Network);
+        else
+            engine_.getRoutingEngine().setRouteEnabled(ch, out, val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -390,7 +441,10 @@ namespace dsd::control
         if (!requireRouteIndices(cmd.params, cmd.id, ch, out, err))                       return err;
         if (auto e = requireFloatValue(cmd.params, cmd.id, MIN_GAIN_DB, MAX_GAIN_DB, val)) return *e;
 
-        engine_.getRoutingEngine().setRouteGainDb(ch, out, val);
+        if (const auto pid = paramIdForV1Command(cmd.method, ch, out))
+            engine_.getParamStore().setFloatById(*pid, val, ParamWriteSource::Network);
+        else
+            engine_.getRoutingEngine().setRouteGainDb(ch, out, val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -402,7 +456,10 @@ namespace dsd::control
         if (!requireRouteIndices(cmd.params, cmd.id, ch, out, err))               return err;
         if (auto e = requireFloatValue(cmd.params, cmd.id, -1.0f, 1.0f, val))    return *e;
 
-        engine_.getRoutingEngine().setRoutePan(ch, out, val);
+        if (const auto pid = paramIdForV1Command(cmd.method, ch, out))
+            engine_.getParamStore().setFloatById(*pid, val, ParamWriteSource::Network);
+        else
+            engine_.getRoutingEngine().setRoutePan(ch, out, val);
         return DSDCPResponse::ok(cmd.id);
     }
 

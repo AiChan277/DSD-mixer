@@ -47,6 +47,14 @@ namespace dsd
         void setRoutePreFader(int channelIdx, int outputIdx, bool preFader) noexcept;
         void setRoutePan(int channelIdx, int outputIdx, float pan) noexcept;
 
+        RouteMatrixCell* getRouteCellPtr(int channelIdx, int outputIdx) noexcept
+        {
+            if (channelIdx >= 0 && channelIdx < NUM_CHANNELS_LEVEL1 &&
+                outputIdx >= 0 && outputIdx < NUM_OUTPUT_BUSES_LEVEL1)
+                return &matrix[channelIdx][outputIdx];
+            return nullptr;
+        }
+
     private:
         RouteMatrixCell matrix[NUM_CHANNELS_LEVEL1][NUM_OUTPUT_BUSES_LEVEL1];
 

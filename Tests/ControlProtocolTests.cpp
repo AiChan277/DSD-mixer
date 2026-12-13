@@ -26,6 +26,7 @@
 #include "Channel/ChannelManager.h"
 #include "Output/OutputManager.h"
 #include "Routing/RoutingEngine.h"
+#include "Params/EngineParamRegistry.h"
 
 // Stage A, B & C: control protocol
 #include "Control/DSDCPTypes.h"
@@ -2112,6 +2113,55 @@ void testControlServerBindInterfaceIsolation()
     std::cout << "[PASS] M1-07 Bind interface selection & isolation verified (default LAN=" << defLan << ")." << std::endl;
 }
 
+void testEveryV1CommandMapsAndWritesToParamStore()
+{
+    std::cout << "[TEST] M2-02 Every v1 control maps to a ParamStore ID and writes with Network tag..." << std::endl;
+
+    auto engine = makeTestEngine();
+    auto& store = engine->getParamStore();
+    CommandDispatcher disp(*engine);
+
+    const CommandMethod allControlMethods[] = {
+        CommandMethod::ChannelMute, CommandMethod::ChannelGain, CommandMethod::ChannelFader,
+        CommandMethod::ChannelPan, CommandMethod::ChannelPfl, CommandMethod::ChannelDm,
+        CommandMethod::ChannelSolo, CommandMethod::ChannelOn, CommandMethod::ChannelPhase,
+        CommandMethod::ChannelMono, CommandMethod::ChannelHpf, CommandMethod::ChannelPad,
+        CommandMethod::ChannelName,
+        CommandMethod::OutputMute, CommandMethod::OutputFader, CommandMethod::OutputMonitor,
+        CommandMethod::OutputName,
+        CommandMethod::RouteEnable, CommandMethod::RouteGain, CommandMethod::RoutePan
+    };
+
+    for (const auto method : allControlMethods)
+    {
+        const auto pid = dsd::paramIdForV1Command(method, 0, 0);
+        CHECK(pid.has_value());
+        if (pid)
+        {
+            CHECK(dsd::ParsedParamId::parse(*pid).has_value());
+            CHECK(store.hasId(*pid));
+        }
+    }
+
+    // Dispatch representative commands and verify ParamStore records the write & Network tag
+    CHECK(disp.execute(makeCommand("ps1", CommandMethod::ChannelGain, "{\"channel\":0,\"value\":4.5}")).success);
+    CHECK(std::abs(store.getFloatById("ch.1.gain") - 4.5f) < 1.0e-5f);
+    CHECK(store.getLastSource(*store.findIndex("ch.1.gain")) == dsd::ParamWriteSource::Network);
+
+    CHECK(disp.execute(makeCommand("ps2", CommandMethod::ChannelName, "{\"channel\":0,\"value\":\"HostMic\"}")).success);
+    CHECK(store.getStringById("ch.1.name") == "HostMic");
+
+    CHECK(disp.execute(makeCommand("ps3", CommandMethod::OutputFader, "{\"output\":1,\"value\":-9.0}")).success);
+    CHECK(std::abs(store.getFloatById("out.2.fader") - (-9.0f)) < 1.0e-5f);
+    CHECK(store.getLastSource(*store.findIndex("out.2.fader")) == dsd::ParamWriteSource::Network);
+
+    CHECK(disp.execute(makeCommand("ps4", CommandMethod::RouteEnable, "{\"channel\":2,\"output\":1,\"value\":true}")).success);
+    CHECK(store.getBoolById("out.2.send.ch.3.enabled") == true);
+    CHECK(store.getLastSource(*store.findIndex("out.2.send.ch.3.enabled")) == dsd::ParamWriteSource::Network);
+
+    std::cout << "[PASS] M2-02 All 20 v1 control methods mapped and verified in ParamStore." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -2179,6 +2229,7 @@ int main()
     testAuthHardeningPinRulesAndConstantTime();
     testAuthHardeningLockoutAndLog();
     testControlServerBindInterfaceIsolation();
+    testEveryV1CommandMapsAndWritesToParamStore();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

@@ -10,6 +10,7 @@
 #include "Routing/AutoDucker.h"
 #include "Output/OutputManager.h"
 #include "Graph/GraphCompiler.h"
+#include "Params/ParamStore.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
 #include <atomic>
@@ -50,6 +51,9 @@ namespace dsd
 
         OutputManager& getOutputManager() noexcept { return outputManager; }
         const OutputManager& getOutputManager() const noexcept { return outputManager; }
+
+        ParamStore& getParamStore() noexcept { return paramStore; }
+        const ParamStore& getParamStore() const noexcept { return paramStore; }
 
         EnginePerformanceStats& getPerformanceStats() noexcept { return perfStats; }
 
@@ -121,6 +125,7 @@ namespace dsd
         RoutingEngine  routingEngine;
         AutoDucker     autoDucker;
         OutputManager  outputManager;
+        ParamStore     paramStore;
 
         EnginePerformanceStats perfStats;
         std::atomic<bool> pdcEnabled{false};
