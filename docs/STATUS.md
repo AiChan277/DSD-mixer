@@ -11,12 +11,12 @@
 
 | Milestone | State | Report |
 |---|---|---|
-| M0 Housekeeping and quick fixes | waiting for baseline approval (M0-03 unticked pending PR review) | [M0-report.md](phases/M0-report.md) |
+| M0 Housekeeping and quick fixes | complete (M0-03 approved 2026-12-13) | [M0-report.md](phases/M0-report.md) |
 | M1 Defect fixes | complete | [M1-report.md](phases/M1-report.md) |
 | M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
 | M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
 | M4 Audio backends and latency | M4-01, M4-03, M4-04 complete (`M4-02` blocked on `D-2` ASIO SDK) | [M4-report.md](phases/M4-report.md) |
-| M5 Rust UI process (ADR-0010) | not started | |
+| M5 Rust UI process (ADR-0010) | in progress (`M5-01..M5-04, M5-12, M5-15` done; `D-10` Option A locked; implementing `M5-17`, then `M5-05..M5-14, M5-16`) | |
 | M6 Broadcast features | not started | |
 | M7 Creator features | not started | |
 | M8 Facility features | not started; scope waits for D-5 | |
@@ -35,7 +35,7 @@ The agent continues with the default until the owner answers, except where the i
 | Id | Question | Default | Blocks |
 |---|---|---|---|
 | D-1 | Licence: keep MIT? JUCE 8.0.6 is AGPLv3 or commercial; which JUCE 8 licence tier covers MIT releases? | keep MIT; no release builds published by the agent until confirmed | publishing releases |
-| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? Options: (A) provide SDK path for `JUCE_ASIO=1` and test with owner interface; (B) keep ASIO deferred (`JUCE_ASIO=0`) and use WASAPI Exclusive/`IAudioClient3`. Recommend (A) if pro ASIO interfaces are targeted now, else (B) | ASIO deferred | M4-02 |
+| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? | Skipped 2026-12-13 by owner; keep ASIO deferred (`JUCE_ASIO=0`) and use WASAPI Exclusive/`IAudioClient3` | M4-02 deferred |
 | D-3 | Third-party plugins in presets: best effort by default, dual-instance crossfade opt-in per plugin? | yes as stated | nothing |
 | D-4 | Default sizes 32 channels, 4 groups, 8 aux, 4 VCA, 8 matrix/outputs? | yes | nothing |
 | D-5 | Which of M8 (VBAN, automix, NDI, AES67/NMOS, IS-12/AES70/Ember+)? | VBAN and automix first, the rest deferred | M8 |
@@ -43,7 +43,7 @@ The agent continues with the default until the owner answers, except where the i
 | D-7 | Approve M0-01 cleanup list in `docs/phases/M0-cleanup-list.md` | Approved 2026-12-13 (Option A modified: move 3 reference PNGs to `tools/snapshots/legacy/`, delete 106 files + `docs.zip` + `.github/modernize/`, remove `.claude` worktree and `claude/mixer-console-analysis-541c9b` branch, keep `.claude/` + `.opencode/` + `opencode.jsonc` in `.gitignore`) | resolved |
 | D-8 | Small markers on the channel strip (recall-safe, modified) via a new ADR? | no; shown in panels | nothing |
 | D-9 | Documentation language | English for normative docs; Indonesian summaries for the owner | nothing |
-| D-10 | UI framework after the M5-02 spike: vizia or the egui fallback (`vizia` passed 62 fps, `5120x2880` @ 1315 fps, 2 windows, 1.0/1.5/2.0x + hidden GPU snapshot `SSIM=1.0`; missed `< 5%` CPU at 16.2% 1-win / 22.9-33.2% 2-win, `7.3%` empty. Fallback `eframe/wgpu` ALSO missed `< 5%` at 15.9% 1-win / 19.3% 2-win, `13.8%` empty). See section 4 `D-10 / M5-02` | vizia (blocked for owner confirmation per AGENTS 5 because spike missed `< 5%` CPU) | M5-05 onward (`M5-03`/`M5-04` do not depend on UI toolkit) |
+| D-10 | UI framework after the M5-02 spike: vizia or the egui fallback (`vizia` passed 62 fps, `5120x2880` @ 1315 fps, 2 windows, 1.0/1.5/2.0x + hidden GPU snapshot `SSIM=1.0`; missed `< 5%` CPU due to empty DWM/swapchain cost). Owner decision 2026-12-13: Option A locked; meters at 30 Hz, idle on-demand (~0%), active `<= 10%` of one core at `2560x1440` | **Option A (`vizia 0.5.0`)** decided 2026-12-13; M0 baselines, M1-11, and M5-15 screenshots approved (`M3-10` TopBar rejected -> reworked in `M5-17`) | resolved |
 
 ## 3. Open stubs
 
@@ -63,8 +63,7 @@ Every not-yet-implemented path returns `5010 NotImplemented` naming its owning t
 
 | Id | Question | Raised by | Spec |
 |---|---|---|---|
-| D-2 / M4-02 | Steinberg ASIO SDK is absent from this host (`CMakeLists.txt` sets `JUCE_ASIO=0`). Should owner accept Option A (sign Steinberg ASIO SDK licence, provide local SDK path and ASIO device for live test) or Option B (keep ASIO disabled under ADR-0004 and rely on WASAPI Exclusive, `IAudioClient3`, and M9 DSD Virtual Audio Device)? Recommendation: Option A when owner hardware/SDK is ready, otherwise keep M4-02 deferred per ADR-0004. | M4-02 | [ADR-0004](adr/0004-audio-backends.md) |
-| D-10 / M5-02 | Both `vizia 0.5.0` and fallback `eframe 0.38.0 (wgpu)` miss the `< 5%` of one core CPU budget at 60 fps `2560x1440` (`vizia`: 16.22% 1-win / 22.89-33.17% 2-win, 7.30% empty; `eframe`: 15.94% 1-win / 19.30% 2-win, 13.80% empty). Options: (A) Confirm `vizia 0.5.0` and approve either 30 Hz meter redraws (matching JUCE `MainView.cpp:107`, keeping 60 fps interaction) or revising SPEC_UI_REWORK 1.1 CPU budget for animated 60 fps compositing (`< 5%` true static rest vs animated meters budget); (B) Switch to `egui/eframe` (no CPU win over `vizia` and worse offscreen snapshot ergonomics). Recommendation: Option A (keep `vizia 0.5.0`, lower empty CPU, Skia `SSIM >= 0.99` fit for `G-UI-4`, `1315 fps` at `5120x2880`). | M5-02 | [M5-02 Spike Report](phases/M5-02-spike.md) |
+| D-2 / M4-02 | Deferred 2026-12-13 by owner: ASIO SDK skipped for now; WASAPI Exclusive is the low-latency path until hardware/SDK is supplied. | M4-02 | [ADR-0004](adr/0004-audio-backends.md) |
 
 ## 5. Measurements
 

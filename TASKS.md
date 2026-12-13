@@ -169,7 +169,7 @@ the UI (AGENTS R-18).
   `Source/UI/DSDTokens.h` and the `dsd-tokens` crate; workspace `ui/` with crates `dsd-ui`, `dsd-link`,
   `dsd-widgets`, `dsd-tokens`; embedded Inter and JetBrains Mono; `tools/ci.ps1` runs cargo build, the
   G-UI-1 grep and G-UI-7. Accept: gates pass; JUCE strip pixels unchanged.
-- [ ] **M5-02 vizia spike and framework decision** (ADR-0010 item 5). A spike inside
+- [x] **M5-02 vizia spike and framework decision** (ADR-0010 item 5). A spike inside
   `dsd-widgets` (kept as the start of the real widgets): one custom-drawn strip with fader, knob and meter, 40 animated meters, two windows,
   scale 1.0/1.5/2.0, PNG snapshot from a hidden window. Criteria: 60 fps at 2560 px and 200 %, UI CPU
   < 5 % of one core, snapshot works. Accept: numbers and snapshots in `docs/phases/M5-02-spike.md`;
