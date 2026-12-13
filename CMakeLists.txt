@@ -128,6 +128,8 @@ target_sources(DSDMixer PRIVATE
     Source/UI/MainView.cpp
     Source/UI/MainWindow.h
     Source/UI/MainWindow.cpp
+    Source/UI/SnapshotGallery.h
+    Source/UI/SnapshotGallery.cpp
     Source/UI/DSDSystemTray.h
     Source/UI/DSDSystemTray.cpp
     # Control layer (Stage A, B & C)

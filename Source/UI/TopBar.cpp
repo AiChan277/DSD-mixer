@@ -148,12 +148,18 @@ namespace dsd
         opts.launchAsync();
     }
 
-    void TopBar::showToolsMenu()
+    juce::PopupMenu TopBar::buildToolsMenu() const
     {
         juce::PopupMenu menu;
         menu.addItem(1, "Scenes...");
         menu.addItem(2, "Auto-Ducking...");
         menu.addItem(3, "Output Loudness & Limiters...");
+        return menu;
+    }
+
+    void TopBar::showToolsMenu()
+    {
+        auto menu = buildToolsMenu();
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&toolsBtn),
             [this](int result)
             {

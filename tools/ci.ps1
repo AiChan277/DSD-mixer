@@ -54,6 +54,23 @@ function Invoke-NativeChecked
     }
 }
 
+function Invoke-GuiChecked
+{
+    param(
+        [string]$GateName,
+        [string]$ExePath,
+        [string]$ArgumentString
+    )
+
+    $script:CurrentGate = $GateName
+    $proc = Start-Process -FilePath $ExePath -ArgumentList $ArgumentString -WorkingDirectory $RepoRoot -Wait -PassThru
+    if ($null -eq $proc -or $proc.ExitCode -ne 0)
+    {
+        $code = if ($proc) { $proc.ExitCode } else { -1 }
+        throw "Gate '$GateName' failed with exit code $code."
+    }
+}
+
 function Enter-MsvcEnvironment
 {
     $script:CurrentGate = 'msvc-environment'
@@ -266,9 +283,7 @@ function Invoke-SnapshotGate
         New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
         Invoke-WithAppDataBackup {
-            Invoke-NativeChecked -GateName 'snapshot-update' -Command {
-                & $AppExe "--snapshot=$stagingRel"
-            }
+            Invoke-GuiChecked -GateName 'snapshot-update' -ExePath $AppExe -ArgumentString "--snapshot=`"$stagingRel`""
         }
 
         $generated = @(Get-ChildItem -Path $stagingDir -Recurse -Filter '*.png' -File)
@@ -323,9 +338,7 @@ function Invoke-SnapshotGate
     New-Item -ItemType Directory -Path $actualDir -Force | Out-Null
 
     Invoke-WithAppDataBackup {
-        Invoke-NativeChecked -GateName 'snapshot-gallery' -Command {
-            & $AppExe "--snapshot=$actualRel"
-        }
+        Invoke-GuiChecked -GateName 'snapshot-gallery' -ExePath $AppExe -ArgumentString "--snapshot=`"$actualRel`""
     }
 
     $mismatches = New-Object System.Collections.Generic.List[string]
@@ -598,9 +611,7 @@ try
     if (-not $Quick)
     {
         Invoke-WithAppDataBackup {
-            Invoke-NativeChecked -GateName 'smoke-quit-after-6' -Command {
-                & $appExe --quit-after=6
-            }
+            Invoke-GuiChecked -GateName 'smoke-quit-after-6' -ExePath $appExe -ArgumentString '--quit-after=6'
         }
         Write-GatePass 'DSD Mixer.exe --quit-after=6'
     }

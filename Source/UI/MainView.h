@@ -30,6 +30,7 @@ namespace dsd
         void paint(juce::Graphics& g) override;
 
         ChannelStrip* getFirstChannelStrip() { return channelStrips.empty() ? nullptr : channelStrips[0].get(); }
+        TopBar& getTopBar() noexcept { return topBar; }
 
     private:
         AudioDeviceManager& deviceManagerRef;
