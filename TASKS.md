@@ -132,7 +132,7 @@ report.
 - [x] **M3-09 Recall and command timing** (ARCH 7 step 5, 9.1, PRESET 10 "timing"). Headless loopback
   client, histogram in telemetry and `system` events. Accept: p99 < 10 ms at 256 samples and < 7 ms at
   128 samples, numbers in the report.
-- [ ] **M3-10 Preset bar (first version)** (UI 4.1). Four modes plus user presets in today's top bar
+- [x] **M3-10 Preset bar (first version)** (UI 4.1). Four modes plus user presets in today's top bar
   using tokens, active and modified states, `Ctrl+1..9`. Accept: gallery snapshots at all sizes, no
   overlap (G-UI-6 check written here if not yet present).
 - [ ] **M3-11 Remote-only engine mode** (ARCH 12.4, ADR-0010). `DSD Mixer.exe --remote-only` runs the

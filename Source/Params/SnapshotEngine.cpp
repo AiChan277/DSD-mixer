@@ -767,6 +767,7 @@ namespace dsd
             return;
 
         ++count;
+        lastMs = ms;
         if (ms > maxMs)
             maxMs = ms;
 
@@ -791,6 +792,7 @@ namespace dsd
         RecallLatencySummary s;
         s.count = count;
         s.maxMs = maxMs;
+        s.lastMs = lastMs;
         s.bucketCounts = buckets;
         if (recentMs.empty())
             return s;
@@ -810,6 +812,7 @@ namespace dsd
         recentMs.clear();
         count = 0;
         maxMs = 0.0;
+        lastMs = 0.0;
     }
 
     void SnapshotEngine::recordAckMetricsLocked(const EngineAckEvent& ev)

@@ -4,6 +4,7 @@
 #include "Channel/AudioChannel.h"
 #include "DSP/GainProcessor.h"
 #include "Session/AppSettings.h"
+#include "Session/PresetManager.h"
 #include "UI/ChannelStrip.h"
 #include "UI/DSDKnob.h"
 #include "UI/DSDLookAndFeel.h"
@@ -547,6 +548,146 @@ static void testUIWritesRouteThroughParamStore()
     std::cout << "[PASS] M2-02 MainView ChannelStrip writes verified through ParamStore (UI tag)." << std::endl;
 }
 
+static void checkComponentTreeNoChildOverlapG_UI_6(const juce::Component& parent, const juce::String& label)
+{
+    const auto bounds = parent.getLocalBounds();
+    const int n = parent.getNumChildComponents();
+    for (int i = 0; i < n; ++i)
+    {
+        const auto* ci = parent.getChildComponent(i);
+        if (ci == nullptr || !ci->isVisible())
+            continue;
+        CHECK(!ci->getBounds().isEmpty());
+        CHECK(bounds.contains(ci->getBounds()));
+        for (int j = i + 1; j < n; ++j)
+        {
+            const auto* cj = parent.getChildComponent(j);
+            if (cj == nullptr || !cj->isVisible())
+                continue;
+            if (ci->getBounds().intersects(cj->getBounds()))
+            {
+                std::cerr << "  [G-UI-6 OVERLAP] " << label << ": child " << i << " "
+                          << ci->getBounds().toString() << " intersects child " << j << " "
+                          << cj->getBounds().toString() << std::endl;
+                CHECK(false);
+            }
+        }
+    }
+}
+
+static void testTopBarPresetBarAndNoOverlapM310()
+{
+    std::cout << "[TEST] M3-10 TopBar preset bar (4 modes + user presets, active/modified dot, Ctrl+1..9, G-UI-6 overlap check)..." << std::endl;
+
+    dsd::AudioDeviceManager devMgr;
+    CHECK(devMgr.initializeForSnapshot());
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+    engine.getSnapshotEngine().recordRecallLatencyNonRt(1.42);
+
+    dsd::MainView mainView(devMgr, engine, nullptr);
+    auto& topBar = mainView.getTopBar();
+    auto& pm = engine.getPresetManager();
+
+    // 1. Default 4 modes at 1920x1080
+    mainView.setSize(1920, 1080);
+    CHECK(topBar.getVisiblePresetButtonCount() == 4);
+    CHECK(!topBar.hasAnyVisibleControlOverlap());
+    checkComponentTreeNoChildOverlapG_UI_6(topBar, "TopBar_4modes_1920");
+
+    // 2. Ctrl+1..4 recall shortcuts + active highlight + modified dot rendering
+    CHECK(mainView.keyPressed(juce::KeyPress('2', juce::ModifierKeys::ctrlModifier, 0), &mainView));
+    CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeChatId);
+    CHECK(!pm.isActivePresetModified());
+
+    CHECK(mainView.keyPressed(juce::KeyPress('1', juce::ModifierKeys::ctrlModifier, 0), &mainView));
+    CHECK(pm.getActivePresetId() == dsd::PresetManager::kModeSingingId);
+    CHECK(!pm.isActivePresetModified());
+
+    auto* strip0 = mainView.getFirstChannelStrip();
+    CHECK(strip0 != nullptr);
+    strip0->getFader().setValue(-11.0f, juce::sendNotificationSync);
+    topBar.updateStats();
+    CHECK(pm.isActivePresetModified());
+
+    // Render active modified button & verify both accent orange (#FF9100) and dark ink (#121417) pixels appear
+    const auto activeRect = topBar.getPresetButtonBounds(0);
+    CHECK(!activeRect.isEmpty());
+    {
+        juce::Image img(juce::Image::ARGB, topBar.getWidth(), topBar.getHeight(), true, juce::SoftwareImageType{});
+        {
+            juce::Graphics g(img);
+            topBar.paintEntireComponent(g, true);
+        }
+
+        int accentPixels = 0;
+        int darkDotOrTextPixels = 0;
+        const auto accent = dsd::DSDLookAndFeel::getShellAccent();
+        const auto darkCol = dsd::DSDLookAndFeel::getShellBgBase();
+        for (int y = activeRect.getY() + 2; y < activeRect.getBottom() - 2; ++y)
+        {
+            for (int x = activeRect.getX() + 2; x < activeRect.getRight() - 2; ++x)
+            {
+                const auto p = img.getPixelAt(x, y);
+                if (p == accent)
+                    ++accentPixels;
+                else if (std::abs(p.getRed() - darkCol.getRed()) <= 16
+                         && std::abs(p.getGreen() - darkCol.getGreen()) <= 16
+                         && std::abs(p.getBlue() - darkCol.getBlue()) <= 16)
+                    ++darkDotOrTextPixels;
+            }
+        }
+        CHECK(accentPixels > 50);
+        CHECK(darkDotOrTextPixels > 20);
+    }
+
+    // Tooltip quotes shortcut and measured recall time
+    engine.getSnapshotEngine().recordRecallLatencyNonRt(1.42);
+    topBar.refreshPresetBar();
+    auto* btn0 = topBar.getChildComponent(1); // check presets tooltip via child iteration
+    bool foundTimingTooltip = false;
+    for (int i = 0; i < topBar.getNumChildComponents(); ++i)
+    {
+        if (auto* ttc = dynamic_cast<juce::TooltipClient*>(topBar.getChildComponent(i)))
+        {
+            const auto tip = ttc->getTooltip();
+            if (tip.contains("Singing") && tip.contains("Ctrl+1") && tip.contains("1.42 ms"))
+            {
+                foundTimingTooltip = true;
+                break;
+            }
+        }
+    }
+    (void) btn0;
+    CHECK(foundTimingTooltip);
+
+    // 3. Add user presets, recall Ctrl+5, verify buildPresetsMenu & G-UI-6 overlap checks at ALL widths
+    dsd::PresetScope userScope;
+    CHECK(pm.captureCurrentAsPreset("user.acoustic", "Acoustic", userScope, 3.0, false));
+    CHECK(pm.captureCurrentAsPreset("user.late_night_stream", "LateNight", userScope, 3.0, false));
+    topBar.refreshPresetBar();
+    CHECK(mainView.keyPressed(juce::KeyPress('5', juce::ModifierKeys::ctrlModifier, 0), &mainView));
+    CHECK(pm.getActivePresetId() == "user.acoustic");
+
+    const struct { int w; int h; const char* name; } kWidths[] = {
+        { 1280, 720,  "1280x720" },
+        { 1920, 1080, "1920x1080" },
+        { 2560, 1440, "2560x1440" }
+    };
+
+    for (const auto& sz : kWidths)
+    {
+        mainView.setSize(sz.w, sz.h);
+        topBar.updateStats();
+        CHECK(!topBar.hasAnyVisibleControlOverlap());
+        checkComponentTreeNoChildOverlapG_UI_6(topBar, juce::String("TopBar_") + sz.name);
+        checkComponentTreeNoChildOverlapG_UI_6(mainView, juce::String("MainView_") + sz.name);
+        CHECK(topBar.getVisiblePresetButtonCount() >= 4);
+    }
+
+    std::cout << "[PASS] M3-10 TopBar preset bar, Ctrl+1..9, active/modified dot, and G-UI-6 zero-overlap verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -564,6 +705,7 @@ int main()
     testFaderComponentTaperMatchesPrintedScale();
     testGainKnobRangeSensitivityAndStageADClipVisibility();
     testUIWritesRouteThroughParamStore();
+    testTopBarPresetBarAndNoOverlapM310();
 
     dsd::AppSettings::getInstance().shutdown();
 

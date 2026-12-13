@@ -125,6 +125,7 @@ namespace dsd::control
                                                int ttlSeconds = 300);
         std::string getOrCreateActivePairingCode(ClientRole defaultRole = ClientRole::Control,
                                                  int ttlSeconds = 300);
+        void setActivePairingCodeForSnapshot(const std::string& fixedCode);
         void setPairedDevicesFile(const juce::File& file, bool loadNow = true);
         std::vector<PairedDeviceRecord> getPairedDevices() const;
         bool setPairedDeviceRole(const std::string& deviceId, ClientRole newRole);

@@ -15,7 +15,10 @@
 
 namespace dsd
 {
-    class MainView : public juce::Component, public juce::Timer, public control::StateObserver::Listener
+    class MainView : public juce::Component,
+                     public juce::Timer,
+                     public juce::KeyListener,
+                     public control::StateObserver::Listener
     {
     public:
         MainView(AudioDeviceManager& devManager, AudioEngine& audioEngine, control::ControlServer* controlServer = nullptr);
@@ -26,6 +29,9 @@ namespace dsd
 
         // StateObserver::Listener implementation
         void onStateEvents(const std::vector<juce::String>& events) override;
+
+        // juce::KeyListener (UI 4.5: Ctrl+1..9 preset shortcuts)
+        bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
 
         void resized() override;
         void paint(juce::Graphics& g) override;
@@ -58,5 +64,6 @@ namespace dsd
         ChannelViewport channelsViewport;
         juce::Component channelsContainer;
         std::atomic<bool> pendingUiRefresh { false };
+        uint64_t lastSeenPresetEpoch { 0 };
     };
 } // namespace dsd

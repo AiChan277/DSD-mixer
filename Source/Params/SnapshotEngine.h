@@ -188,6 +188,7 @@ namespace dsd
             double p50Ms{0.0};
             double p99Ms{0.0};
             double maxMs{0.0};
+            double lastMs{0.0};
             std::array<uint64_t, kLatencyHistogramBuckets> bucketCounts{};
         };
 
@@ -288,6 +289,7 @@ namespace dsd
             std::vector<double> recentMs;
             uint64_t count{0};
             double maxMs{0.0};
+            double lastMs{0.0};
 
             void record(double ms);
             RecallLatencySummary summary() const;

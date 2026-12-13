@@ -1,4 +1,5 @@
 #include "UI/MainView.h"
+#include "Session/PresetManager.h"
 
 namespace dsd
 {
@@ -88,6 +89,11 @@ namespace dsd
         {
             updateAllUI();
         };
+        topBar.onPresetRecalled = [this]()
+        {
+            lastSeenPresetEpoch = audioEngineRef.getPresetManager().getPresetChangeEpoch();
+            updateAllUI();
+        };
 
         if (controlServer != nullptr)
         {
@@ -95,12 +101,16 @@ namespace dsd
             controlServerRef->getStateObserver().addListener(this);
         }
 
+        lastSeenPresetEpoch = audioEngineRef.getPresetManager().getPresetChangeEpoch();
+        setWantsKeyboardFocus(true);
+        addKeyListener(this);
         startTimerHz(30);
         setSize(1360, 720);
     }
 
     MainView::~MainView()
     {
+        removeKeyListener(this);
         if (controlServerRef != nullptr)
             controlServerRef->getStateObserver().removeListener(this);
 
@@ -126,9 +136,25 @@ namespace dsd
         outputBayPanel.updateAllUI();
     }
 
+    bool MainView::keyPressed(const juce::KeyPress& key, juce::Component* /*originatingComponent*/)
+    {
+        if (key.getModifiers().isCtrlDown() && !key.getModifiers().isAltDown())
+        {
+            const int code = key.getKeyCode();
+            if (code >= '1' && code <= '9')
+                return topBar.handlePresetShortcut(code - '0');
+        }
+        return false;
+    }
+
     void MainView::timerCallback()
     {
-        if (pendingUiRefresh.exchange(false, std::memory_order_acq_rel))
+        const uint64_t presetEpoch = audioEngineRef.getPresetManager().getPresetChangeEpoch();
+        const bool presetChanged = (presetEpoch != lastSeenPresetEpoch);
+        if (presetChanged)
+            lastSeenPresetEpoch = presetEpoch;
+
+        if (pendingUiRefresh.exchange(false, std::memory_order_acq_rel) || presetChanged)
             updateAllUI();
 
         audioEngineRef.getParamStore().flushDirtyNotifications();

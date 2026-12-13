@@ -111,10 +111,12 @@ namespace dsd
         if (!isolatedModeActive && (isSnapshotMode || settings.getStartRemoteServerAuto()))
         {
             std::string bindHost = isSnapshotMode
-                ? control::ControlServer::getDefaultLanBindAddress()
+                ? std::string("127.0.0.1")
                 : control::ControlServer::sanitizeBindInterface(
                       settings.getRemoteServerBindInterface().trim().toStdString());
             const bool useWss = !isSnapshotMode && settings.getRemoteServerUseTls();
+            if (isSnapshotMode)
+                controlServer->getClientManager().setActivePairingCodeForSnapshot("SNAPSHOT-QR-00");
             bool started = controlServer->start(serverPort, bindHost, useWss);
             if (!started && bindHost != "127.0.0.1")
                 started = controlServer->start(serverPort, "127.0.0.1", false);

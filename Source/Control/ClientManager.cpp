@@ -273,6 +273,15 @@ namespace dsd::control
         return generateOneTimePairingCode(defaultRole, ttlSeconds);
     }
 
+    void ClientManager::setActivePairingCodeForSnapshot(const std::string& fixedCode)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        activePairingCode_ = fixedCode.empty() ? std::string("SNAPSHOT-01") : fixedCode;
+        activePairingRole_ = ClientRole::Control;
+        pairingCodeExpiresAt_ = Clock::now() + std::chrono::hours(1);
+        hasActivePairingCode_ = true;
+    }
+
     void ClientManager::setPairedDevicesFile(const juce::File& file, bool loadNow)
     {
         std::lock_guard<std::mutex> lock(mutex_);
