@@ -15,7 +15,7 @@
 | M1 Defect fixes | complete | [M1-report.md](phases/M1-report.md) |
 | M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
 | M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
-| M4 Audio backends and latency | in progress (M4-02 blocked on D-2 ASIO SDK) | |
+| M4 Audio backends and latency | M4-01, M4-03, M4-04 complete (`M4-02` blocked on `D-2` ASIO SDK) | [M4-report.md](phases/M4-report.md) |
 | M5 Rust UI process (ADR-0010) | not started | |
 | M6 Broadcast features | not started | |
 | M7 Creator features | not started | |
@@ -74,7 +74,7 @@ Filled from milestone reports (ARCH 9.3 targets).
 | Preset recall p99 at 128 samples | < 7 ms | 2.73 ms (wsRttP99 4.35 ms, n=300 @ 48 kHz) | M3 |
 | DSP load, 32 ch, 128 samples | < 35 % | 6.19 % (mean 0.165 ms, p99 0.349 ms) | M2, M3, M7 |
 | Xruns in 60 min at 128 samples | 0 | | M6 |
-| Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | | M4 |
+| Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | `10.67 ms` WASAPI Exclusive (`8.00 ms` @ 128 smp CLI) on `Line 1` VAC software driver; ASIO `D-2` blocked | M4 |
 | UI input to CommandRing p99 (local link) | < 1 ms | | M5 |
 | UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | | M5 |
 | Dropped blocks while the UI is killed and restarted | 0 | | M5 |
