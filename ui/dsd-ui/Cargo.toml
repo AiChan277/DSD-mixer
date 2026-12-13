@@ -8,6 +8,10 @@ license.workspace = true
 name = "dsd-mixer-ui"
 path = "src/main.rs"
 
+[features]
+default = []
+egui-spike = ["dsd-widgets/egui-spike"]
+
 [dependencies]
 dsd-link = { path = "../dsd-link" }
 dsd-tokens = { path = "../dsd-tokens", features = ["vizia"] }

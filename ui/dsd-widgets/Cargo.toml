@@ -4,6 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+egui-spike = ["dep:eframe", "dep:egui"]
+
 [dependencies]
 dsd-tokens = { path = "../dsd-tokens", features = ["vizia"] }
+eframe = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+image = { workspace = true }
 vizia = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

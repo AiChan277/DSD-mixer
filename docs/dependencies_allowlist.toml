@@ -118,11 +118,11 @@ status = "in-use"
 
 [[dependency]]
 name = "egui / eframe"
-version = "pin in the task if used"
+version = "0.38.0"
 licence = "MIT OR Apache-2.0"
-purpose = "fallback UI framework if the vizia spike (M5-02) fails"
+purpose = "fallback UI framework evaluated in M5-02 spike (wgpu backend)"
 task = "M5-02"
-status = "approved"
+status = "in-use"
 
 [[dependency]]
 name = "skia-safe (through vizia)"
@@ -142,19 +142,19 @@ status = "in-use"
 
 [[dependency]]
 name = "windows (windows-rs)"
-version = "pin in the task"
+version = "0.62.2"
 licence = "MIT OR Apache-2.0"
-purpose = "named pipe client, shared-memory mapping, DWM dark title bar, DPI"
-task = "M5-03"
-status = "approved"
+purpose = "Win32 process CPU timing (M5-02), DWM cloak/dark title bar, named pipe client, shared-memory mapping (M5-03)"
+task = "M5-02"
+status = "in-use"
 
 [[dependency]]
 name = "image"
-version = "pin in the task"
+version = "0.25.10"
 licence = "MIT OR Apache-2.0"
 purpose = "snapshot PNG writing and SSIM comparison in tests"
 task = "M5-02"
-status = "approved"
+status = "in-use"
 
 [[dependency]]
 name = "cargo-deny"
