@@ -50,6 +50,12 @@ namespace dsd
         void setFaderDb(float db) noexcept;
         float getFaderDb() const noexcept { return faderDb.load(std::memory_order_relaxed); }
 
+        // VCA parameter-domain offset (dB sum from assigned active VCAs) and mute flag.
+        void setVcaOffsetDb(float db) noexcept { vcaOffsetDb.store(db, std::memory_order_relaxed); }
+        float getVcaOffsetDb() const noexcept { return vcaOffsetDb.load(std::memory_order_relaxed); }
+        void setVcaMuted(bool m) noexcept { vcaMuted.store(m, std::memory_order_relaxed); }
+        bool isVcaMuted() const noexcept { return vcaMuted.load(std::memory_order_relaxed); }
+
         void setPan(float panVal) noexcept;
         float getPan() const noexcept { return pan.load(std::memory_order_relaxed); }
 
@@ -183,6 +189,8 @@ namespace dsd
 
         std::atomic<float> gainDb{0.0f};
         std::atomic<float> faderDb{0.0f};
+        std::atomic<float> vcaOffsetDb{0.0f};
+        std::atomic<bool>  vcaMuted{false};
         std::atomic<float> pan{0.0f};
         std::atomic<bool> mute{false};
         std::atomic<bool> solo{false};

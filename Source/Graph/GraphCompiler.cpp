@@ -12,7 +12,101 @@ namespace dsd
         constexpr NodeId kSourceBaseId  = 1u;
         constexpr NodeId kChannelBaseId = 1001u;
         constexpr NodeId kOutputBaseId  = 2001u;
+        constexpr NodeId kGroupBaseId   = 3001u;
+        constexpr NodeId kAuxBaseId     = 4001u;
+        constexpr NodeId kVcaBaseId     = 5001u;
+        constexpr NodeId kMasterBaseId  = 6001u;
+        constexpr NodeId kMatrixBaseId  = 7001u;
+        constexpr NodeId kMonitorBaseId = 8001u;
     } // namespace
+
+    SignalGraph GraphCompiler::buildV2ConsoleGraph(const V2ConsoleGraphConfig& cfg)
+    {
+        SignalGraph graph;
+        const int chCount  = std::max(0, cfg.numChannels);
+        const int grpCount = std::max(0, cfg.numGroups);
+        const int auxCount = std::max(0, cfg.numAux);
+        const int vcaCount = std::max(0, cfg.numVcas);
+        const int mstCount = std::max(0, cfg.numMasters);
+        const int mtxCount = std::max(0, cfg.numMatrices);
+        const int monCount = std::max(0, cfg.numMonitors);
+        const int outCount = std::max(0, cfg.numOutputs);
+
+        for (int v = 0; v < vcaCount; ++v)
+            graph.addNode({ kVcaBaseId + static_cast<NodeId>(v), NodeType::VCA, v, 0, 0, "VCA " + std::to_string(v + 1) });
+
+        for (int i = 0; i < chCount; ++i)
+        {
+            const int lat = (i < static_cast<int>(cfg.channelLatencies.size()))
+                                ? std::max(0, cfg.channelLatencies[static_cast<size_t>(i)])
+                                : 0;
+            graph.addNode({ kSourceBaseId + static_cast<NodeId>(i), NodeType::Source, i, 2, 0, "Source " + std::to_string(i + 1) });
+            graph.addNode({ kChannelBaseId + static_cast<NodeId>(i), NodeType::Channel, i, 2, lat, "Channel " + std::to_string(i + 1) });
+            graph.addEdge(kSourceBaseId + static_cast<NodeId>(i), kChannelBaseId + static_cast<NodeId>(i), false, i);
+        }
+
+        for (int g = 0; g < grpCount; ++g)
+        {
+            graph.addNode({ kGroupBaseId + static_cast<NodeId>(g), NodeType::Group, g, 2, 0, "Group " + std::to_string(g + 1) });
+            for (int c = 0; c < chCount; ++c)
+                graph.addEdge(kChannelBaseId + static_cast<NodeId>(c), kGroupBaseId + static_cast<NodeId>(g), false, c);
+        }
+
+        for (int a = 0; a < auxCount; ++a)
+        {
+            graph.addNode({ kAuxBaseId + static_cast<NodeId>(a), NodeType::Aux, a, 2, 0, "Aux " + std::to_string(a + 1) });
+            for (int c = 0; c < chCount; ++c)
+                graph.addEdge(kChannelBaseId + static_cast<NodeId>(c), kAuxBaseId + static_cast<NodeId>(a), true, c);
+            for (int g = 0; g < grpCount; ++g)
+                graph.addEdge(kGroupBaseId + static_cast<NodeId>(g), kAuxBaseId + static_cast<NodeId>(a), false, g);
+        }
+
+        for (int m = 0; m < mstCount; ++m)
+        {
+            const NodeId mstId = kMasterBaseId + static_cast<NodeId>(m);
+            graph.addNode({ mstId, NodeType::Master, m, 2, 0, "Master " + std::to_string(m + 1) });
+            for (int c = 0; c < chCount; ++c)
+                graph.addEdge(kChannelBaseId + static_cast<NodeId>(c), mstId, false, c);
+            for (int g = 0; g < grpCount; ++g)
+                graph.addEdge(kGroupBaseId + static_cast<NodeId>(g), mstId, false, g);
+        }
+
+        for (int x = 0; x < mtxCount; ++x)
+        {
+            const NodeId mtxId = kMatrixBaseId + static_cast<NodeId>(x);
+            graph.addNode({ mtxId, NodeType::Matrix, x, 2, 0, "Matrix " + std::to_string(x + 1) });
+            for (int m = 0; m < mstCount; ++m)
+                graph.addEdge(kMasterBaseId + static_cast<NodeId>(m), mtxId, false, m);
+            for (int g = 0; g < grpCount; ++g)
+                graph.addEdge(kGroupBaseId + static_cast<NodeId>(g), mtxId, false, g);
+            for (int a = 0; a < auxCount; ++a)
+                graph.addEdge(kAuxBaseId + static_cast<NodeId>(a), mtxId, false, a);
+        }
+
+        for (int n = 0; n < monCount; ++n)
+        {
+            const NodeId monId = kMonitorBaseId + static_cast<NodeId>(n);
+            graph.addNode({ monId, NodeType::Monitor, n, 2, 0, "Monitor " + std::to_string(n + 1) });
+            for (int m = 0; m < mstCount; ++m)
+                graph.addEdge(kMasterBaseId + static_cast<NodeId>(m), monId, false, m);
+            for (int x = 0; x < mtxCount; ++x)
+                graph.addEdge(kMatrixBaseId + static_cast<NodeId>(x), monId, false, x);
+            for (int a = 0; a < auxCount; ++a)
+                graph.addEdge(kAuxBaseId + static_cast<NodeId>(a), monId, false, a);
+        }
+
+        for (int o = 0; o < outCount; ++o)
+        {
+            const NodeId outId = kOutputBaseId + static_cast<NodeId>(o);
+            graph.addNode({ outId, NodeType::Output, o, 2, 0, "Output " + std::to_string(o + 1) });
+            for (int x = 0; x < mtxCount; ++x)
+                graph.addEdge(kMatrixBaseId + static_cast<NodeId>(x), outId, false, x);
+            for (int n = 0; n < monCount; ++n)
+                graph.addEdge(kMonitorBaseId + static_cast<NodeId>(n), outId, false, n);
+        }
+
+        return graph;
+    }
 
     SignalGraph GraphCompiler::buildMixerGraph(int numChannels,
                                                int numOutputs,
@@ -243,6 +337,9 @@ namespace dsd
 
         for (size_t i = 0; i < n; ++i)
         {
+            // Idle VCA control nodes with no current assignments are valid roots.
+            if (graph.nodes[i].type == NodeType::VCA && adj[i].empty())
+                continue;
             if (!forwardReach[i] || !backwardReach[i])
             {
                 result.errorMessage = "Unreachable node in signal graph: "
@@ -302,6 +399,14 @@ namespace dsd
         plan->pdcEnabled = pdcEnabled;
         plan->maxPathLatencySamples = pdcEnabled ? std::min(maxPathLatency, kMaxPdcDelay) : 0;
         plan->topologicalOrder = topoOrder;
+        for (const auto& node : graph.nodes)
+        {
+            if (node.type != NodeType::Source && node.type != NodeType::Channel && node.type != NodeType::Output)
+            {
+                plan->usesExtendedBuses = true;
+                break;
+            }
+        }
 
         int maxStage = 0;
         int maxChannelEntity = -1;

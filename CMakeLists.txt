@@ -63,6 +63,8 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Graph/ExecutionPlan.h
     Source/Graph/GraphCompiler.h
     Source/Graph/GraphCompiler.cpp
+    Source/Graph/MixerBusBank.h
+    Source/Graph/MixerBusBank.cpp
     Source/Params/ParamTypes.h
     Source/Params/ParamId.cpp
     Source/Params/ParamStore.h
@@ -218,6 +220,7 @@ add_executable(AudioEngineTests
     Source/Channel/ChannelManager.cpp
     Source/Scheduler/DSPScheduler.cpp
     Source/Graph/GraphCompiler.cpp
+    Source/Graph/MixerBusBank.cpp
     Source/Params/ParamId.cpp
     Source/Params/ParamStore.cpp
     Source/Params/EngineParamRegistry.cpp
@@ -281,6 +284,7 @@ add_executable(ControlProtocolTests
     Source/Channel/ChannelManager.cpp
     Source/Scheduler/DSPScheduler.cpp
     Source/Graph/GraphCompiler.cpp
+    Source/Graph/MixerBusBank.cpp
     Source/Params/ParamId.cpp
     Source/Params/ParamStore.cpp
     Source/Params/EngineParamRegistry.cpp

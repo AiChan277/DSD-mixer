@@ -97,7 +97,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   go through it. Accept: every v1 control has an id; round-trip tests for id parsing.
 - [x] **M2-03 Aux sends with pan** (D2, BCAST 2). Pre/post sends with level and pan; v1 `route.pan` now
   works. Accept: pan law test; `route.pan` protocol test.
-- [ ] **M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes** (ARCH 5.1, BCAST 2). Default sizes from
+- [x] **M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes** (ARCH 5.1, BCAST 2). Default sizes from
   ARCH 5.1. Accept: tests per node; VCA scales member faders in dB.
 - [ ] **M2-05 Variable HPF** (D7, BCAST 4.1). Accept: responses within 0.1 dB of reference at 4 slopes x
   5 frequencies.

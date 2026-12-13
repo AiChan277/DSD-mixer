@@ -29,6 +29,7 @@ namespace dsd
     {
         uint64_t planVersion{0};
         bool pdcEnabled{true};
+        bool usesExtendedBuses{false};
         int maxPathLatencySamples{0};
 
         std::vector<PlannedNode> nodes;

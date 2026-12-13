@@ -10,6 +10,7 @@
 #include "Routing/AutoDucker.h"
 #include "Output/OutputManager.h"
 #include "Graph/GraphCompiler.h"
+#include "Graph/MixerBusBank.h"
 #include "Params/ParamStore.h"
 #include "Audio/WindowAudioCapture.h"
 #include "Audio/BlockTimingHistogram.h"
@@ -52,6 +53,9 @@ namespace dsd
         OutputManager& getOutputManager() noexcept { return outputManager; }
         const OutputManager& getOutputManager() const noexcept { return outputManager; }
 
+        MixerBusBank& getBusBank() noexcept { return busBank; }
+        const MixerBusBank& getBusBank() const noexcept { return busBank; }
+
         ParamStore& getParamStore() noexcept { return paramStore; }
         const ParamStore& getParamStore() const noexcept { return paramStore; }
 
@@ -78,6 +82,8 @@ namespace dsd
         // Signal graph compilation & RCU plan publishing (ARCH 5.2, RT-2)
         GraphCompileResult publishSignalGraph(const SignalGraph& graph);
         bool rebuildAndPublishMixerGraph();
+        void initializeV2Defaults();
+        bool isV2GraphActive() const noexcept { return v2GraphActive.load(std::memory_order_relaxed); }
         uint64_t getActivePlanVersion() const noexcept { return activePlanVersion.load(std::memory_order_acquire); }
         size_t getRetiredPlanCount() const { return planReclaimer.getRetiredCount(); }
 
@@ -125,7 +131,9 @@ namespace dsd
         RoutingEngine  routingEngine;
         AutoDucker     autoDucker;
         OutputManager  outputManager;
+        MixerBusBank   busBank;
         ParamStore     paramStore;
+        std::atomic<bool> v2GraphActive{false};
 
         EnginePerformanceStats perfStats;
         std::atomic<bool> pdcEnabled{false};

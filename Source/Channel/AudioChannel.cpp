@@ -415,10 +415,16 @@ namespace dsd
                                    numSamples);
 
         // 10. Post-fader Gain & Mute Processing (mute crossfaded over 3 ms, ARCH RT-3)
-        faderProcessor.setTargetGainDb(faderDb.load(std::memory_order_relaxed));
+        const float nominalFaderDb = faderDb.load(std::memory_order_relaxed);
+        const float vcaDb = vcaOffsetDb.load(std::memory_order_relaxed);
+        const float effectiveFaderDb = (nominalFaderDb <= MIN_FADER_DB + 0.01f)
+                                           ? MIN_FADER_DB
+                                           : std::clamp(nominalFaderDb + vcaDb, MIN_FADER_DB, MAX_FADER_DB + 24.0f);
+        faderProcessor.setTargetGainDb(effectiveFaderDb);
         faderProcessor.processBlock(channelBuffer.getArrayOfWritePointers(), 2, numSamples);
 
-        muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+        const bool effectiveMute = mute.load(std::memory_order_relaxed) || vcaMuted.load(std::memory_order_relaxed);
+        muteRamp.setTarget(effectiveMute ? 0.0f : 1.0f);
         if (muteRamp.isRamping())
         {
             float* l = channelBuffer.getWritePointer(0);

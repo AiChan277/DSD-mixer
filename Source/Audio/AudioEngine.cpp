@@ -13,6 +13,7 @@ namespace dsd
             ChannelManager* channelManager{nullptr};
             RoutingEngine* routingEngine{nullptr};
             OutputManager* outputManager{nullptr};
+            MixerBusBank* busBank{nullptr};
             const juce::AudioBuffer<float>* tempInputBuffer{nullptr};
             int numSamples{0};
             bool anySolo{false};
@@ -33,22 +34,59 @@ namespace dsd
                         ch->acquireSourceStage(*ctx->tempInputBuffer, ctx->numSamples);
                     break;
 
+                case NodeType::VCA:
+                    if (node.entityIndex == 0 && ctx->busBank != nullptr)
+                        ctx->busBank->applyVcaScalingToMembers(*ctx->channelManager);
+                    break;
+
                 case NodeType::Channel:
                     if (auto* ch = ctx->channelManager->getChannel(node.entityIndex))
                         ch->processChannelStage(ctx->numSamples);
                     break;
 
+                case NodeType::Group:
+                    if (ctx->busBank != nullptr)
+                        ctx->busBank->processGroupNode(node.entityIndex, *ctx->channelManager, ctx->numSamples);
+                    break;
+
+                case NodeType::Aux:
+                    if (ctx->busBank != nullptr)
+                        ctx->busBank->processAuxNode(node.entityIndex, *ctx->channelManager, ctx->numSamples);
+                    break;
+
+                case NodeType::Master:
+                    if (ctx->busBank != nullptr)
+                        ctx->busBank->processMasterNode(node.entityIndex, *ctx->channelManager, ctx->numSamples);
+                    break;
+
+                case NodeType::Matrix:
+                    if (ctx->busBank != nullptr)
+                        ctx->busBank->processMatrixNode(node.entityIndex, ctx->numSamples);
+                    break;
+
+                case NodeType::Monitor:
+                    if (ctx->busBank != nullptr)
+                        ctx->busBank->processMonitorNode(node.entityIndex, *ctx->channelManager, ctx->numSamples);
+                    break;
+
                 case NodeType::Output:
-                    ctx->routingEngine->routeChannelsToSingleOutput(
-                        *ctx->channelManager,
-                        *ctx->outputManager,
-                        node.entityIndex,
-                        ctx->anySolo,
-                        ctx->anyPfl,
-                        ctx->anyDirectMonitor,
-                        ctx->numSamples);
-                    if (auto* outBus = ctx->outputManager->getOutput(node.entityIndex))
-                        outBus->processBlock(ctx->numSamples);
+                    if (ctx->plan->usesExtendedBuses && ctx->busBank != nullptr)
+                    {
+                        ctx->busBank->routeV2ToOutputNode(node.entityIndex, *ctx->outputManager, ctx->numSamples);
+                    }
+                    else
+                    {
+                        ctx->routingEngine->routeChannelsToSingleOutput(
+                            *ctx->channelManager,
+                            *ctx->outputManager,
+                            node.entityIndex,
+                            ctx->anySolo,
+                            ctx->anyPfl,
+                            ctx->anyDirectMonitor,
+                            ctx->numSamples);
+                        if (auto* outBus = ctx->outputManager->getOutput(node.entityIndex))
+                            outBus->processBlock(ctx->numSamples);
+                    }
                     break;
 
                 default:
@@ -86,6 +124,7 @@ namespace dsd
 
         channelManager.prepare(currentSampleRate, currentBlockSize);
         routingEngine.prepare(currentSampleRate, currentBlockSize);
+        busBank.prepare(currentSampleRate, currentBlockSize);
         autoDucker.prepare(currentSampleRate);
         outputManager.prepare(currentSampleRate, currentBlockSize);
         dspScheduler.setSampleRate(currentSampleRate);
@@ -115,6 +154,7 @@ namespace dsd
     {
         channelManager.releaseResources();
         routingEngine.releaseResources();
+        busBank.releaseResources();
         outputManager.releaseResources();
 
         tempInputBuffer.setSize(0, 0);
@@ -175,7 +215,10 @@ namespace dsd
                         continue;
 
                     const NodeType firstType = plan->nodes[stage.plannedNodeIndices.front()].type;
-                    if (firstType == NodeType::Output && !autoDuckApplied)
+                    if (!autoDuckApplied
+                        && firstType != NodeType::Source
+                        && firstType != NodeType::VCA
+                        && firstType != NodeType::Channel)
                     {
                         autoDucker.process(channelManager, numSamples);
                         anySolo = channelManager.hasAnySoloChannel();
@@ -190,6 +233,7 @@ namespace dsd
                         &channelManager,
                         &routingEngine,
                         &outputManager,
+                        &busBank,
                         &tempInputBuffer,
                         numSamples,
                         anySolo,
@@ -327,8 +371,37 @@ namespace dsd
             if (const auto* ch = channelManager.getChannel(i))
                 latencies[static_cast<size_t>(i)] = ch->getPluginRack().getProcessingLatencySamples();
 
+        if (v2GraphActive.load(std::memory_order_relaxed))
+        {
+            V2ConsoleGraphConfig cfg;
+            cfg.numChannels = numCh;
+            cfg.numGroups = busBank.getNumGroups();
+            cfg.numAux = busBank.getNumAux();
+            cfg.numVcas = busBank.getNumVcas();
+            cfg.numMasters = busBank.getNumMasters();
+            cfg.numMatrices = busBank.getNumMatrices();
+            cfg.numMonitors = busBank.getNumMonitors();
+            cfg.numOutputs = numOut;
+            cfg.channelLatencies = std::move(latencies);
+            return publishSignalGraph(GraphCompiler::buildV2ConsoleGraph(cfg)).success;
+        }
+
         const auto graph = GraphCompiler::buildMixerGraph(numCh, numOut, latencies);
         return publishSignalGraph(graph).success;
+    }
+
+    void AudioEngine::initializeV2Defaults()
+    {
+        channelManager.initializeDefaultChannels(DEFAULT_CHANNELS_V2);
+        outputManager.initializeDefaultOutputs(DEFAULT_OUTPUTS_V2);
+        busBank.initializeSizes(DEFAULT_GROUPS_V2,
+                                DEFAULT_AUX_V2,
+                                DEFAULT_VCAS_V2,
+                                DEFAULT_MASTERS_V2,
+                                DEFAULT_MATRICES_V2,
+                                DEFAULT_MONITORS_V2);
+        v2GraphActive.store(true, std::memory_order_relaxed);
+        prepare(currentSampleRate, currentBlockSize, 2);
     }
 
     void AudioEngine::updateDelayCompensation(const ExecutionPlan* plan) noexcept

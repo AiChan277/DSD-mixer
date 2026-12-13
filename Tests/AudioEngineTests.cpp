@@ -4438,6 +4438,280 @@ void testAuxAndRouteSendPanLaw()
     std::cout << "[PASS] M2-03 Aux/route pre+post sends pan law and zipper-free sweep verified." << std::endl;
 }
 
+void testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor()
+{
+    std::cout << "[TEST] M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes and 2-hop PDC..." << std::endl;
+
+    // 1. Initialize full ARCH 5.1 default v2 topology on AudioEngine
+    dsd::AudioEngine engine;
+    engine.initializeV2Defaults();
+
+    auto& chMgr   = engine.getChannelManager();
+    auto& outMgr  = engine.getOutputManager();
+    auto& busBank = engine.getBusBank();
+    auto& params  = engine.getParamStore();
+
+    CHECK(engine.isV2GraphActive());
+    CHECK(chMgr.getNumChannels() == 32);
+    CHECK(busBank.getNumGroups() == 4);
+    CHECK(busBank.getNumAux() == 8);
+    CHECK(busBank.getNumVcas() == 4);
+    CHECK(busBank.getNumMasters() == 1);
+    CHECK(busBank.getNumMatrices() == 8);
+    CHECK(busBank.getNumMonitors() == 1);
+    CHECK(outMgr.getNumOutputs() == 8);
+
+    CHECK(params.findIndex("ch.32.fader").has_value());
+    CHECK(params.findIndex("grp.4.fader").has_value());
+    CHECK(params.findIndex("aux.8.fader").has_value());
+    CHECK(params.findIndex("vca.4.fader").has_value());
+    CHECK(params.findIndex("master.fader").has_value());
+    CHECK(params.findIndex("mtx.8.fader").has_value());
+    CHECK(params.findIndex("mon.level").has_value());
+    CHECK(params.findIndex("out.8.fader").has_value());
+
+    // Verify compiled plan includes VCA, Group, Aux, Master, Matrix, Monitor, Output stages
+    bool seenVca = false, seenGrp = false, seenAux = false, seenMst = false, seenMtx = false, seenMon = false;
+    engine.withActiveExecutionPlan([&](const dsd::ExecutionPlan* plan)
+    {
+        CHECK(plan != nullptr);
+        CHECK(plan->usesExtendedBuses);
+        for (const auto& n : plan->nodes)
+        {
+            if (n.type == dsd::NodeType::VCA)     seenVca = true;
+            if (n.type == dsd::NodeType::Group)   seenGrp = true;
+            if (n.type == dsd::NodeType::Aux)     seenAux = true;
+            if (n.type == dsd::NodeType::Master)  seenMst = true;
+            if (n.type == dsd::NodeType::Matrix)  seenMtx = true;
+            if (n.type == dsd::NodeType::Monitor) seenMon = true;
+        }
+    });
+    CHECK(seenVca && seenGrp && seenAux && seenMst && seenMtx && seenMon);
+
+    auto setParam = [&](const std::string& id, float v)
+    {
+        const auto idx = params.findIndex(id);
+        CHECK(idx.has_value());
+        CHECK(params.setFloat(*idx, v, dsd::ParamWriteSource::Network));
+    };
+
+    auto sine0 = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.25f);
+    sine0->setEnabled(true);
+    chMgr.getChannel(0)->setInputSource(std::move(sine0));
+
+    auto sine1 = std::make_unique<dsd::SineGeneratorSource>(1500.0f, 0.25f);
+    sine1->setEnabled(true);
+    chMgr.getChannel(1)->setInputSource(std::move(sine1));
+
+    // Route CH 0 & CH 1 exclusively through Group 0 -> Master 0 -> Matrix 0 -> Out 0
+    busBank.setChannelMasterAssign(0, false);
+    busBank.setChannelMasterAssign(1, false);
+    busBank.setChannelGroupAssign(0, 0, true);
+    busBank.setChannelGroupAssign(1, 0, true);
+    busBank.setGroupMasterAssign(0, true);
+
+    juce::AudioBuffer<float> hwOut(8, 128);
+    auto runBlocks = [&](int nBlocks)
+    {
+        juce::AudioIODeviceCallbackContext ctx{};
+        for (int b = 0; b < nBlocks; ++b)
+        {
+            hwOut.clear();
+            float* ptrs[8];
+            for (int c = 0; c < 8; ++c) ptrs[c] = hwOut.getWritePointer(c);
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, ptrs, 8, 128, ctx);
+        }
+    };
+
+    // 2. Group summing, fader & mute
+    // Note: AudioChannel post-fader applies constant-power center pan (0.70710678x = -3.01 dB).
+    constexpr float kPostCenterPeak = 0.25f * 0.70710678f;
+    runBlocks(10);
+    const float grpSumPeak = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(grpSumPeak > 0.28f && grpSumPeak < 0.38f);
+    CHECK(std::abs(busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128) - grpSumPeak) < 1.0e-4f);
+    CHECK(std::abs(outMgr.getOutput(0)->getBuffer().getMagnitude(0, 0, 128) - grpSumPeak) < 1.0e-4f);
+
+    setParam("grp.1.fader", -6.0f);
+    runBlocks(10);
+    const float grpHalfPeak = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(grpHalfPeak < grpSumPeak * 0.6f && grpHalfPeak > grpSumPeak * 0.4f);
+
+    setParam("grp.1.mute", 1.0f);
+    runBlocks(8);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+    CHECK(busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    setParam("grp.1.mute", 0.0f);
+    setParam("grp.1.fader", 0.0f);
+
+    // 3. VCA fader & mute (does not move member nominal fader; respects -inf silence)
+    busBank.setChannelGroupAssign(1, 0, false); // isolate CH 0 on Group 0 for clean ratio check
+    setParam("ch.1.fader", -6.0f);
+    busBank.getVca(0)->setChannelMember(0, true);
+    setParam("vca.1.fader", -6.0f);
+    runBlocks(10);
+    const float vcaMinus12 = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(std::abs(chMgr.getChannel(0)->getFaderDb() - (-6.0f)) < 1.0e-5f);
+    CHECK(std::abs(vcaMinus12 - kPostCenterPeak * std::pow(10.0f, -12.0f / 20.0f)) < 0.006f);
+
+    setParam("vca.1.fader", 6.0f);
+    runBlocks(10);
+    const float vcaZero = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(std::abs(chMgr.getChannel(0)->getFaderDb() - (-6.0f)) < 1.0e-5f);
+    CHECK(std::abs(vcaZero - kPostCenterPeak) < 0.01f);
+
+    // -inf channel stays silent even when VCA boosts +12 dB
+    setParam("ch.1.fader", dsd::MIN_FADER_DB);
+    setParam("vca.1.fader", 12.0f);
+    runBlocks(10);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    // Restore CH 0 to 0 dB, VCA 0 to 0 dB, test VCA mute
+    setParam("ch.1.fader", 0.0f);
+    setParam("vca.1.fader", 0.0f);
+    runBlocks(8);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) > 0.15f);
+    setParam("vca.1.mute", 1.0f);
+    runBlocks(8);
+    CHECK(busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+    setParam("vca.1.mute", 0.0f);
+
+    // Group VCA assignment via VCA 1
+    busBank.getVca(1)->setGroupMember(0, true);
+    setParam("vca.2.fader", -6.0f);
+    runBlocks(10);
+    const float grpVcaPeak = busBank.getGroup(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(std::abs(grpVcaPeak - kPostCenterPeak * std::pow(10.0f, -6.0f / 20.0f)) < 0.008f);
+    busBank.getVca(1)->setGroupMember(0, false);
+    setParam("vca.2.fader", 0.0f);
+
+    // 4. Aux PRE & POST sends with stereo pan
+    setParam("ch.1.fader", -6.0f); // -6 dB post-fader, 0 dB pre-fader (PRE also bypasses pan)
+    auto* aux0Cell = busBank.getChannelAuxSend(0, 0);
+    aux0Cell->enabled.store(true, std::memory_order_relaxed);
+    aux0Cell->preFader.store(true, std::memory_order_relaxed);
+    aux0Cell->sendGainDb.store(0.0f, std::memory_order_relaxed);
+    aux0Cell->sendPan.store(-1.0f, std::memory_order_relaxed);
+
+    auto* aux1Cell = busBank.getChannelAuxSend(0, 1);
+    aux1Cell->enabled.store(true, std::memory_order_relaxed);
+    aux1Cell->preFader.store(false, std::memory_order_relaxed);
+    aux1Cell->sendGainDb.store(0.0f, std::memory_order_relaxed);
+    aux1Cell->sendPan.store(1.0f, std::memory_order_relaxed);
+
+    runBlocks(10);
+    const float aux0L = busBank.getAux(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float aux0R = busBank.getAux(0)->getBuffer().getMagnitude(1, 0, 128);
+    const float aux1L = busBank.getAux(1)->getBuffer().getMagnitude(0, 0, 128);
+    const float aux1R = busBank.getAux(1)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(aux0L - 0.25f) < 0.015f);
+    CHECK(aux0R < 1.0e-5f);
+    CHECK(aux1L < 1.0e-5f);
+    CHECK(std::abs(aux1R - kPostCenterPeak * std::pow(10.0f, -6.0f / 20.0f)) < 0.008f);
+
+    // 5. Master true-peak limiter enforcement
+    setParam("ch.1.fader", 12.0f); // ~1.0 peak into Group -> Master (+12 dB = 4.0 linear pre-limiter)
+    setParam("master.fader", 12.0f);
+    setParam("master.limiter.enabled", 1.0f);
+    setParam("master.limiter.ceiling", -1.0f);
+    runBlocks(12);
+    const float limitedMaster = busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128);
+    CHECK(limitedMaster <= std::pow(10.0f, -1.0f / 20.0f) + 0.01f);
+    CHECK(limitedMaster > 0.5f);
+
+    setParam("master.limiter.enabled", 0.0f);
+    setParam("master.fader", 0.0f);
+    setParam("ch.1.fader", 0.0f);
+
+    // 6. Matrix independent mix: Aux 0 -> Matrix 1 -> Out 2 (Master -> Matrix 1 disabled)
+    busBank.getMasterMatrixSend(1)->enabled.store(false, std::memory_order_relaxed);
+    auto* auxToMtx1 = busBank.getAuxMatrixSend(0, 1);
+    auxToMtx1->enabled.store(true, std::memory_order_relaxed);
+    auxToMtx1->sendGainDb.store(0.0f, std::memory_order_relaxed);
+    auxToMtx1->sendPan.store(0.0f, std::memory_order_relaxed);
+    busBank.setMatrixOutputIndex(1, 2);
+
+    runBlocks(10);
+    const float mtx1L = busBank.getMatrix(1)->getBuffer().getMagnitude(0, 0, 128);
+    const float out2L = outMgr.getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float out2R = outMgr.getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(mtx1L - 0.25f) < 0.02f);
+    CHECK(std::abs(out2L - mtx1L) < 1.0e-4f);
+    CHECK(out2R < 1.0e-5f); // Aux 0 is hard left
+
+    // 7. Monitor bus source select, Dim, Mono, Phase check, Mute, and additive PFL
+    setParam("mon.source_kind", 1.0f); // Matrix
+    setParam("mon.source_index", 1.0f);
+    runBlocks(10);
+    const float monMtxL = busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float monMtxR = busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(monMtxL - 0.25f) < 0.02f);
+    CHECK(monMtxR < 1.0e-5f);
+
+    // Mono on L-only signal sums (L+R)*0.5 -> L == R == 0.125
+    setParam("mon.mono", 1.0f);
+    runBlocks(10);
+    const float monoL = busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float monoR = busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(monoL - 0.125f) < 0.015f);
+    CHECK(std::abs(monoL - monoR) < 1.0e-4f);
+
+    // Phase check inverts right relative to left
+    setParam("mon.phase_check", 1.0f);
+    runBlocks(10);
+    const float* pL = busBank.getMonitor(0)->getBuffer().getReadPointer(0);
+    const float* pR = busBank.getMonitor(0)->getBuffer().getReadPointer(1);
+    float maxSumAbs = 0.0f;
+    for (int s = 0; s < 128; ++s)
+        maxSumAbs = std::max(maxSumAbs, std::abs(pL[s] + pR[s]));
+    CHECK(maxSumAbs < 1.0e-4f);
+
+    setParam("mon.phase_check", 0.0f);
+    setParam("mon.mono", 0.0f);
+    setParam("mon.dim", 1.0f); // -20 dB default = 0.1x
+    runBlocks(10);
+    CHECK(std::abs(busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128) - 0.025f) < 0.005f);
+
+    // PFL from CH 1 adds cleanly into Monitor even when CH 1 is not in Matrix 1, without altering Master
+    setParam("mon.dim", 0.0f);
+    setParam("mon.mute", 1.0f);
+    runBlocks(8);
+    CHECK(busBank.getMonitor(0)->getBuffer().getMagnitude(0, 0, 128) < 1.0e-5f);
+
+    setParam("mon.mute", 0.0f);
+    setParam("ch.2.pfl", 1.0f); // 1500 Hz 0.25 on R & L of PFL -> now Monitor R has PFL 1500 Hz while Master untouched
+    const float masterBeforePfl = busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128);
+    runBlocks(10);
+    CHECK(busBank.getMonitor(0)->getBuffer().getMagnitude(1, 0, 128) > 0.20f);
+    CHECK(std::abs(busBank.getMaster(0)->getBuffer().getMagnitude(0, 0, 128) - masterBeforePfl) < 1.0e-4f);
+
+    // 8. 2-hop multi-node PDC calculation: Ch0 (50) -> Group 0 (100) -> Master vs Ch1 (20) -> Master
+    dsd::SignalGraph pdcGraph;
+    pdcGraph.addNode({ 1u,  dsd::NodeType::Source,  0, 2, 0,   "Src0" });
+    pdcGraph.addNode({ 2u,  dsd::NodeType::Source,  1, 2, 0,   "Src1" });
+    pdcGraph.addNode({ 10u, dsd::NodeType::Channel, 0, 2, 50,  "Ch0" });
+    pdcGraph.addNode({ 11u, dsd::NodeType::Channel, 1, 2, 20,  "Ch1" });
+    pdcGraph.addNode({ 20u, dsd::NodeType::Group,   0, 2, 100, "Grp0" });
+    pdcGraph.addNode({ 30u, dsd::NodeType::Master,  0, 2, 0,   "Mst0" });
+    pdcGraph.addNode({ 40u, dsd::NodeType::Output,  0, 2, 0,   "Out0" });
+    pdcGraph.addEdge(1u,  10u);
+    pdcGraph.addEdge(2u,  11u);
+    pdcGraph.addEdge(10u, 20u);
+    pdcGraph.addEdge(20u, 30u);
+    pdcGraph.addEdge(11u, 30u);
+    pdcGraph.addEdge(30u, 40u);
+
+    const auto pdcRes = dsd::GraphCompiler::compile(pdcGraph, true, 1);
+    CHECK(pdcRes.success && pdcRes.plan != nullptr);
+    CHECK(pdcRes.plan->channelPdcDelaySamples.size() >= 2);
+    CHECK(pdcRes.plan->channelPdcDelaySamples[0] == 0);
+    CHECK(pdcRes.plan->channelPdcDelaySamples[1] == 130);
+    CHECK(pdcRes.plan->maxPathLatencySamples == 150);
+
+    std::cout << "[PASS] M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes and 2-hop PDC verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -4498,6 +4772,7 @@ int main()
     testM201V12FixtureRenderThroughGraphMatchesWithin1e6();
     testParamStoreIdsTaperListenersAndBuiltIns();
     testAuxAndRouteSendPanLaw();
+    testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

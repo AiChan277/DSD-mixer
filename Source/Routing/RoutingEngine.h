@@ -59,6 +59,14 @@ namespace dsd
             return nullptr;
         }
 
+        const RouteMatrixCell* getRouteCellPtr(int channelIdx, int outputIdx) const noexcept
+        {
+            if (channelIdx >= 0 && channelIdx < NUM_CHANNELS_LEVEL1 &&
+                outputIdx >= 0 && outputIdx < NUM_OUTPUT_BUSES_LEVEL1)
+                return &matrix[channelIdx][outputIdx];
+            return nullptr;
+        }
+
     private:
         RouteMatrixCell matrix[NUM_CHANNELS_LEVEL1][NUM_OUTPUT_BUSES_LEVEL1];
 
