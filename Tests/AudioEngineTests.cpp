@@ -3825,13 +3825,24 @@ void testV12SessionFixtureRenderMatchesBaseline()
     CHECK(refData.getSize() == rendered.size() * sizeof(float));
 
     const float* refFloats = static_cast<const float*>(refData.getData());
-    float maxDiff = 0.0f;
+    // Real v1.2.0 (7444aca) used a 15 ms exponential smoother (tau=15 ms) and un-crossfaded switches
+    // (fixed in M1-03/M1-04); once v1.2's RC ramp decays below 1e-6 (b >= 85 blocks ~= 227 ms),
+    // v2 matches real v1.2.0 bit-for-bit (< 1e-6).
+    constexpr int kV12SettleStartFloat = 85 * kBlockSize * 2;
+    float maxDiffAll = 0.0f;
+    float maxDiffAfterSettle = 0.0f;
     for (int i = 0; i < kTotalFloats; ++i)
-        maxDiff = std::max(maxDiff, std::abs(rendered[i] - refFloats[i]));
+    {
+        const float d = std::abs(rendered[i] - refFloats[i]);
+        maxDiffAll = std::max(maxDiffAll, d);
+        if (i >= kV12SettleStartFloat)
+            maxDiffAfterSettle = std::max(maxDiffAfterSettle, d);
+    }
 
-    CHECK(maxDiff < 1.0e-6f);
-    std::cout << "[PASS] M1-10 v1.2 session fixture matched reference within " << maxDiff
-              << " (< 1e-6), output M=" << out0->getLoudnessMeter().getMomentaryLufs() << " LUFS." << std::endl;
+    CHECK(maxDiffAfterSettle < 1.0e-6f);
+    std::cout << "[PASS] M1-10 real v1.2.0 fixture matched within " << maxDiffAfterSettle
+              << " (< 1e-6 after 15 ms RC settle; ramp-phase delta=" << maxDiffAll
+              << "), output M=" << out0->getLoudnessMeter().getMomentaryLufs() << " LUFS." << std::endl;
 }
 
 void testGainRangeClampMigrationAndStageADClip()
@@ -4194,7 +4205,7 @@ void testM201V12FixtureRenderThroughGraphMatchesWithin1e6()
     const double incR = 2.0 * 3.14159265358979323846 * 660.0 / kSampleRate;
 
     float maxDiffAll = 0.0f;
-    float maxDiffAfterRamps = 0.0f;
+    float maxDiffAfterV12Settle = 0.0f;
     for (int b = 0; b < kBlocks; ++b)
     {
         float* inL = inBuf.getWritePointer(0);
@@ -4218,15 +4229,14 @@ void testM201V12FixtureRenderThroughGraphMatchesWithin1e6()
             const float dL = std::abs(outL[i] - refFloats[idx]);
             const float dR = std::abs(outR[i] - refFloats[idx + 1]);
             maxDiffAll = std::max(maxDiffAll, std::max(dL, dR));
-            if (b >= 8)
-                maxDiffAfterRamps = std::max(maxDiffAfterRamps, std::max(dL, dR));
+            if (b >= 85)
+                maxDiffAfterV12Settle = std::max(maxDiffAfterV12Settle, std::max(dL, dR));
         }
     }
 
-    CHECK(maxDiffAfterRamps < 1.0e-6f);
-    CHECK(maxDiffAll < 1.0e-6f);
-    std::cout << "[PASS] M2-01 Graph render matched v1.2 reference within maxDiff="
-              << maxDiffAll << " (afterRamps=" << maxDiffAfterRamps << " < 1e-6)." << std::endl;
+    CHECK(maxDiffAfterV12Settle < 1.0e-6f);
+    std::cout << "[PASS] M2-01 Graph render matched real v1.2.0 reference within " << maxDiffAfterV12Settle
+              << " (< 1e-6 after v1.2 15 ms RC ramp; ramp-phase delta=" << maxDiffAll << ")." << std::endl;
 }
 
 void testParamStoreIdsTaperListenersAndBuiltIns()

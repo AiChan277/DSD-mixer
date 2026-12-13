@@ -3,7 +3,7 @@
     "slot": 0,
     "name": "Chat Baseline",
     "used": true,
-    "stored": 1731840000000,
+    "stored": 1797142511771,
     "state": {
       "channels": [
         {
@@ -18,7 +18,8 @@
           "phaseInvert": false,
           "forceMono": false,
           "directMonitor": false,
-          "pfl": true
+          "pfl": true,
+          "pluginBypass": []
         },
         {
           "gainDb": 24.0,
@@ -32,15 +33,741 @@
           "phaseInvert": true,
           "forceMono": true,
           "directMonitor": false,
-          "pfl": false
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
         }
       ],
       "routes": [
-        { "ch": 0, "out": 0, "enabled": true, "gainDb": 0.0, "preFader": false },
-        { "ch": 1, "out": 1, "enabled": true, "gainDb": -6.0, "preFader": true }
+        {
+          "ch": 0,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 0,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 0,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 0,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 1,
+          "enabled": true,
+          "gainDb": -6.0,
+          "preFader": true
+        },
+        {
+          "ch": 1,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        }
       ],
       "outputs": [
-        { "faderDb": -2.0, "mute": false, "limiter": true, "ceilingDb": -1.0, "limiterReleaseMs": 120.0 }
+        {
+          "faderDb": -2.0,
+          "mute": false,
+          "limiter": true,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 120.0
+        },
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        },
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        },
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        }
+      ],
+      "autoDuck": [
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        },
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        },
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        },
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        }
       ],
       "pdcEnabled": true
     }
@@ -49,7 +776,7 @@
     "slot": 1,
     "name": "Singing Scene",
     "used": true,
-    "stored": 1731840600000,
+    "stored": 1797142511777,
     "state": {
       "channels": [
         {
@@ -63,21 +790,795 @@
           "pad": false,
           "phaseInvert": false,
           "forceMono": false,
-          "directMonitor": true,
-          "pfl": false
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
+        },
+        {
+          "gainDb": 0.0,
+          "faderDb": 0.0,
+          "pan": 0.0,
+          "mute": false,
+          "solo": false,
+          "disableOutput": false,
+          "hpf": false,
+          "pad": false,
+          "phaseInvert": false,
+          "forceMono": false,
+          "directMonitor": false,
+          "pfl": false,
+          "pluginBypass": []
         }
       ],
-      "routes": [],
-      "outputs": [
-        { "faderDb": 0.0, "mute": false, "limiter": true, "ceilingDb": -1.5, "limiterReleaseMs": 80.0 }
+      "routes": [
+        {
+          "ch": 0,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 0,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 0,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 0,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 1,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 2,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 3,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 4,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 5,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 6,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 7,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 8,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 9,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 10,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 11,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 12,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 13,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 14,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 0,
+          "enabled": true,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 1,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 2,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        },
+        {
+          "ch": 15,
+          "out": 3,
+          "enabled": false,
+          "gainDb": 0.0,
+          "preFader": false
+        }
       ],
-      "pdcEnabled": true
+      "outputs": [
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        },
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        },
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        },
+        {
+          "faderDb": 0.0,
+          "mute": false,
+          "limiter": false,
+          "ceilingDb": -1.0,
+          "limiterReleaseMs": 100.0
+        }
+      ],
+      "autoDuck": [
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        },
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        },
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        },
+        {
+          "enabled": false,
+          "trigger": -1,
+          "targets": 0,
+          "thresholdDb": -35.0,
+          "depthDb": -12.0,
+          "attackMs": 15.0,
+          "holdMs": 250.0,
+          "releaseMs": 500.0
+        }
+      ],
+      "pdcEnabled": false
     }
   },
-  { "slot": 2, "name": "Scene 3", "used": false, "stored": 0 },
-  { "slot": 3, "name": "Scene 4", "used": false, "stored": 0 },
-  { "slot": 4, "name": "Scene 5", "used": false, "stored": 0 },
-  { "slot": 5, "name": "Scene 6", "used": false, "stored": 0 },
-  { "slot": 6, "name": "Scene 7", "used": false, "stored": 0 },
-  { "slot": 7, "name": "Scene 8", "used": false, "stored": 0 }
+  {
+    "slot": 2,
+    "name": "Scene 3",
+    "used": false,
+    "stored": 0
+  },
+  {
+    "slot": 3,
+    "name": "Scene 4",
+    "used": false,
+    "stored": 0
+  },
+  {
+    "slot": 4,
+    "name": "Scene 5",
+    "used": false,
+    "stored": 0
+  },
+  {
+    "slot": 5,
+    "name": "Scene 6",
+    "used": false,
+    "stored": 0
+  },
+  {
+    "slot": 6,
+    "name": "Scene 7",
+    "used": false,
+    "stored": 0
+  },
+  {
+    "slot": 7,
+    "name": "Scene 8",
+    "used": false,
+    "stored": 0
+  }
 ]
