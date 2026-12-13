@@ -1,5 +1,6 @@
 #include "Application/DSDApplication.h"
 #include "Application/CrashReporter.h"
+#include "Application/UiSupervisor.h"
 #include "Audio/LoopbackLatencyMeasurer.h"
 #include "Audio/MultiDeviceManager.h"
 #include "Plugin/PluginManager.h"
@@ -67,8 +68,12 @@ namespace dsd
         const juce::String oscPortArg     = extractArgValue(args, "--osc-port=");
         const juce::String bindArg        = extractArgValue(args, "--bind=");
         const juce::String pinArg         = extractArgValue(args, "--pin=");
-        const juce::String localPipeArg   = extractArgValue(args, "--local-pipe=");
+        const juce::String localPipeArg    = extractArgValue(args, "--local-pipe=");
         const juce::String telemetryShmArg = extractArgValue(args, "--telemetry-shm=");
+        const bool forceLegacyJuceUi       = args.contains("--ui=juce");
+        const juce::String uiExeArg        = extractArgValue(args, "--ui-exe=");
+        const juce::String uiArgsArg       = extractArgValue(args, "--ui-args=");
+        const bool startUiAutoFlag         = args.contains("--start-ui");
 
         if (intervalArg.isNotEmpty())
             autosaveIntervalMs = juce::jmax(100, intervalArg.getIntValue());
@@ -182,6 +187,7 @@ namespace dsd
         }
 
         // 7b. Start Local UI link + shared-memory telemetry publisher (ARCH 12.2, CTRL 4.7)
+        std::string effectivePipeName;
         if (!isSnapshotMode)
         {
             std::string pipeOverride = localPipeArg.trim().toStdString();
@@ -198,26 +204,79 @@ namespace dsd
             {
                 if (auto* localLink = controlServer->getLocalLinkServer())
                 {
+                    effectivePipeName = localLink->getPipeName();
                     localLink->setQuitCallback([]() {
                         juce::MessageManager::callAsync([]() {
                             if (auto* app = juce::JUCEApplicationBase::getInstance())
                                 app->systemRequestedQuit();
                         });
                     });
+
+                    auto aliveToken = appAlive;
+                    localLink->setProtocolMismatchCallback([this, aliveToken](int ver, const std::string& proto) {
+                        juce::MessageManager::callAsync([this, aliveToken, ver, proto]() {
+                            if (!aliveToken->load(std::memory_order_acquire))
+                                return;
+                            if (uiSupervisor != nullptr)
+                                uiSupervisor->notifyProtocolVersionMismatch(ver, proto);
+                            if (systemTray != nullptr)
+                                systemTray->refreshStatusFromSupervisor();
+                        });
+                    });
                 }
             }
         }
 
-        // 8. Create Main GUI Window (deferred in --remote-only until tray "Open UI")
-        if (!remoteOnlyModeActive)
+        // 8. Configure UI supervisor and create either supervised Rust UI or legacy JUCE window (ARCH 12.3/12.4)
+        const juce::File uiExeFile = uiExeArg.isNotEmpty()
+            ? juce::File(uiExeArg)
+            : UiSupervisor::resolveDefaultUiExecutable();
+        const bool rustUiAvailable = uiExeFile.existsAsFile();
+        const bool launchRustUiNow = !isSnapshotMode
+            && !forceLegacyJuceUi
+            && !remoteOnlyModeActive
+            && rustUiAvailable
+            && (settings.getStartUi() || startUiAutoFlag);
+
+        if (!isSnapshotMode && !forceLegacyJuceUi)
+        {
+            uiSupervisor = std::make_unique<UiSupervisor>();
+            UiSupervisorConfig supCfg;
+            supCfg.uiExecutable = uiExeFile;
+            if (!effectivePipeName.empty())
+                supCfg.extraArgs.add("--pipe=" + juce::String(effectivePipeName));
+            if (uiArgsArg.isNotEmpty())
+                supCfg.extraArgs.addTokens(uiArgsArg, true);
+            uiSupervisor->configure(supCfg);
+
+            auto aliveToken = appAlive;
+            uiSupervisor->setEventCallback([](const UiSupervisorEvent& ev) {
+                juce::Logger::writeToLog("[UiSupervisor] " + juce::String(ev.kind) + ": " + juce::String(ev.message));
+            });
+            uiSupervisor->setStateCallback([this, aliveToken](UiSupervisor::State) {
+                juce::MessageManager::callAsync([this, aliveToken]() {
+                    if (!aliveToken->load(std::memory_order_acquire))
+                        return;
+                    if (systemTray != nullptr)
+                        systemTray->refreshStatusFromSupervisor();
+                });
+            });
+
+            if (launchRustUiNow || (rustUiAvailable && remoteOnlyModeActive))
+                uiSupervisor->start(launchRustUiNow);
+        }
+
+        if (!remoteOnlyModeActive && !launchRustUiNow)
             ensureMainWindowCreated();
 
-        // 9. Initialize System Tray Integration (belongs to engine process; offers "Open UI" in --remote-only)
+        // 9. Initialize System Tray Integration (belongs to engine process; offers "Open UI", "Restart UI")
         systemTray = std::make_unique<DSDSystemTray>(
             controlServer.get(),
             [this]() -> MainWindow* { return mainWindow.get(); },
             [this]() -> MainWindow* { return ensureMainWindowCreated(); },
             remoteOnlyModeActive);
+        if (uiSupervisor != nullptr)
+            systemTray->setUiSupervisor(uiSupervisor.get());
 
         // 9b. Autosave + crash recovery setup (ARCHIVE section 10, skipped in --snapshot and pure --isolated)
         if (!isSnapshotMode && (!isolatedModeActive || autosaveDirArg.isNotEmpty()))
@@ -357,6 +416,12 @@ namespace dsd
         {
             autosaveManager->markCleanShutdown();
             autosaveManager.reset();
+        }
+
+        if (uiSupervisor != nullptr)
+        {
+            uiSupervisor->stop();
+            uiSupervisor.reset();
         }
 
         systemTray.reset();

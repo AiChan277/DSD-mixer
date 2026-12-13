@@ -1,5 +1,6 @@
 #include "UI/DSDSystemTray.h"
 #include "UI/MainWindow.h"
+#include "Application/UiSupervisor.h"
 #include "Control/ControlServer.h"
 #include "Session/AppSettings.h"
 #include <BinaryData.h>
@@ -38,8 +39,48 @@ namespace dsd
     {
     }
 
+    void DSDSystemTray::setUiSupervisor(UiSupervisor* supervisor)
+    {
+        uiSupervisorRef = supervisor;
+        refreshStatusFromSupervisor();
+    }
+
+    void DSDSystemTray::refreshStatusFromSupervisor()
+    {
+        if (uiSupervisorRef == nullptr)
+        {
+            setIconTooltip(remoteOnlyMode
+                ? "DSD Mixer - Remote-Only Engine"
+                : "DSD Mixer - Digital Audio Mixing Engine");
+            return;
+        }
+
+        switch (uiSupervisorRef->getState())
+        {
+            case UiSupervisor::State::VersionMismatch:
+                setIconTooltip("DSD Mixer - UI version mismatch");
+                break;
+            case UiSupervisor::State::RemoteOnlyFallback:
+                setIconTooltip("DSD Mixer - Remote-Only Engine (UI fallback)");
+                break;
+            case UiSupervisor::State::BackoffWaiting:
+                setIconTooltip("DSD Mixer - Restarting UI...");
+                break;
+            default:
+                setIconTooltip(remoteOnlyMode
+                    ? "DSD Mixer - Remote-Only Engine"
+                    : "DSD Mixer - Digital Audio Mixing Engine");
+                break;
+        }
+    }
+
     void DSDSystemTray::mouseDoubleClick(const juce::MouseEvent& /*e*/)
     {
+        if (uiSupervisorRef != nullptr && uiSupervisorRef->isSupervisingRustUi())
+        {
+            uiSupervisorRef->requestOpenUi();
+            return;
+        }
         if (openOrCreateWindowFn_)
         {
             if (auto* w = openOrCreateWindowFn_())
@@ -64,9 +105,17 @@ namespace dsd
 
         auto* win = getWindowFn_ ? getWindowFn_() : nullptr;
         const bool isWindowVisible = (win != nullptr && win->isVisible());
-        menu.addItem(1, isWindowVisible ? "Hide DSD Mixer" : "Open UI");
+        const bool supervisingRust = (uiSupervisorRef != nullptr && uiSupervisorRef->isSupervisingRustUi());
+        const auto supState = supervisingRust ? uiSupervisorRef->getState() : UiSupervisor::State::Stopped;
+        const bool fallbackRemoteOnly = (supState == UiSupervisor::State::RemoteOnlyFallback);
 
-        if (remoteOnlyMode && win == nullptr)
+        menu.addItem(1, isWindowVisible ? "Hide DSD Mixer" : "Open UI");
+        if (supervisingRust)
+            menu.addItem(10, "Restart UI");
+
+        if (supState == UiSupervisor::State::VersionMismatch)
+            menu.addItem(102, "UI version mismatch", false, false);
+        else if ((remoteOnlyMode || fallbackRemoteOnly) && win == nullptr)
             menu.addItem(101, "Mode: Remote-Only Engine", false, false);
 
         menu.addSeparator();
@@ -85,6 +134,14 @@ namespace dsd
                 statusStr += "Stopped";
 
             menu.addItem(100, statusStr, false, false);
+            if (isRunning && (remoteOnlyMode || fallbackRemoteOnly))
+            {
+                const auto scheme = controlServerRef->isTlsEnabled() ? "https://" : "http://";
+                auto host = juce::String(controlServerRef->getBoundHost());
+                if (host.isEmpty() || host == "0.0.0.0")
+                    host = "127.0.0.1";
+                menu.addItem(103, "Web Client: " + juce::String(scheme) + host + ":" + juce::String(port), false, false);
+            }
 
             if (isRunning)
                 menu.addItem(2, "Stop Remote Server");
@@ -112,6 +169,13 @@ namespace dsd
             {
                 if (result == 1)
                 {
+                    if (uiSupervisorRef != nullptr && uiSupervisorRef->isSupervisingRustUi()
+                        && (getWindowFn_ == nullptr || getWindowFn_() == nullptr))
+                    {
+                        uiSupervisorRef->requestOpenUi();
+                        refreshStatusFromSupervisor();
+                        return;
+                    }
                     auto* win = getWindowFn_ ? getWindowFn_() : nullptr;
                     if (win == nullptr)
                     {
@@ -130,6 +194,14 @@ namespace dsd
                         win->setVisible(!vis);
                         if (!vis)
                             win->toFront(true);
+                    }
+                }
+                else if (result == 10)
+                {
+                    if (uiSupervisorRef != nullptr)
+                    {
+                        uiSupervisorRef->requestRestartUi();
+                        refreshStatusFromSupervisor();
                     }
                 }
                 else if (result == 2)

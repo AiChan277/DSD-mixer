@@ -45,6 +45,7 @@
 #include "Control/OscServer.h"
 #include "Control/ControlServer.h"
 #include "Audio/MultiDeviceManager.h"
+#include "Application/UiSupervisor.h"
 #include "Control/TelemetryShmLayout.h"
 #include "Control/TelemetryShmWriter.h"
 #include "Control/LocalLinkServer.h"
@@ -62,6 +63,8 @@
  #define NOMINMAX
 #endif
 #include <windows.h>
+#include <mmsystem.h>
+#include <avrt.h>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
@@ -4993,6 +4996,402 @@ static void testLocalLinkAndTelemetryShmM503()
     std::cout << "[PASS] M5-03 Local link + Telemetry SHM passed." << std::endl;
 }
 
+#ifdef _WIN32
+namespace
+{
+    juce::File findUiExeForSupervisorTest()
+    {
+        auto dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        for (int depth = 0; depth < 6; ++depth)
+        {
+            const auto candidate = dir.getChildFile("ui").getChildFile("target").getChildFile("release").getChildFile("dsd-mixer-ui.exe");
+            if (candidate.existsAsFile())
+                return candidate;
+            const auto sibling = dir.getChildFile("dsd-mixer-ui.exe");
+            if (sibling.existsAsFile())
+                return sibling;
+            dir = dir.getParentDirectory();
+        }
+        return {};
+    }
+
+    bool terminateProcessByPid(uint32_t pid)
+    {
+        if (pid == 0)
+            return false;
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (h == nullptr)
+            return false;
+        const BOOL ok = TerminateProcess(h, 1);
+        WaitForSingleObject(h, 2000);
+        CloseHandle(h);
+        return ok != FALSE;
+    }
+
+    struct ScopedTempDirCleanup
+    {
+        juce::File dir;
+        ~ScopedTempDirCleanup()
+        {
+            if (dir.exists())
+                dir.deleteRecursively();
+        }
+    };
+} // namespace
+#endif
+
+static void testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504()
+{
+    std::cout << "[TEST] M5-04 Supervisor (backoff, 3-in-60s fallback, 4032 mismatch, hot restart, G-UI-8 20 kills)..." << std::endl;
+#ifdef _WIN32
+    const auto sourceUiExe = findUiExeForSupervisorTest();
+    CHECK(sourceUiExe.existsAsFile());
+    if (!sourceUiExe.existsAsFile())
+        return;
+
+    // Default policy check per ARCH 12.4
+    {
+        const UiSupervisorConfig def;
+        CHECK(def.backoffMs[0] == 1000);
+        CHECK(def.backoffMs[1] == 5000);
+        CHECK(def.backoffMs[2] == 30000);
+        CHECK(def.crashLimitCount == 3);
+        CHECK(def.crashWindowMs == 60000);
+    }
+
+    const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("dsd_m504_sup_" + juce::String(static_cast<int>(GetCurrentProcessId())));
+    tempDir.deleteRecursively();
+    CHECK(tempDir.createDirectory());
+    ScopedTempDirCleanup cleanup { tempDir };
+
+    const auto stagedUiExe = tempDir.getChildFile("dsd-mixer-ui.exe");
+    CHECK(sourceUiExe.copyFileTo(stagedUiExe));
+
+    // Subtest A & B: Fast backoff schedule -> 3 crashes in 60s fallback -> Open UI -> Hot binary replacement restart -> 4032 mismatch
+    {
+        auto engine = makeTestEngine();
+        CommandDispatcher dispatcher(*engine);
+        StateObserver observer(*engine, 60);
+
+        const std::string suffix = "-m504a-" + std::to_string(GetCurrentProcessId());
+        const std::string pipeName = buildCanonicalLocalPipeNameUtf8(suffix);
+        const std::string shmName  = buildCanonicalTelemetryShmNameUtf8(suffix);
+
+        TelemetryShmWriter shmWriter(*engine, shmName, 60);
+        CHECK(shmWriter.start());
+
+        LocalLinkServer localServer(*engine, dispatcher, observer, shmWriter, pipeName);
+        UiSupervisor supervisor;
+        localServer.setProtocolMismatchCallback([&](int ver, const std::string& proto) {
+            supervisor.notifyProtocolVersionMismatch(ver, proto);
+        });
+        CHECK(localServer.start());
+        observer.start();
+
+        UiSupervisorConfig cfg;
+        cfg.uiExecutable = stagedUiExe;
+        cfg.extraArgs = juce::StringArray { "--headless-link", "--pipe=" + juce::String(pipeName) };
+        cfg.backoffMs = { 150, 350, 700 };
+        cfg.crashLimitCount = 3;
+        cfg.crashWindowMs = 60000;
+        supervisor.configure(cfg);
+        CHECK(supervisor.start(true));
+
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getState() == UiSupervisor::State::Running && localServer.hasActiveUiConnection();
+        }, 4000));
+        const uint32_t pid1 = supervisor.getCurrentChildPid();
+        CHECK(pid1 != 0);
+
+        // Crash #1 -> waits >= backoff[0] (150ms) and restarts
+        const auto k1Start = std::chrono::steady_clock::now();
+        CHECK(terminateProcessByPid(pid1));
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getLaunchCount() >= 2 && localServer.hasActiveUiConnection()
+                && supervisor.getCurrentChildPid() != pid1;
+        }, 4000));
+        const double r1Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - k1Start).count();
+        const uint32_t pid2 = supervisor.getCurrentChildPid();
+        CHECK(r1Ms >= 110.0);
+        CHECK(supervisor.getCrashCount() == 1);
+
+        // Crash #2 -> waits >= backoff[1] (350ms) and restarts
+        const auto k2Start = std::chrono::steady_clock::now();
+        CHECK(terminateProcessByPid(pid2));
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getLaunchCount() >= 3 && localServer.hasActiveUiConnection()
+                && supervisor.getCurrentChildPid() != pid2;
+        }, 4000));
+        const double r2Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - k2Start).count();
+        const uint32_t pid3 = supervisor.getCurrentChildPid();
+        CHECK(r2Ms >= 300.0);
+        CHECK(supervisor.getCrashCount() == 2);
+
+        // Crash #3 within 60s -> enters RemoteOnlyFallback and stops auto-restarting
+        CHECK(terminateProcessByPid(pid3));
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getState() == UiSupervisor::State::RemoteOnlyFallback;
+        }, 4000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(450));
+        CHECK(supervisor.getState() == UiSupervisor::State::RemoteOnlyFallback);
+        CHECK(supervisor.getLaunchCount() == 3);
+        CHECK(supervisor.getCrashCount() == 3);
+
+        // Open UI resets circuit breaker cleanly
+        CHECK(supervisor.requestOpenUi());
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getLaunchCount() >= 4 && localServer.hasActiveUiConnection()
+                && supervisor.getState() == UiSupervisor::State::Running;
+        }, 4000));
+        const uint32_t pid4 = supervisor.getCurrentChildPid();
+        const uint64_t crashesBeforeHot = supervisor.getCrashCount();
+
+        // Hot binary replacement + Restart UI (does not increment crash counter)
+        const auto backupExe = tempDir.getChildFile("dsd-mixer-ui.exe.prev");
+        backupExe.deleteFile();
+        CHECK(stagedUiExe.moveFileTo(backupExe));
+        CHECK(sourceUiExe.copyFileTo(stagedUiExe));
+        CHECK(supervisor.requestRestartUi());
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getLaunchCount() >= 5 && localServer.hasActiveUiConnection()
+                && supervisor.getCurrentChildPid() != pid4
+                && supervisor.getState() == UiSupervisor::State::Running;
+        }, 4000));
+        CHECK(supervisor.getCrashCount() == crashesBeforeHot);
+
+        // 4032 version mismatch -> enters VersionMismatch and stops auto-restarting
+        supervisor.stop();
+        UiSupervisorConfig badCfg = cfg;
+        badCfg.extraArgs = juce::StringArray { "--bad-version=1", "--pipe=" + juce::String(pipeName) };
+        supervisor.configure(badCfg);
+        CHECK(supervisor.start(true));
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getState() == UiSupervisor::State::VersionMismatch;
+        }, 4000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(supervisor.getState() == UiSupervisor::State::VersionMismatch);
+
+        const auto evLog = supervisor.getEventLog();
+        bool sawCrash = false, sawRemoteOnly = false, sawRestart = false, sawMismatch = false;
+        for (const auto& ev : evLog)
+        {
+            if (ev.kind == "ui.crash")            sawCrash = true;
+            if (ev.kind == "ui.remote_only")      sawRemoteOnly = true;
+            if (ev.kind == "ui.restart")          sawRestart = true;
+            if (ev.kind == "ui.version_mismatch") sawMismatch = true;
+        }
+        CHECK(sawCrash && sawRemoteOnly && sawRestart && sawMismatch);
+        std::cout << "  [M5-04] Subtests A+B passed (backoff, 3-in-60s fallback, hot restart, 4032)." << std::endl;
+
+        supervisor.stop();
+        observer.stop();
+        localServer.stop();
+        shmWriter.stop();
+    }
+
+    // Subtest C: G-UI-8 Automated (kill UI 20 times during 48 kHz render, <2s UI recovery, 0 dropped blocks, WebSocket stays connected and receives all 20 events)
+    {
+        auto engine = makeTestEngine();
+        ControlServer controlServer(*engine, 9198);
+        controlServer.setPin("582941");
+        CHECK(controlServer.start(9198, "127.0.0.1", false));
+
+        const std::string suffix = "-m504g8-" + std::to_string(GetCurrentProcessId());
+        const std::string pipeName = buildCanonicalLocalPipeNameUtf8(suffix);
+        const std::string shmName  = buildCanonicalTelemetryShmNameUtf8(suffix);
+        CHECK(controlServer.startLocalLink(pipeName, shmName));
+        auto* localServer = controlServer.getLocalLinkServer();
+        CHECK(localServer != nullptr);
+
+        // Continuous 48 kHz / 128-sample render thread (Pro Audio MMCSS scheduling matching WASAPI)
+        TimingMockAudioDevice dev(48000.0, 128);
+        engine->audioDeviceAboutToStart(&dev);
+        {
+            juce::AudioBuffer<float> warmIn(2, 128), warmOut(8, 128);
+            warmIn.clear();
+            juce::AudioIODeviceCallbackContext ctx{};
+            float* outP[8]{};
+            for (int i = 0; i < 8; ++i) outP[i] = warmOut.getWritePointer(i);
+            engine->audioDeviceIOCallbackWithContext(warmIn.getArrayOfReadPointers(), 2, outP, 8, 128, ctx);
+        }
+        engine->resetPerformanceMetrics();
+
+        timeBeginPeriod(1);
+        std::atomic<bool> audioStop{false};
+        std::atomic<uint64_t> renderedBlocks{0};
+        std::thread audioThread([&]() {
+            DWORD mmcssTaskIdx = 0;
+            HANDLE hAvrt = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTaskIdx);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
+            juce::AudioBuffer<float> inB(2, 128), outB(8, 128);
+            inB.clear();
+            juce::AudioIODeviceCallbackContext ctx{};
+            float* outP[8]{};
+            for (int i = 0; i < 8; ++i) outP[i] = outB.getWritePointer(i);
+            while (!audioStop.load(std::memory_order_relaxed))
+            {
+                engine->audioDeviceIOCallbackWithContext(inB.getArrayOfReadPointers(), 2, outP, 8, 128, ctx);
+                renderedBlocks.fetch_add(1, std::memory_order_relaxed);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (hAvrt != nullptr)
+                AvRevertMmThreadCharacteristics(hAvrt);
+        });
+
+        // Authenticated WebSocket remote client staying online throughout all 20 UI kills
+        ix::WebSocket ws;
+        ws.disableAutomaticReconnection();
+        ws.setUrl("ws://127.0.0.1:9198");
+        std::atomic<bool> wsOpen{false};
+        std::atomic<int> wsDisconnects{0};
+        std::mutex wsMtx;
+        std::vector<double> paramEventValues;
+        std::vector<int64_t> responseSeqs;
+
+        ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& msg) {
+            if (msg->type == ix::WebSocketMessageType::Open)
+            {
+                wsOpen.store(true);
+            }
+            else if (msg->type == ix::WebSocketMessageType::Close)
+            {
+                wsOpen.store(false);
+                wsDisconnects.fetch_add(1);
+            }
+            else if (msg->type == ix::WebSocketMessageType::Message)
+            {
+                const auto v = juce::JSON::parse(juce::String(msg->str));
+                const auto ty = v["type"].toString();
+                if (ty == "event" && v["event"].toString() == "param")
+                {
+                    if (const auto* changes = v["changes"].getArray())
+                    {
+                        std::lock_guard<std::mutex> lock(wsMtx);
+                        for (const auto& item : *changes)
+                        {
+                            if (item["id"].toString() == "ch.1.fader")
+                                paramEventValues.push_back(static_cast<double>(item["value"]));
+                        }
+                    }
+                    else if (v["id"].toString() == "ch.1.fader")
+                    {
+                        std::lock_guard<std::mutex> lock(wsMtx);
+                        paramEventValues.push_back(static_cast<double>(v["value"]));
+                    }
+                }
+                else if (ty == "response" && v.hasProperty("seq"))
+                {
+                    std::lock_guard<std::mutex> lock(wsMtx);
+                    responseSeqs.push_back(static_cast<int64_t>(v["seq"]));
+                }
+            }
+        });
+        ws.start();
+        CHECK(waitUntilLocal([&]() { return wsOpen.load(); }, 3000));
+        ws.send("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"g-ui-8-remote\",\"type\":\"tablet\"},\"auth\":{\"pin\":\"582941\"}}");
+        ws.send("{\"type\":\"subscribe\",\"topics\":[\"param\",\"preset\"]}");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        // Real production backoff schedule {1000, 5000, 30000} and crashLimit=3
+        UiSupervisor supervisor;
+        UiSupervisorConfig cfg;
+        cfg.uiExecutable = stagedUiExe;
+        cfg.extraArgs = juce::StringArray { "--headless-link", "--pipe=" + juce::String(pipeName) };
+        supervisor.configure(cfg);
+        CHECK(supervisor.start(true));
+        CHECK(waitUntilLocal([&]() {
+            return supervisor.getState() == UiSupervisor::State::Running && localServer->hasActiveUiConnection();
+        }, 4000));
+
+        double maxFirstCrashRecoveryMs = 0.0;
+        for (int k = 0; k < 20; ++k)
+        {
+            std::cout << "  [G-UI-8] kill #" << (k + 1) << "/20 ..." << std::endl;
+            const uint32_t victimPid = supervisor.getCurrentChildPid();
+            CHECK(victimPid != 0);
+            const auto killAt = std::chrono::steady_clock::now();
+            CHECK(terminateProcessByPid(victimPid));
+
+            // Send WebSocket command concurrently while UI is dead/restarting
+            const int64_t seqId = 700 + k;
+            const double targetVal = -18.0 + static_cast<double>(k) * 0.5;
+            const std::string cmdJson = "{\"type\":\"command\",\"seq\":" + std::to_string(seqId)
+                                      + ",\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.fader\",\"value\":"
+                                      + std::to_string(targetVal) + "}}";
+            ws.send(cmdJson);
+            CHECK(waitUntilLocal([&]() {
+                std::lock_guard<std::mutex> lock(wsMtx);
+                return std::find(responseSeqs.begin(), responseSeqs.end(), seqId) != responseSeqs.end();
+            }, 2000));
+
+            if ((k % 3) == 2)
+            {
+                // 3rd crash in 60s enters RemoteOnlyFallback -> tray "Open UI" restores UI immediately
+                CHECK(waitUntilLocal([&]() {
+                    return supervisor.getState() == UiSupervisor::State::RemoteOnlyFallback;
+                }, 4000));
+                CHECK(supervisor.requestOpenUi());
+                CHECK(waitUntilLocal([&]() {
+                    return supervisor.getState() == UiSupervisor::State::Running
+                        && supervisor.getCurrentChildPid() != victimPid
+                        && localServer->hasActiveUiConnection();
+                }, 4000));
+            }
+            else
+            {
+                // Auto-restart after backoff (crash 1 = 1000ms -> back < 2s per G-UI-8; crash 2 = 5000ms)
+                const int waitTimeoutMs = ((k % 3) == 0) ? 2500 : 7500;
+                CHECK(waitUntilLocal([&]() {
+                    return supervisor.getState() == UiSupervisor::State::Running
+                        && supervisor.getCurrentChildPid() != victimPid
+                        && localServer->hasActiveUiConnection();
+                }, waitTimeoutMs));
+                if ((k % 3) == 0)
+                {
+                    const double recMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - killAt).count();
+                    maxFirstCrashRecoveryMs = (std::max)(maxFirstCrashRecoveryMs, recMs);
+                    CHECK(recMs < 2000.0);
+                }
+            }
+        }
+
+        // Wait briefly for final StateObserver param event flush to WebSocket
+        CHECK(waitUntilLocal([&]() {
+            std::lock_guard<std::mutex> lock(wsMtx);
+            return paramEventValues.size() >= 20u;
+        }, 2000));
+
+        CHECK(wsOpen.load());
+        CHECK(wsDisconnects.load() == 0);
+        const auto misses = engine->getPerformanceStats().deadlineMissCount.load();
+        if (misses != 0)
+            std::cout << "  [G-UI-8 WARN] deadlineMissCount=" << misses << " peakMs=" << engine->getPerformanceStats().peakProcessingTimeMs.load() << std::endl;
+        CHECK(misses == 0);
+        CHECK(renderedBlocks.load() >= 1000);
+        {
+            std::lock_guard<std::mutex> lock(wsMtx);
+            CHECK(paramEventValues.size() >= 20u);
+            CHECK(std::fabs(paramEventValues.back() - (-18.0 + 19.0 * 0.5)) < 0.05);
+        }
+
+        std::cout << "  [G-UI-8] 20 UI kills passed: blocks=" << renderedBlocks.load()
+                  << " dropped=0 wsDisconnects=0 wsParamEvents=" << paramEventValues.size()
+                  << " maxFirstCrashRecoveryMs=" << maxFirstCrashRecoveryMs << std::endl;
+
+        ws.stop();
+        supervisor.stop();
+        audioStop.store(true);
+        audioThread.join();
+        timeEndPeriod(1);
+        engine->audioDeviceStopped();
+        controlServer.stop();
+    }
+#endif
+    std::cout << "[PASS] M5-04 Supervisor + G-UI-8 (20 kills) passed." << std::endl;
+}
+
 template <typename Fn>
 static void runTestWithTimeout(const char* name, int timeoutSeconds, Fn&& fn)
 {
@@ -5104,6 +5503,7 @@ static void runTests(const std::string& filter)
     maybeRun("testRemoteOnlyEngineProcessM311", 60, testRemoteOnlyEngineProcessM311);
     maybeRun("testLatencyBreakdownTelemetryM403", 20, testLatencyBreakdownTelemetryM403);
     maybeRun("testLocalLinkAndTelemetryShmM503", 30, testLocalLinkAndTelemetryShmM503);
+    maybeRun("testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504", 120, testUiSupervisorBackoffFallbackMismatchHotRestartAndGui8M504);
 }
 
 int main(int argc, char* argv[])

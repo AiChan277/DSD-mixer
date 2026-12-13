@@ -5,25 +5,25 @@ pub mod shm;
 use serde::{Deserialize, Serialize};
 
 pub use error::LinkError;
-pub use pipe::{
-    decode_framed_header_len, encode_framed_json, TelemetryMapInfo, ERR_PROTOCOL_VERSION_MISMATCH,
-    ERR_UI_ALREADY_CONNECTED, MAX_LOCAL_LINK_FRAME_BYTES,
-};
 #[cfg(windows)]
 pub use pipe::{
     canonical_pipe_name, canonical_telemetry_shm_name, current_session_id, current_user_sid,
     LocalLinkClient, RawLocalPipe,
 };
-pub use shm::{
-    read_seqlock_block, TelemetryHeader, TelemetryLoudnessSlot, TelemetryMeterSlot,
-    TelemetryShmBlock, TelemetrySnapshot, DSD_TELEMETRY_CLIP_POST, DSD_TELEMETRY_CLIP_PRE,
-    DSD_TELEMETRY_FLAG_AUDIO_ACTIVE, DSD_TELEMETRY_FLAG_REMOTE_SERVER,
-    DSD_TELEMETRY_FLAG_V2_GRAPH, DSD_TELEMETRY_LIMITER_ACT, DSD_TELEMETRY_MAGIC,
-    DSD_TELEMETRY_MAX_BUSES, DSD_TELEMETRY_MAX_CHANNELS, DSD_TELEMETRY_MAX_LOUDNESS,
-    DSD_TELEMETRY_MAX_OUTPUTS, DSD_TELEMETRY_PROTOCOL_VERSION, DSD_TELEMETRY_SHM_VERSION,
+pub use pipe::{
+    decode_framed_header_len, encode_framed_json, TelemetryMapInfo, ERR_PROTOCOL_VERSION_MISMATCH,
+    ERR_UI_ALREADY_CONNECTED, MAX_LOCAL_LINK_FRAME_BYTES,
 };
 #[cfg(windows)]
 pub use shm::TelemetryShmReader;
+pub use shm::{
+    read_seqlock_block, TelemetryHeader, TelemetryLoudnessSlot, TelemetryMeterSlot,
+    TelemetryShmBlock, TelemetrySnapshot, DSD_TELEMETRY_CLIP_POST, DSD_TELEMETRY_CLIP_PRE,
+    DSD_TELEMETRY_FLAG_AUDIO_ACTIVE, DSD_TELEMETRY_FLAG_REMOTE_SERVER, DSD_TELEMETRY_FLAG_V2_GRAPH,
+    DSD_TELEMETRY_LIMITER_ACT, DSD_TELEMETRY_MAGIC, DSD_TELEMETRY_MAX_BUSES,
+    DSD_TELEMETRY_MAX_CHANNELS, DSD_TELEMETRY_MAX_LOUDNESS, DSD_TELEMETRY_MAX_OUTPUTS,
+    DSD_TELEMETRY_PROTOCOL_VERSION, DSD_TELEMETRY_SHM_VERSION,
+};
 
 pub const DSDCP_PROTOCOL_VERSION: u32 = 2;
 pub const LOCAL_LINK_PIPE_PREFIX: &str = r"\\.\pipe\dsdmixer-";
@@ -135,7 +135,10 @@ mod tests {
             decode_framed_header_len((MAX_LOCAL_LINK_FRAME_BYTES as u32).to_le_bytes()).unwrap(),
             MAX_LOCAL_LINK_FRAME_BYTES
         );
-        assert!(decode_framed_header_len(((MAX_LOCAL_LINK_FRAME_BYTES + 1) as u32).to_le_bytes()).is_err());
+        assert!(
+            decode_framed_header_len(((MAX_LOCAL_LINK_FRAME_BYTES + 1) as u32).to_le_bytes())
+                .is_err()
+        );
     }
 
     #[test]
@@ -185,7 +188,10 @@ mod tests {
                     fence(Ordering::Release);
 
                     // Stamp consistent generation markers across header, channels, buses, outputs, and loudness.
-                    core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).header.timestampUs), gen);
+                    core::ptr::write_volatile(
+                        core::ptr::addr_of_mut!((*ptr).header.timestampUs),
+                        gen,
+                    );
                     for i in 0..32 {
                         core::ptr::write_volatile(
                             core::ptr::addr_of_mut!((*ptr).channels[i].peakL),

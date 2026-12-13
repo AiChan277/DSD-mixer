@@ -5,6 +5,9 @@
 #include "DSP/GainProcessor.h"
 #include "Session/AppSettings.h"
 #include "Session/PresetManager.h"
+#include "Application/UiSupervisor.h"
+#include "Control/ControlServer.h"
+#include <ixwebsocket/IXNetSystem.h>
 #include "UI/ChannelStrip.h"
 #include "UI/DSDKnob.h"
 #include "UI/DSDLookAndFeel.h"
@@ -750,25 +753,93 @@ static void testRemoteOnlySystemTrayOpenUiM311()
     std::cout << "[PASS] M3-11 Remote-only tray ('Open UI') and lazy MainWindow open verified." << std::endl;
 }
 
-int main()
+static void testUiSupervisorTrayIntegrationM504()
+{
+    std::cout << "[TEST] M5-04 Tray supervisor items (Restart UI, Remote-Only web URL, 4032 mismatch)..." << std::endl;
+    ix::initNetSystem();
+
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+    dsd::control::ControlServer controlServer(engine, 9194);
+    const bool wsOk = controlServer.start(9194, "127.0.0.1", false);
+    CHECK(wsOk);
+
+    // Stage a real existing executable path (ui/target/release/dsd-mixer-ui.exe if present, else current exe)
+    const auto selfExe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    dsd::UiSupervisor supervisor;
+    dsd::UiSupervisorConfig cfg;
+    cfg.uiExecutable = selfExe;
+    supervisor.configure(cfg);
+
+    dsd::DSDSystemTray tray(
+        &controlServer,
+        []() -> dsd::MainWindow* { return nullptr; },
+        []() -> dsd::MainWindow* { return nullptr; },
+        true);
+    tray.setUiSupervisor(&supervisor);
+
+    auto hasItemContaining = [&](const juce::PopupMenu& menu, const juce::String& needle) {
+        juce::PopupMenu::MenuItemIterator it(menu);
+        while (it.next())
+        {
+            if (it.getItem().text.contains(needle))
+                return true;
+        }
+        return false;
+    };
+
+    const auto baseMenu = tray.buildContextMenu();
+    CHECK(hasItemContaining(baseMenu, "Open UI"));
+    CHECK(hasItemContaining(baseMenu, "Restart UI"));
+    CHECK(hasItemContaining(baseMenu, "Mode: Remote-Only Engine"));
+    CHECK(hasItemContaining(baseMenu, "Web Client: http://127.0.0.1:9194"));
+
+    // Simulate 4032 protocol mismatch -> tray shows "UI version mismatch" (ARCH 12.4)
+    supervisor.notifyProtocolVersionMismatch(1, "DSDCP");
+    tray.refreshStatusFromSupervisor();
+    const auto mismatchMenu = tray.buildContextMenu();
+    CHECK(hasItemContaining(mismatchMenu, "UI version mismatch"));
+
+    controlServer.stop();
+    std::cout << "[PASS] M5-04 Tray supervisor items passed." << std::endl;
+}
+
+int main(int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
+
+    std::string filter;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg(argv[i]);
+        if (arg.rfind("--filter=", 0) == 0)
+            filter = arg.substr(9);
+        else if (filter.empty() && !arg.empty() && arg[0] != '-')
+            filter = arg;
+    }
+
+    auto maybeRun = [&](const char* name, auto&& fn)
+    {
+        if (filter.empty() || std::string(name).find(filter) != std::string::npos)
+            fn();
+    };
 
     std::cout << "=================================================" << std::endl;
     std::cout << " DSD Mixer - UI Component & Interaction Tests    " << std::endl;
     std::cout << "=================================================" << std::endl;
 
-    testSineSourceFromStripMenu();
-    testMouseWheelHandling();
-    testDialogWorkAreaClamping();
-    testPerformanceMonitorCaptureLabelRefresh();
-    testDefaultBlockSizeOnWasapiAndSettingsPersistence();
-    testDeterministicSnapshotDeviceState();
-    testFaderComponentTaperMatchesPrintedScale();
-    testGainKnobRangeSensitivityAndStageADClipVisibility();
-    testUIWritesRouteThroughParamStore();
-    testTopBarPresetBarAndNoOverlapM310();
-    testRemoteOnlySystemTrayOpenUiM311();
+    maybeRun("testSineSourceFromStripMenu", testSineSourceFromStripMenu);
+    maybeRun("testMouseWheelHandling", testMouseWheelHandling);
+    maybeRun("testDialogWorkAreaClamping", testDialogWorkAreaClamping);
+    maybeRun("testPerformanceMonitorCaptureLabelRefresh", testPerformanceMonitorCaptureLabelRefresh);
+    maybeRun("testDefaultBlockSizeOnWasapiAndSettingsPersistence", testDefaultBlockSizeOnWasapiAndSettingsPersistence);
+    maybeRun("testDeterministicSnapshotDeviceState", testDeterministicSnapshotDeviceState);
+    maybeRun("testFaderComponentTaperMatchesPrintedScale", testFaderComponentTaperMatchesPrintedScale);
+    maybeRun("testGainKnobRangeSensitivityAndStageADClipVisibility", testGainKnobRangeSensitivityAndStageADClipVisibility);
+    maybeRun("testUIWritesRouteThroughParamStore", testUIWritesRouteThroughParamStore);
+    maybeRun("testTopBarPresetBarAndNoOverlapM310", testTopBarPresetBarAndNoOverlapM310);
+    maybeRun("testRemoteOnlySystemTrayOpenUiM311", testRemoteOnlySystemTrayOpenUiM311);
+    maybeRun("testUiSupervisorTrayIntegrationM504", testUiSupervisorTrayIntegrationM504);
 
     dsd::AppSettings::getInstance().shutdown();
 

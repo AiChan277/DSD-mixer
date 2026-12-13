@@ -20,6 +20,47 @@ fn main() -> Result<(), ApplicationError> {
         return Ok(());
     }
 
+    if let Some(bad_ver_str) = parse_arg_value(&args, "--bad-version=") {
+        let ver: u32 = bad_ver_str.parse().unwrap_or(1);
+        let pipe_name = parse_arg_value(&args, "--pipe=")
+            .unwrap_or_else(|| dsd_link::canonical_pipe_name().expect("canonical pipe name"));
+        let mut hello = dsd_link::LocalHelloMessage::new(env!("CARGO_PKG_VERSION"));
+        hello.version = ver;
+        match dsd_link::LocalLinkClient::connect(&pipe_name, &hello) {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                eprintln!("LOCAL_LINK_CONNECT_ERR: {err}");
+                std::process::exit(3);
+            }
+        }
+    }
+
+    if args.iter().any(|a| a == "--headless-link") {
+        let pipe_name = parse_arg_value(&args, "--pipe=")
+            .unwrap_or_else(|| dsd_link::canonical_pipe_name().expect("canonical pipe name"));
+        let hello = dsd_link::LocalHelloMessage::new(env!("CARGO_PKG_VERSION"));
+        let client = match dsd_link::LocalLinkClient::connect(&pipe_name, &hello) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("LOCAL_LINK_CONNECT_ERR: {err}");
+                std::process::exit(3);
+            }
+        };
+        let shm_reader = client.open_telemetry_reader().ok();
+        while client.is_connected() {
+            if let Some(ref shm) = shm_reader {
+                let _ = shm.read_latest();
+            }
+            while let Some(ev) = client.try_recv_event() {
+                if ev.get("type").and_then(|v| v.as_str()) == Some("goodbye") {
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        return Ok(());
+    }
+
     if let Some(dir_str) = parse_arg_value(&args, "--spike-snapshot=") {
         let dir = PathBuf::from(dir_str);
         match dsd_widgets::spike::run_spike_snapshot(&dir) {

@@ -50,7 +50,9 @@ pub fn encode_framed_json(json_text: &str) -> Result<Vec<u8>, LinkError> {
 pub fn decode_framed_header_len(header: [u8; 4]) -> Result<usize, LinkError> {
     let len = u32::from_le_bytes(header) as usize;
     if len == 0 {
-        return Err(LinkError::Framing("Zero-length frame is invalid".to_string()));
+        return Err(LinkError::Framing(
+            "Zero-length frame is invalid".to_string(),
+        ));
     }
     if len > MAX_LOCAL_LINK_FRAME_BYTES {
         return Err(LinkError::Framing(format!(
@@ -66,22 +68,21 @@ mod win_pipe {
     use core::ffi::c_void;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0,
+        CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
+        GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
     };
-    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Pipes::WaitNamedPipeW;
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
         CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, SetEvent,
         WaitForMultipleObjects, INFINITE,
     };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     fn wide_to_string(ptr: PWSTR) -> String {
         if ptr.is_null() {
@@ -106,7 +107,9 @@ mod win_pipe {
             let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
             if needed == 0 {
                 let _ = CloseHandle(token);
-                return Err(LinkError::Io("GetTokenInformation size query returned 0".to_string()));
+                return Err(LinkError::Io(
+                    "GetTokenInformation size query returned 0".to_string(),
+                ));
             }
 
             let mut buf = vec![0u8; needed as usize];
@@ -148,7 +151,11 @@ mod win_pipe {
     }
 
     pub fn canonical_telemetry_shm_name() -> Result<String, LinkError> {
-        Ok(format!("{}{}", crate::TELEMETRY_SHM_PREFIX, current_session_id()?))
+        Ok(format!(
+            "{}{}",
+            crate::TELEMETRY_SHM_PREFIX,
+            current_session_id()?
+        ))
     }
 
     struct RawPipeHandle {
@@ -181,7 +188,10 @@ mod win_pipe {
 
     impl RawPipeHandle {
         fn open(pipe_name: &str, timeout_ms: u32) -> Result<Arc<Self>, LinkError> {
-            let wide: Vec<u16> = pipe_name.encode_utf16().chain(core::iter::once(0)).collect();
+            let wide: Vec<u16> = pipe_name
+                .encode_utf16()
+                .chain(core::iter::once(0))
+                .collect();
             let start = std::time::Instant::now();
             let timeout = Duration::from_millis(timeout_ms as u64);
 
@@ -200,8 +210,8 @@ mod win_pipe {
 
                 match handle_res {
                     Ok(handle) if handle != INVALID_HANDLE_VALUE && !handle.is_invalid() => {
-                        let stop_event = unsafe { CreateEventW(None, true, false, None) }
-                            .map_err(|e| {
+                        let stop_event =
+                            unsafe { CreateEventW(None, true, false, None) }.map_err(|e| {
                                 unsafe {
                                     let _ = CloseHandle(handle);
                                 }
@@ -290,7 +300,10 @@ mod win_pipe {
                             if code == ERROR_BROKEN_PIPE {
                                 return Err(LinkError::Disconnected);
                             }
-                            return Err(LinkError::Io(format!("ReadFile failed: Win32 {}", code.0)));
+                            return Err(LinkError::Io(format!(
+                                "ReadFile failed: Win32 {}",
+                                code.0
+                            )));
                         }
 
                         let handles = [self.stop_event, ev];
@@ -305,7 +318,8 @@ mod win_pipe {
                             return Err(LinkError::Disconnected);
                         }
                         if wr.0 == WAIT_OBJECT_0.0 + 1 {
-                            let ov_res = unsafe { GetOverlappedResult(self.pipe, &ov, &mut got, false) };
+                            let ov_res =
+                                unsafe { GetOverlappedResult(self.pipe, &ov, &mut got, false) };
                             unsafe {
                                 let _ = CloseHandle(ev);
                             }
@@ -320,7 +334,9 @@ mod win_pipe {
                                 let _ = GetOverlappedResult(self.pipe, &ov, &mut dummy, false);
                                 let _ = CloseHandle(ev);
                             }
-                            return Err(LinkError::Timeout("Named pipe read timed out".to_string()));
+                            return Err(LinkError::Timeout(
+                                "Named pipe read timed out".to_string(),
+                            ));
                         }
                     }
                 }
@@ -374,7 +390,10 @@ mod win_pipe {
                             unsafe {
                                 let _ = CloseHandle(ev);
                             }
-                            return Err(LinkError::Io(format!("WriteFile failed: Win32 {}", code.0)));
+                            return Err(LinkError::Io(format!(
+                                "WriteFile failed: Win32 {}",
+                                code.0
+                            )));
                         }
 
                         let handles = [self.stop_event, ev];
@@ -396,7 +415,9 @@ mod win_pipe {
                                 let _ = GetOverlappedResult(self.pipe, &ov, &mut dummy, false);
                                 let _ = CloseHandle(ev);
                             }
-                            return Err(LinkError::Timeout("Named pipe write timed out".to_string()));
+                            return Err(LinkError::Timeout(
+                                "Named pipe write timed out".to_string(),
+                            ));
                         }
                     }
                 }
@@ -441,7 +462,11 @@ mod win_pipe {
             self.handle.write_json_str(&text)
         }
 
-        pub fn send_raw_length_and_body(&self, declared_len: u32, body: &[u8]) -> Result<(), LinkError> {
+        pub fn send_raw_length_and_body(
+            &self,
+            declared_len: u32,
+            body: &[u8],
+        ) -> Result<(), LinkError> {
             let mut bytes = Vec::with_capacity(4 + body.len());
             bytes.extend_from_slice(&declared_len.to_le_bytes());
             bytes.extend_from_slice(body);
@@ -477,6 +502,7 @@ mod win_pipe {
         pipe: Arc<RawPipeHandle>,
         welcome: serde_json::Value,
         initial_sync: serde_json::Value,
+        connected: Arc<AtomicBool>,
         next_seq: AtomicU64,
         pending: Arc<Mutex<HashMap<u64, mpsc::Sender<serde_json::Value>>>>,
         events_rx: Mutex<mpsc::Receiver<serde_json::Value>>,
@@ -499,7 +525,10 @@ mod win_pipe {
                 pipe.signal_close();
                 return Err(LinkError::Framing(format!(
                     "Expected welcome frame, got {}",
-                    first.get("type").and_then(|v| v.as_str()).unwrap_or("<missing>")
+                    first
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("<missing>")
                 )));
             }
 
@@ -515,32 +544,31 @@ mod win_pipe {
 
             let pipe_bg = Arc::clone(&pipe);
             let pending_bg = Arc::clone(&pending);
+            let connected = Arc::new(AtomicBool::new(true));
+            let connected_bg = Arc::clone(&connected);
             let reader_thread = thread::spawn(move || {
-                loop {
-                    match pipe_bg.read_json(INFINITE) {
-                        Ok(msg) => {
-                            let ty = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                            if ty == "response" || ty == "error" {
-                                if let Some(seq) = msg.get("seq").and_then(|v| v.as_u64()) {
-                                    if let Ok(mut map) = pending_bg.lock() {
-                                        if let Some(tx) = map.remove(&seq) {
-                                            let _ = tx.send(msg);
-                                            continue;
-                                        }
-                                    }
+                while let Ok(msg) = pipe_bg.read_json(INFINITE) {
+                    let ty = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if ty == "response" || ty == "error" {
+                        if let Some(seq) = msg.get("seq").and_then(|v| v.as_u64()) {
+                            if let Ok(mut map) = pending_bg.lock() {
+                                if let Some(tx) = map.remove(&seq) {
+                                    let _ = tx.send(msg);
+                                    continue;
                                 }
                             }
-                            let _ = events_tx.send(msg);
                         }
-                        Err(_) => break,
                     }
+                    let _ = events_tx.send(msg);
                 }
+                connected_bg.store(false, Ordering::Release);
             });
 
             Ok(Self {
                 pipe,
                 welcome: first,
                 initial_sync: second,
+                connected,
                 next_seq: AtomicU64::new(1),
                 pending,
                 events_rx: Mutex::new(events_rx),
@@ -560,6 +588,10 @@ mod win_pipe {
 
         pub fn initial_sync(&self) -> &serde_json::Value {
             &self.initial_sync
+        }
+
+        pub fn is_connected(&self) -> bool {
+            self.connected.load(Ordering::Acquire)
         }
 
         pub fn send_command(
@@ -618,12 +650,20 @@ mod win_pipe {
         }
 
         pub fn fetch_telemetry_map(&self) -> Result<TelemetryMapInfo, LinkError> {
-            let resp = self.send_command("telemetry.map", serde_json::json!({}), Duration::from_secs(2))?;
+            let resp = self.send_command(
+                "telemetry.map",
+                serde_json::json!({}),
+                Duration::from_secs(2),
+            )?;
             let data = resp
                 .get("result")
                 .or_else(|| resp.get("data"))
                 .cloned()
-                .ok_or_else(|| LinkError::Telemetry("Missing result field in telemetry.map response".to_string()))?;
+                .ok_or_else(|| {
+                    LinkError::Telemetry(
+                        "Missing result field in telemetry.map response".to_string(),
+                    )
+                })?;
             let info: TelemetryMapInfo = serde_json::from_value(data)
                 .map_err(|e| LinkError::Telemetry(format!("Invalid telemetry.map payload: {e}")))?;
             if info.version != DSD_TELEMETRY_SHM_VERSION {
@@ -641,7 +681,11 @@ mod win_pipe {
         }
 
         pub fn get_ui_layout(&self) -> Result<serde_json::Value, LinkError> {
-            let resp = self.send_command("ui.layout.get", serde_json::json!({}), Duration::from_secs(2))?;
+            let resp = self.send_command(
+                "ui.layout.get",
+                serde_json::json!({}),
+                Duration::from_secs(2),
+            )?;
             Ok(resp
                 .pointer("/result/layout")
                 .or_else(|| resp.pointer("/data/layout"))
@@ -649,7 +693,10 @@ mod win_pipe {
                 .unwrap_or_else(|| serde_json::json!({})))
         }
 
-        pub fn set_ui_layout(&self, layout: serde_json::Value) -> Result<serde_json::Value, LinkError> {
+        pub fn set_ui_layout(
+            &self,
+            layout: serde_json::Value,
+        ) -> Result<serde_json::Value, LinkError> {
             let resp = self.send_command(
                 "ui.layout.set",
                 serde_json::json!({ "layout": layout }),
@@ -663,7 +710,8 @@ mod win_pipe {
         }
 
         pub fn engine_quit(&self) -> Result<(), LinkError> {
-            let _ = self.send_command("engine.quit", serde_json::json!({}), Duration::from_secs(2))?;
+            let _ =
+                self.send_command("engine.quit", serde_json::json!({}), Duration::from_secs(2))?;
             Ok(())
         }
 

@@ -1,9 +1,9 @@
 #![cfg(windows)]
 
 use dsd_link::{
-    canonical_pipe_name, canonical_telemetry_shm_name, LinkError, LocalHelloMessage, LocalLinkClient,
-    RawLocalPipe, DSD_TELEMETRY_MAGIC, DSD_TELEMETRY_SHM_VERSION, ERR_PROTOCOL_VERSION_MISMATCH,
-    ERR_UI_ALREADY_CONNECTED, MAX_LOCAL_LINK_FRAME_BYTES,
+    canonical_pipe_name, canonical_telemetry_shm_name, LinkError, LocalHelloMessage,
+    LocalLinkClient, RawLocalPipe, DSD_TELEMETRY_MAGIC, DSD_TELEMETRY_SHM_VERSION,
+    ERR_PROTOCOL_VERSION_MISMATCH, ERR_UI_ALREADY_CONNECTED, MAX_LOCAL_LINK_FRAME_BYTES,
 };
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -115,7 +115,10 @@ fn live_engine_pipe_and_telemetry_shm_roundtrip_and_sub_ms_p99() {
     assert!(snap1.block.header.activeChannels >= 16);
     std::thread::sleep(Duration::from_millis(60));
     let snap2 = shm_reader.read_latest().expect("read telemetry snapshot 2");
-    assert!(snap2.sequence > snap1.sequence, "60 Hz writer must advance sequence");
+    assert!(
+        snap2.sequence > snap1.sequence,
+        "60 Hz writer must advance sequence"
+    );
 
     // UI layout persistence roundtrip
     let layout = serde_json::json!({ "bank": 1, "panelWidth": 280, "order": [1, 2, 3, 4] });
@@ -150,7 +153,10 @@ fn live_engine_pipe_and_telemetry_shm_roundtrip_and_sub_ms_p99() {
     let p99_idx = ((rtt_ms.len() as f64) * 0.99).ceil() as usize - 1;
     let p99 = rtt_ms[p99_idx.min(rtt_ms.len() - 1)];
     println!("Rust -> C++ local pipe roundtrip n=300 p99={p99:.3} ms");
-    assert!(p99 < 1.0, "Expected pipe IPC roundtrip p99 < 1.0 ms, measured {p99:.3} ms");
+    assert!(
+        p99 < 1.0,
+        "Expected pipe IPC roundtrip p99 < 1.0 ms, measured {p99:.3} ms"
+    );
 
     // Clean remote quit shuts down engine cleanly
     client.engine_quit().expect("engine.quit");
@@ -160,10 +166,16 @@ fn live_engine_pipe_and_telemetry_shm_roundtrip_and_sub_ms_p99() {
     loop {
         if let Some(status) = guard.0.as_mut().unwrap().try_wait().expect("try_wait") {
             let _ = guard.0.take();
-            assert!(status.success(), "Engine should exit cleanly on engine.quit, got {status}");
+            assert!(
+                status.success(),
+                "Engine should exit cleanly on engine.quit, got {status}"
+            );
             break;
         }
-        assert!(Instant::now() < exit_deadline, "Engine did not quit in time after engine.quit");
+        assert!(
+            Instant::now() < exit_deadline,
+            "Engine did not quit in time after engine.quit"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }

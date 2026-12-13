@@ -115,6 +115,22 @@ namespace dsd
         }
     }
 
+    bool AppSettings::getStartUi() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getBoolValue("startUi", true);
+        return true;
+    }
+
+    void AppSettings::setStartUi(bool startUi)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("startUi", startUi);
+            saveIfNeeded();
+        }
+    }
+
     int AppSettings::getCaptureLatencyMode() const
     {
         if (auto* props = appProperties.getUserSettings())

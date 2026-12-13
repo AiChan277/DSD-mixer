@@ -178,7 +178,7 @@ the UI (AGENTS R-18).
   `hello` and state dump, `telemetry.map`, shared-memory telemetry writer on the telemetry thread.
   UI side: `dsd-link` crate. Accept: protocol tests for 4031, 4032, framing limits; seqlock torn-read
   test; input-to-CommandRing p99 < 1 ms measured.
-- [ ] **M5-04 Supervisor, hot restart, remote-only fallback** (ARCH 12.3, 12.4, UI TR-0). Engine starts,
+- [x] **M5-04 Supervisor, hot restart, remote-only fallback** (ARCH 12.3, 12.4, UI TR-0). Engine starts,
   watches and restarts the UI with back-off; remote-only after 3 crashes in 60 s; tray "Open UI",
   "Restart UI". Accept: G-UI-8 automated (kill the UI 20 times during a render: zero dropped blocks,
   a WebSocket client stays connected and receives every event).

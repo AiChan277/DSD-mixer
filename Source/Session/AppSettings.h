@@ -26,6 +26,9 @@ namespace dsd
         bool getMinimizeToTray() const;
         void setMinimizeToTray(bool minimize);
 
+        bool getStartUi() const;
+        void setStartUi(bool startUi);
+
         int getCaptureLatencyMode() const;
         void setCaptureLatencyMode(int mode);
 

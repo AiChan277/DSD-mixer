@@ -257,11 +257,15 @@ The engine is fully usable without the UI: the web client and every remote proto
 - `DSD Mixer.exe --remote-only` starts directly in that mode: starts the engine, DSDCP server, OSC
   server (loopback by default per CTRL CP-4), and system tray without creating the main window; the
   tray "Open UI" action opens the window lazily on demand. Automation / test launches may combine
-  `--remote-only` with `--port=<N>`, `--osc-port=<N>`, `--bind=<ip>`, and `--pin=<pin>`.
-  `--ui=juce` keeps the legacy JUCE window until M5 removes it.
+  `--remote-only` with `--port=<N>`, `--osc-port=<N>`, `--bind=<ip>`, `--pin=<pin>`,
+  `--local-pipe=<name>`, `--telemetry-shm=<name>`, `--ui-exe=<path>`, and `--ui-args=<args>`.
+  `--ui=juce` keeps the legacy JUCE window until M5 removes it; while `dsd-mixer-ui.exe` is not yet
+  bundled beside `DSD Mixer.exe` in a dev build, normal launches fall back to the legacy JUCE window
+  and `UiSupervisor` enters standby until `dsd-mixer-ui.exe` is present or `--ui-exe` is set.
 - A UI of a different protocol major version is refused; the tray says "UI version mismatch".
 - Hot UI restart: replacing `dsd-mixer-ui.exe` and choosing "Restart UI" in the tray reloads it without
-  touching audio.
+  touching audio. `dsd-mixer-ui.exe` accepts `--pipe=<name>` (else canonical SID pipe), `--bad-version=<N>`,
+  and `--headless-link` (IPC + shared-memory connection without opening a window, used by G-UI-8 tests).
 
 ### 12.5 Plugin editor windows
 

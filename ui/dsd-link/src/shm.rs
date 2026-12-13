@@ -4,7 +4,12 @@ use core::ptr;
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
 pub mod bindings {
-    #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals, dead_code)]
+    #![allow(
+        non_snake_case,
+        non_camel_case_types,
+        non_upper_case_globals,
+        dead_code
+    )]
     include!(concat!(env!("OUT_DIR"), "/telemetry_shm_bindings.rs"));
 }
 
@@ -39,7 +44,9 @@ pub unsafe fn read_seqlock_block(
     total_torn_retries: &AtomicU64,
 ) -> Result<TelemetrySnapshot, LinkError> {
     if block_ptr.is_null() {
-        return Err(LinkError::Telemetry("Null telemetry block pointer".to_string()));
+        return Err(LinkError::Telemetry(
+            "Null telemetry block pointer".to_string(),
+        ));
     }
 
     let mut local_retries: u64 = 0;
@@ -106,8 +113,7 @@ mod win_shm {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
     use windows::Win32::System::Memory::{
-        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
-        MEMORY_MAPPED_VIEW_ADDRESS,
+        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
     };
 
     /// Read-only shared-memory reader for engine telemetry (`Local\DSDMixer-telemetry-<sessionId>`).
@@ -127,7 +133,9 @@ mod win_shm {
         pub fn open(shm_name: &str) -> Result<Self, LinkError> {
             let wide: Vec<u16> = shm_name.encode_utf16().chain(core::iter::once(0)).collect();
             let handle = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(wide.as_ptr())) }
-                .map_err(|e| LinkError::Telemetry(format!("OpenFileMappingW({shm_name}) failed: {e}")))?;
+                .map_err(|e| {
+                    LinkError::Telemetry(format!("OpenFileMappingW({shm_name}) failed: {e}"))
+                })?;
 
             let view_addr = unsafe {
                 MapViewOfFile(handle, FILE_MAP_READ, 0, 0, size_of::<TelemetryShmBlock>())
