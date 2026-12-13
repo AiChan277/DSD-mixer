@@ -131,6 +131,22 @@ namespace dsd
         }
     }
 
+    bool AppSettings::getHasShownTrayMinimizeHint() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getBoolValue("hasShownTrayMinimizeHint", false);
+        return false;
+    }
+
+    void AppSettings::setHasShownTrayMinimizeHint(bool shown)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("hasShownTrayMinimizeHint", shown);
+            saveIfNeeded();
+        }
+    }
+
     int AppSettings::getCaptureLatencyMode() const
     {
         if (auto* props = appProperties.getUserSettings())

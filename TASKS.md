@@ -197,7 +197,7 @@ the UI (AGENTS R-18).
   panel; anti-slop review list (UI 9) answered in the report.
 - [ ] **M5-11 Plugin editor windows owned by the UI** (ARCH 12.5). Accept: editor opens above the UI
   window, follows minimize, survives a UI restart by closing cleanly.
-- [ ] **M5-12 Tray in the engine** (UI 6, TR-0 to TR-6). Accept: tray menu in the gallery; behaviour
+- [x] **M5-12 Tray in the engine** (UI 6, TR-0 to TR-6). Accept: tray menu in the gallery; behaviour
   tests for TR-2, TR-5; tray works with the UI process stopped.
 - [ ] **M5-13 First run, empty and error states** (UI 7). Accept: wizard in the gallery; fresh-profile
   run (AGENTS R-16).

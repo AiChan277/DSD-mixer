@@ -57,6 +57,7 @@ Every not-yet-implemented path returns `5010 NotImplemented` naming its owning t
 | DSDCP v2 `surface.lock` | `5010 NotImplemented` (owning task: M6-08) | M6-08 |
 | DSDCP v2 `source.assign` (`kind: "player"`) | `5010 NotImplemented` (owning task: M7-06) | M7-06 |
 | DSDCP v2 `source.assign` (`kind: "virtual"`) | `5010 NotImplemented` (owning task: M9-01) | M9-01 |
+| Engine tray `BRB`, `Talkback`, `Record Start` items | Disabled menu items `(M7-13)`, `(M6-04)`, `(M6-07)` until owning tasks wire actions | M6-04, M6-07, M7-13 |
 
 ## 4. Open questions
 

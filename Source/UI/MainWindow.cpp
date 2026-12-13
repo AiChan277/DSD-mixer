@@ -30,6 +30,8 @@ namespace dsd
         if (AppSettings::getInstance().getMinimizeToTray())
         {
             setVisible(false);
+            if (onMinimizedToTray_)
+                onMinimizedToTray_();
         }
         else
         {

@@ -275,6 +275,14 @@ namespace dsd
             [this]() -> MainWindow* { return mainWindow.get(); },
             [this]() -> MainWindow* { return ensureMainWindowCreated(); },
             remoteOnlyModeActive);
+        systemTray->setAudioEngine(audioEngine.get());
+        if (mainWindow != nullptr)
+        {
+            mainWindow->setMinimizedToTrayCallback([this]() {
+                if (systemTray != nullptr)
+                    systemTray->notifyMinimizedToTray(snapshotModeActive);
+            });
+        }
         if (uiSupervisor != nullptr)
             systemTray->setUiSupervisor(uiSupervisor.get());
 
@@ -381,6 +389,10 @@ namespace dsd
         {
             mainWindow = std::make_unique<MainWindow>(
                 getApplicationName(), *deviceManager, *audioEngine, controlServer.get());
+            mainWindow->setMinimizedToTrayCallback([this]() {
+                if (systemTray != nullptr)
+                    systemTray->notifyMinimizedToTray(snapshotModeActive);
+            });
         }
         return mainWindow.get();
     }

@@ -8,6 +8,7 @@
 #include "Application/UiSupervisor.h"
 #include "Control/ControlServer.h"
 #include <ixwebsocket/IXNetSystem.h>
+#include <ixwebsocket/IXWebSocket.h>
 #include "UI/ChannelStrip.h"
 #include "UI/DSDKnob.h"
 #include "UI/DSDLookAndFeel.h"
@@ -804,6 +805,226 @@ static void testUiSupervisorTrayIntegrationM504()
     std::cout << "[PASS] M5-04 Tray supervisor items passed." << std::endl;
 }
 
+static int countImageDiffPixels(const juce::Image& a, const juce::Image& b)
+{
+    if (!a.isValid() || !b.isValid() || a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight())
+        return -1;
+    int diff = 0;
+    for (int y = 0; y < a.getHeight(); ++y)
+    {
+        for (int x = 0; x < a.getWidth(); ++x)
+        {
+            if (a.getPixelAt(x, y) != b.getPixelAt(x, y))
+                ++diff;
+        }
+    }
+    return diff;
+}
+
+static void testTrayFullBehaviourM512()
+{
+    std::cout << "[TEST] M5-12 Engine tray TR-0..TR-6 (UI-stopped ops, TR-1 hint, TR-2 click, TR-3 tooltip, TR-4 menu, TR-5 exit confirm, TR-6 icons)..." << std::endl;
+    ix::initNetSystem();
+
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+    engine.getPresetManager().ensureBuiltInModes();
+    engine.getPresetManager().setChannelRole(0, dsd::ChannelRole::MainMic);
+
+    dsd::control::ControlServer controlServer(engine, 9193);
+    controlServer.setPin("492817");
+    CHECK(controlServer.start(9193, "127.0.0.1", false));
+
+    // Supervisor configured with UI process stopped (TR-0)
+    dsd::UiSupervisor supervisor;
+    dsd::UiSupervisorConfig cfg;
+    cfg.uiExecutable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    supervisor.configure(cfg);
+
+    int openCount = 0;
+    std::unique_ptr<dsd::MainWindow> dummyNil;
+    dsd::DSDSystemTray tray(
+        &controlServer,
+        [&]() -> dsd::MainWindow* { return dummyNil.get(); },
+        [&]() -> dsd::MainWindow* { return nullptr; },
+        true);
+    // Point click handler cleanly to track UI-open invocations while testing MainWindow/Rust open hook
+    dsd::DSDSystemTray clickTray(
+        &controlServer,
+        []() -> dsd::MainWindow* { return nullptr; },
+        [&]() -> dsd::MainWindow* { ++openCount; return nullptr; },
+        true);
+
+    tray.setAudioEngine(&engine);
+    tray.setUiSupervisor(&supervisor);
+
+    // TR-2: Single left-click and double-click both invoke open/focus on clickTray
+    clickTray.mouseDown(makeDragMouseEvent(clickTray, { 4.0f, 4.0f }, juce::ModifierKeys::leftButtonModifier));
+    CHECK(openCount == 1);
+    clickTray.mouseDoubleClick(makeDragMouseEvent(clickTray, { 4.0f, 4.0f }, juce::ModifierKeys::leftButtonModifier));
+    CHECK(openCount == 2);
+
+    // TR-1: First minimize-to-tray shows hint once and persists via AppSettings (restored afterwards per R-16)
+    const bool prevHint = dsd::AppSettings::getInstance().getHasShownTrayMinimizeHint();
+    dsd::AppSettings::getInstance().setHasShownTrayMinimizeHint(false);
+    tray.notifyMinimizedToTray(true);
+    CHECK(dsd::AppSettings::getInstance().getHasShownTrayMinimizeHint());
+    CHECK(tray.getMinimizeNotificationsShownCountForTest() == 1);
+    tray.notifyMinimizedToTray(true);
+    CHECK(tray.getMinimizeNotificationsShownCountForTest() == 1);
+    dsd::AppSettings::getInstance().setHasShownTrayMinimizeHint(prevHint);
+
+    // TR-0 & TR-4: Menu & Presets submenu work with UI process stopped
+    const auto menuBefore = tray.buildContextMenu();
+    bool sawPresetsSub = false, sawMuteMic = false, sawBrb = false, sawTalkback = false, sawRec = false, sawExit = false;
+    bool sawRadio = false, sawSinging = false;
+    int radioItemId = -1;
+    {
+        juce::PopupMenu::MenuItemIterator it(menuBefore);
+        while (it.next())
+        {
+            const auto& item = it.getItem();
+            if (item.text == "Presets" && item.subMenu != nullptr)
+            {
+                sawPresetsSub = true;
+                juce::PopupMenu::MenuItemIterator sub(*item.subMenu);
+                while (sub.next())
+                {
+                    const auto& pItem = sub.getItem();
+                    if (pItem.text.startsWith("Singing")) sawSinging = true;
+                    if (pItem.text.startsWith("Radio"))
+                    {
+                        sawRadio = true;
+                        radioItemId = pItem.itemID;
+                    }
+                }
+            }
+            if (item.text == "Mute Main Mic") sawMuteMic = true;
+            if (item.text.startsWith("BRB")) sawBrb = true;
+            if (item.text.startsWith("Talkback")) sawTalkback = true;
+            if (item.text.startsWith("Record")) sawRec = true;
+            if (item.text == "Exit DSD Mixer") sawExit = true;
+        }
+    }
+    CHECK(sawPresetsSub && sawSinging && sawRadio && radioItemId >= 200);
+    CHECK(sawMuteMic && sawBrb && sawTalkback && sawRec && sawExit);
+
+    // Recall "Radio" preset while UI is stopped -> verify active preset and tick
+    tray.handleMenuResult(radioItemId);
+    CHECK(engine.getPresetManager().getActivePresetId() == dsd::PresetManager::kModeRadioId);
+
+    bool radioTicked = false;
+    const auto menuAfterPreset = tray.buildContextMenu();
+    {
+        juce::PopupMenu::MenuItemIterator it(menuAfterPreset);
+        while (it.next())
+        {
+            const auto& item = it.getItem();
+            if (item.text == "Presets" && item.subMenu != nullptr)
+            {
+                juce::PopupMenu::MenuItemIterator sub(*item.subMenu);
+                while (sub.next())
+                {
+                    if (sub.getItem().text.startsWith("Radio") && sub.getItem().isTicked)
+                        radioTicked = true;
+                }
+            }
+        }
+    }
+    CHECK(radioTicked);
+
+    // Toggle Mute Main Mic via tray (item 11) -> ch 0 mute flips without UI process
+    CHECK(!engine.getChannelManager().getChannel(0)->getMute());
+    tray.handleMenuResult(11);
+    CHECK(engine.getChannelManager().getChannel(0)->getMute());
+    tray.handleMenuResult(11);
+    CHECK(!engine.getChannelManager().getChannel(0)->getMute());
+
+    // TR-3: Tooltip summary
+    bool fakeLive = false;
+    bool fakeRec = false;
+    tray.setLiveStateQuery([&]() { return fakeLive; });
+    tray.setRecordingStateQuery([&]() { return fakeRec; });
+    const auto tipIdle = tray.buildStatusTooltip();
+    CHECK(tipIdle.contains("Preset: Radio"));
+    CHECK(tipIdle.contains("DSP:"));
+    CHECK(tipIdle.contains("Clients: 0"));
+    fakeLive = true;
+    fakeRec = true;
+    const auto tipLiveRec = tray.buildStatusTooltip();
+    CHECK(tipLiveRec.contains("[LIVE]"));
+    CHECK(tipLiveRec.contains("[REC]"));
+    fakeLive = false;
+    fakeRec = false;
+
+    // TR-5: Exit confirmation when idle vs LIVE / remote clients connected
+    int quitCount = 0;
+    int promptCount = 0;
+    bool confirmAnswer = false;
+    tray.setQuitActionForTest([&]() { ++quitCount; });
+    tray.setExitConfirmationPromptForTest([&](const juce::String&) { ++promptCount; return confirmAnswer; });
+
+    CHECK(!tray.shouldConfirmBeforeExit());
+    tray.handleMenuResult(99);
+    CHECK(quitCount == 1 && promptCount == 0);
+
+    fakeLive = true;
+    CHECK(tray.shouldConfirmBeforeExit());
+    confirmAnswer = false;
+    tray.handleMenuResult(99);
+    CHECK(promptCount == 1 && quitCount == 1); // cancelled!
+    confirmAnswer = true;
+    tray.handleMenuResult(99);
+    CHECK(promptCount == 2 && quitCount == 2); // confirmed!
+    fakeLive = false;
+
+    // Connect a real authenticated WebSocket client -> TR-5 requires confirmation
+    {
+        ix::WebSocket ws;
+        ws.disableAutomaticReconnection();
+        ws.setUrl("ws://127.0.0.1:9193");
+        std::atomic<bool> wsAuthed{false};
+        ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& msg) {
+            if (msg->type == ix::WebSocketMessageType::Open)
+                ws.send("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"tray-client\",\"type\":\"tablet\"},\"auth\":{\"pin\":\"492817\"}}");
+            else if (msg->type == ix::WebSocketMessageType::Message)
+            {
+                const auto v = juce::JSON::parse(juce::String(msg->str));
+                if (v["type"].toString() == "welcome")
+                    wsAuthed.store(true);
+            }
+        });
+        ws.start();
+        for (int i = 0; i < 200 && !wsAuthed.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        CHECK(wsAuthed.load());
+        CHECK(tray.shouldConfirmBeforeExit());
+        CHECK(tray.buildExitConfirmationMessage().contains("remote client"));
+        CHECK(tray.buildStatusTooltip().contains("Clients: 1"));
+        ws.stop();
+    }
+
+    // TR-6: Three static alarm icon variants are valid and visually distinct
+    const auto imgNormal = tray.getIconForState(dsd::TrayAlarmState::Normal);
+    const auto imgWarn   = tray.getIconForState(dsd::TrayAlarmState::Warning);
+    const auto imgAlarm  = tray.getIconForState(dsd::TrayAlarmState::Alarm);
+    CHECK(countImageDiffPixels(imgNormal, imgWarn) > 10);
+    CHECK(countImageDiffPixels(imgNormal, imgAlarm) > 10);
+    CHECK(countImageDiffPixels(imgWarn, imgAlarm) > 10);
+
+    CHECK(tray.getCurrentAlarmState() == dsd::TrayAlarmState::Normal);
+    supervisor.notifyProtocolVersionMismatch(1, "DSDCP");
+    tray.refreshStatusFromEngineAndSupervisor();
+    CHECK(tray.getCurrentAlarmState() == dsd::TrayAlarmState::Alarm);
+    supervisor.resetCircuitBreaker();
+    engine.getPerformanceStats().currentLoadPercent.store(82.0f, std::memory_order_relaxed);
+    tray.setUiSupervisor(nullptr);
+    CHECK(tray.getCurrentAlarmState() == dsd::TrayAlarmState::Warning);
+
+    controlServer.stop();
+    std::cout << "[PASS] M5-12 Engine tray TR-0..TR-6 verified." << std::endl;
+}
+
 int main(int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -840,6 +1061,7 @@ int main(int argc, char* argv[])
     maybeRun("testTopBarPresetBarAndNoOverlapM310", testTopBarPresetBarAndNoOverlapM310);
     maybeRun("testRemoteOnlySystemTrayOpenUiM311", testRemoteOnlySystemTrayOpenUiM311);
     maybeRun("testUiSupervisorTrayIntegrationM504", testUiSupervisorTrayIntegrationM504);
+    maybeRun("testTrayFullBehaviourM512", testTrayFullBehaviourM512);
 
     dsd::AppSettings::getInstance().shutdown();
 

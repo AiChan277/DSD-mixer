@@ -29,6 +29,9 @@ namespace dsd
         bool getStartUi() const;
         void setStartUi(bool startUi);
 
+        bool getHasShownTrayMinimizeHint() const;
+        void setHasShownTrayMinimizeHint(bool shown);
+
         int getCaptureLatencyMode() const;
         void setCaptureLatencyMode(int mode);
 
