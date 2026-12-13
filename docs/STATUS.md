@@ -14,7 +14,7 @@
 | M0 Housekeeping and quick fixes | waiting for baseline approval (M0-03 unticked pending PR review) | [M0-report.md](phases/M0-report.md) |
 | M1 Defect fixes | complete | [M1-report.md](phases/M1-report.md) |
 | M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
-| M3 Preset Switcher and network control | in progress | |
+| M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
 | M4 Audio backends and latency | not started | |
 | M5 Rust UI process (ADR-0010) | not started | |
 | M6 Broadcast features | not started | |
@@ -69,9 +69,9 @@ Filled from milestone reports (ARCH 9.3 targets).
 
 | Metric | Target | Measured | Milestone |
 |---|---|---|---|
-| Preset recall p99 at 256 samples | < 10 ms | | M3 |
-| Preset recall p99 at 128 samples | < 7 ms | | M3 |
-| DSP load, 32 ch, 128 samples | < 35 % | 5.31 % (mean 0.142 ms, p99 0.339 ms) | M2, M7 |
+| Preset recall p99 at 256 samples | < 10 ms | 5.37 ms (wsRttP99 7.32 ms, n=300 @ 48 kHz) | M3 |
+| Preset recall p99 at 128 samples | < 7 ms | 2.73 ms (wsRttP99 4.35 ms, n=300 @ 48 kHz) | M3 |
+| DSP load, 32 ch, 128 samples | < 35 % | 6.19 % (mean 0.165 ms, p99 0.349 ms) | M2, M3, M7 |
 | Xruns in 60 min at 128 samples | 0 | | M6 |
 | Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | | M4 |
 | UI input to CommandRing p99 (local link) | < 1 ms | | M5 |
