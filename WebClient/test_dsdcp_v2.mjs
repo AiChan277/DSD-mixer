@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -190,12 +191,27 @@ async function main() {
         assert.equal(info.ok, true);
         assert.ok(typeof info.result?.dspLoadPercent === 'number');
 
+        const tmpRecWav = path.join(os.tmpdir(), 'dsd_webclient_rec_test.wav');
+        const tmpRecCsv = path.join(os.tmpdir(), 'dsd_webclient_rec_test_markers.csv');
+        try { fs.unlinkSync(tmpRecWav); } catch (_) {}
+        try { fs.unlinkSync(tmpRecCsv); } catch (_) {}
+        const recOn = await client.recStart({ path: tmpRecWav, format: 'pcm24' });
+        assert.equal(recOn.ok, true);
+        assert.equal(recOn.result?.recording, true);
+        const recOff = await client.recStop();
+        assert.equal(recOff.ok, true);
+        assert.equal(recOff.result?.recording, false);
+        assert.ok(fs.existsSync(tmpRecWav), 'Expected recStart to create WAV file');
+        try { fs.unlinkSync(tmpRecWav); } catch (_) {}
+        try { fs.unlinkSync(tmpRecCsv); } catch (_) {}
+
+        const tbOn = await client.talkbackSet(true);
+        assert.equal(tbOn.ok, true);
+        const tbOff = await client.talkbackSet(false);
+        assert.equal(tbOff.ok, true);
+
         await assert.rejects(
-            () => client.recStart(),
-            (err) => Number(err.code) === 5010
-        );
-        await assert.rejects(
-            () => client.talkbackSet(true),
+            () => client.sourceAssign(2, { kind: 'player', path: 'test.wav' }),
             (err) => Number(err.code) === 5010
         );
 

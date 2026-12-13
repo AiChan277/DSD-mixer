@@ -665,15 +665,13 @@ impl View for DhdTopBarView {
         };
         let mut tp = Paint::default();
         tp.set_anti_alias(true);
-        tp.set_color(to_skia_color(
-            if !st.active_alarms.is_empty() {
-                shell::STATE_ALARM
-            } else if st.dsp_load_pct > 35.0 || st.xrun_count > 0 {
-                shell::STATE_WARN
-            } else {
-                shell::TEXT_SECONDARY
-            },
-        ));
+        tp.set_color(to_skia_color(if !st.active_alarms.is_empty() {
+            shell::STATE_ALARM
+        } else if st.dsp_load_pct > 35.0 || st.xrun_count > 0 {
+            shell::STATE_WARN
+        } else {
+            shell::TEXT_SECONDARY
+        }));
         canvas.draw_str(
             &tele_text,
             Point::new(

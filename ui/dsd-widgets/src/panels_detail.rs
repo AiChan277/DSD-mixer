@@ -1609,7 +1609,7 @@ pub fn draw_detail_panel_body(
             );
             tp.set_color(to_skia_color(shell::TEXT_PRIMARY));
             canvas.draw_str(
-                &format!(
+                format!(
                     "{} ({})",
                     st.audio_panel.delay_bus.to_uppercase(),
                     if st.audio_panel.delay_catching_up {

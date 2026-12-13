@@ -2088,7 +2088,9 @@ namespace dsd::control
 
     DSDCPResponse CommandDispatcher::doTalkbackSet(const DSDCPCommand& cmd)
     {
-        const bool hasOn   = cmd.params.hasProperty("on");
+        const bool hasOnField = cmd.params.hasProperty("on");
+        const bool hasEnabledField = cmd.params.hasProperty("enabled");
+        const bool hasOn   = hasOnField || hasEnabledField;
         const bool hasDest = cmd.params.hasProperty("destination");
         const bool hasLat  = cmd.params.hasProperty("latch");
         const bool hasLvl  = cmd.params.hasProperty("levelDb");
@@ -2105,9 +2107,10 @@ namespace dsd::control
 
         if (hasOn)
         {
-            if (!cmd.params["on"].isBool())
+            const auto& onVal = hasOnField ? cmd.params["on"] : cmd.params["enabled"];
+            if (!onVal.isBool())
                 return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'on' expects a boolean");
-            SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.on", static_cast<bool>(cmd.params["on"]) ? 1.0f : 0.0f, 0.0f);
+            SnapshotEngine::appendEntryById(batchDef, store, "sys.talkback.on", static_cast<bool>(onVal) ? 1.0f : 0.0f, 0.0f);
         }
         if (hasLat)
         {

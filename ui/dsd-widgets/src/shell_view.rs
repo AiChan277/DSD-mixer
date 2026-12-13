@@ -136,7 +136,15 @@ impl View for SurroundMixBarView {
         } else {
             format!("METER: {}", st.broadcast_meter_mode.short_tag())
         };
-        draw_chip(canvas, broadcast_r, &broadcast_lbl, !is_peak, true, scale, &font_sm);
+        draw_chip(
+            canvas,
+            broadcast_r,
+            &broadcast_lbl,
+            !is_peak,
+            true,
+            scale,
+            &font_sm,
+        );
         draw_chip(canvas, peak_r, "PEAK", is_peak, true, scale, &font_sm);
 
         let rx = peak_r.left - 12.0 * scale;
@@ -2969,7 +2977,8 @@ pub fn build_live_desktop_shell_with_handles(
                                                                 {
                                                                     *slot = s.clone();
                                                                 }
-                                                                parent.mark_active_preset_modified();
+                                                                parent
+                                                                    .mark_active_preset_modified();
                                                                 parent.refresh_live_flags();
                                                             } else if let Some(slot) = parent
                                                                 .strips

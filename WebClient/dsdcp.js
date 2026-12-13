@@ -473,9 +473,9 @@ class DSDCPClient {
         return this.sendCommand('loudness.target', { bus, targetLufs: Number(targetLufs) });
     }
 
-    recStart() { return this.sendCommand('rec.start', {}); }
+    recStart(params = {}) { return this.sendCommand('rec.start', params || {}); }
     recStop() { return this.sendCommand('rec.stop', {}); }
-    talkbackSet(enabled) { return this.sendCommand('talkback.set', { enabled: Boolean(enabled) }); }
+    talkbackSet(enabled) { return this.sendCommand('talkback.set', { on: Boolean(enabled) }); }
     surfaceLock(locked) { return this.sendCommand('surface.lock', { locked: Boolean(locked) }); }
 }
 
