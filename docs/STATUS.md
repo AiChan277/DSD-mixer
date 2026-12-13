@@ -17,7 +17,7 @@
 | M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
 | M4 Audio backends and latency | M4-01, M4-03, M4-04 complete (`M4-02` blocked on `D-2` ASIO SDK) | [M4-report.md](phases/M4-report.md) |
 | M5 Rust UI process (ADR-0010) | gate green; awaits owner review (`M5-05`, `M5-14`, `M5-17`, M5 gallery), `M5-16` sign-off (`D-11`), and 60-min soak | [M5-report.md](phases/M5-report.md) |
-| M6 Broadcast features | not started | |
+| M6 Broadcast features | M6-01..M6-09 complete & `.\tools\ci.ps1` gate green; 60-min wall-clock soak open | [M6-report.md](phases/M6-report.md) |
 | M7 Creator features | not started | |
 | M8 Facility features | not started; scope waits for D-5 | |
 | M9 DSD Virtual Audio Device | not started; approved by the owner 2026-12-12 | |
@@ -52,13 +52,9 @@ Every not-yet-implemented path returns `5010 NotImplemented` naming its owning t
 
 | Path | Returns | Owning task |
 |---|---|---|
-| DSDCP v2 `rec.start` / `rec.stop` / `rec.marker` | `5010 NotImplemented` (owning task: M6-07) | M6-07 |
-| DSDCP v2 `delay.dump` / `delay.set` | `5010 NotImplemented` (owning task: M6-05) | M6-05 |
-| DSDCP v2 `talkback.set` | `5010 NotImplemented` (owning task: M6-04) | M6-04 |
-| DSDCP v2 `surface.lock` | `5010 NotImplemented` (owning task: M6-08) | M6-08 |
 | DSDCP v2 `source.assign` (`kind: "player"`) | `5010 NotImplemented` (owning task: M7-06) | M7-06 |
 | DSDCP v2 `source.assign` (`kind: "virtual"`) | `5010 NotImplemented` (owning task: M9-01) | M9-01 |
-| Engine tray `BRB`, `Talkback`, `Record Start` items | Disabled menu items `(M7-13)`, `(M6-04)`, `(M6-07)` until owning tasks wire actions | M6-04, M6-07, M7-13 |
+| Engine tray `BRB` item | Disabled menu item `(M7-13)` until owning task wires action (`Talkback` M6-04 & `Record Start` M6-07 now active) | M7-13 |
 
 ## 4. Open questions
 
@@ -66,9 +62,9 @@ Every not-yet-implemented path returns `5010 NotImplemented` naming its owning t
 |---|---|---|---|
 | D-2 / M4-02 | Deferred 2026-12-13 by owner: ASIO SDK skipped for now; WASAPI Exclusive is the low-latency path until hardware/SDK is supplied. | M4-02 | [ADR-0004](adr/0004-audio-backends.md) |
 | OPEN-Q-1 | Aux (`aux.1..8`) and Group (`grp.1..4`) per-channel sends-on-fader crosspoints: `ParamStore` / `RoutingEngine` currently register per-channel send levels only for Output buses (`out.<O>.send.ch.<C>.level`). Until per-channel Aux/Group send params exist in `ParamStore`, the mix selector exposes `MAIN` and `OUT 1..M` and marks `Aux`/`Groups` sends disabled without faking (R-02). | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#42-channel-area-and-surrounding-mix-controls-stream-mixer-study-54) |
-| OPEN-Q-2 | Global `ON AIR` vs `MIC LIVE`: defined in `SPEC_UI_REWORK` 4.1 as any `MainMic` channel (or Channel 1 fallback) unmuted, `on == true`, and `fader > -59.0 dB`; external stream-active (`LIVE`) coupling awaits OBS integration (`M7-08`) and Broadcast `LIVE` state (`M6-08`). | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#41-top-bar-and-global-live-alert-bar-m5-17-rework-three-zones-aligned-to-strip-grid) |
+| OPEN-Q-2 | Global `ON AIR` vs `MIC LIVE`: `SPEC_UI_REWORK` 4.1 defines `MIC LIVE`; explicit broadcast `LIVE` state (`sys.live`, `M6-08`) is wired across engine, DSDCP, tray, and UI exit guard. External stream-active (`OBS`) auto-coupling awaits `M7-08`. | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#41-top-bar-and-global-live-alert-bar-m5-17-rework-three-zones-aligned-to-strip-grid) |
 | OPEN-Q-3 | Preset parameter diff preview before recall: `CommandDispatcher::doPresetList` returns metadata/scope/`fadeMs` without the compiled entry diff list; add a `preset.inspect` / diff payload or keep full per-param diff preview marked `OPEN-Q` until added cleanly. | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#41-top-bar-and-global-live-alert-bar-m5-17-rework-three-zones-aligned-to-strip-grid) |
-| OPEN-Q-4 | `48V Phantom` preamp control (no hardware/API control in engine today), calibrated ITU/IEC PPM Broadcast meter ballistics (`M6-02`), and global engine multi-step Undo (`M6-08`). Each is shown explicitly as disabled/scoped (`M6-02`/`M6-08`/`OPEN-Q`) rather than faked (R-02). | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#10-web-client-wireless-mode-dhd-tx2-language) |
+| OPEN-Q-4 | `48V Phantom` preamp control has no hardware/API control in engine today (`OPEN-Q`, shown explicitly disabled in WebClient). Broadcast meter ballistics (`M6-02`) and 200-step multi-step Undo (`M6-08`) were implemented in M6. | M5-17 | [SPEC_UI_REWORK](SPEC_UI_REWORK.md#10-web-client-wireless-mode-dhd-tx2-language) |
 
 ## 5. Measurements
 
@@ -78,8 +74,8 @@ Filled from milestone reports (ARCH 9.3 targets).
 |---|---|---|---|
 | Preset recall p99 at 256 samples | < 10 ms | 5.37 ms (wsRttP99 7.32 ms, n=300 @ 48 kHz) | M3 |
 | Preset recall p99 at 128 samples | < 7 ms | 2.73 ms (wsRttP99 4.35 ms, n=300 @ 48 kHz) | M3 |
-| DSP load, 32 ch, 128 samples | < 35 % | 5.77 % (mean 0.1538 ms, p50 0.1306 ms, p99 0.4497 ms) | M2, M3, M5 |
-| Xruns in 60 min at 128 samples | 0 | | M6 |
+| DSP load, 32 ch, 128 samples | < 35 % | 6.24 % (mean 0.1664 ms, p50 0.1527 ms, p99 0.4012 ms) | M6 |
+| Xruns in 60 min at 128 samples | 0 | Open (3600 s wall-clock soak not run interactively; 0 drops across 15,369-block G-UI-8 & 10k-stress) | M6 |
 | Monitoring round trip, 64 samples, ASIO or exclusive | < 6 ms | `10.67 ms` WASAPI Exclusive (`8.00 ms` @ 128 smp CLI) on `Line 1` VAC software driver; ASIO `D-2` blocked | M4 |
 | UI input to CommandRing p99 (local link) | < 1 ms | `0.3312 ms` (C++ n=400, p50 `0.0586 ms`) / `0.117 ms` (Rust -> C++ n=300) | M5 |
 | UI frame rate, 32 strips, 2560 px at 200 % | 60 fps | `30.70 fps` live 30 Hz meter mode (`ui_thread_cpu_pct = 9.59 % <= 10 %` 1 core); uncapped GPU `996.4 fps` (`5120x2880`) | M5 |
