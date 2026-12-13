@@ -69,7 +69,9 @@ namespace dsd::control
 
         if (jsonText.getNumBytesAsUTF8() > maxMessageBytes)
         {
-            result.parseError = "Message exceeds DSDCP size limit";
+            result.parseError = "Message exceeds "
+                              + juce::String(static_cast<juce::int64>((maxMessageBytes + 1023u) / 1024u))
+                              + " KiB DSDCP size limit";
             return result;
         }
 
