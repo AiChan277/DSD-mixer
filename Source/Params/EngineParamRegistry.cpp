@@ -41,6 +41,7 @@ namespace dsd
         void applyOutLimiterEn(void* p, float v) noexcept { static_cast<OutputBus*>(p)->getLimiter().setEnabled(v >= 0.5f); }
         void applyOutLimiterCeil(void* p, float v) noexcept { static_cast<OutputBus*>(p)->getLimiter().setCeilingDb(v); }
         void applyOutLimiterRel(void* p, float v) noexcept { static_cast<OutputBus*>(p)->getLimiter().setReleaseMs(v); }
+        void applyOutLoudTarget(void* p, float v) noexcept { static_cast<OutputBus*>(p)->setLoudnessTargetLufs(v); }
         void applyOutName(void* p, const std::string& v) { static_cast<OutputBus*>(p)->setName(v); }
 
         void applyRouteEn(void* p, float v) noexcept { if (p) static_cast<RouteMatrixCell*>(p)->enabled.store(v >= 0.5f, std::memory_order_relaxed); }
@@ -54,6 +55,7 @@ namespace dsd
         void applyBusLimiterEn(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setEnabled(v >= 0.5f); }
         void applyBusLimiterCeil(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setCeilingDb(v); }
         void applyBusLimiterRel(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->getLimiter().setReleaseMs(v); }
+        void applyBusLoudTarget(void* p, float v) noexcept { if (p) static_cast<MixBusNode*>(p)->setLoudnessTargetLufs(v); }
         void applyBusName(void* p, const std::string& v) { if (p) static_cast<MixBusNode*>(p)->setName(v); }
 
         void applyVcaFader(void* p, float v) noexcept { if (p) static_cast<VcaBusNode*>(p)->setFaderDb(v); }
@@ -272,6 +274,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,         1.0f,         0.0f, "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, bus, &applyOutLimiterEn));
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f, "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, bus, &applyOutLimiterCeil));
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, bus, &applyOutLimiterRel));
+            store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     bus, &applyOutLoudTarget));
             store.registerStringParam(prefix + "name", RecallClass::System, bus ? bus->getName() : "", bus, &applyOutName);
 
             for (int c = 0; c < numCh; ++c)
@@ -324,6 +327,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, mst, &applyBusLimiterEn));
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f,  "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mst, &applyBusLimiterCeil));
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, mst, &applyBusLimiterRel));
+            store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     mst, &applyBusLoudTarget));
             store.registerStringParam(prefix + "name", RecallClass::System, mst->getName(), mst, &applyBusName);
         }
 
@@ -336,6 +340,7 @@ namespace dsd
             store.registerParam(makeDesc(prefix + "limiter.enabled", ParamType::Bool,  0.0f,         1.0f,         0.0f,  "bool", ParamTaper::Linear, 0.0f, RecallClass::Processing, mtx, &applyBusLimiterEn));
             store.registerParam(makeDesc(prefix + "limiter.ceiling", ParamType::Float, -12.0f,       0.0f,        -1.0f,  "dBTP", ParamTaper::Linear, 5.0f, RecallClass::Processing, mtx, &applyBusLimiterCeil));
             store.registerParam(makeDesc(prefix + "limiter.release", ParamType::Float, 5.0f,         1000.0f,    100.0f, "ms",   ParamTaper::Linear, 5.0f, RecallClass::Processing, mtx, &applyBusLimiterRel));
+            store.registerParam(makeDesc(prefix + "loudness.target", ParamType::Float, -36.0f,       -6.0f,      -14.0f, "LUFS", ParamTaper::Linear, 0.0f, RecallClass::System,     mtx, &applyBusLoudTarget));
             store.registerStringParam(prefix + "name", RecallClass::System, mtx ? mtx->getName() : "", mtx, &applyBusName);
         }
 
@@ -420,6 +425,7 @@ namespace dsd
             syncNum(prefix + "limiter.enabled", bus->getLimiter().isEnabled() ? 1.0f : 0.0f);
             syncNum(prefix + "limiter.ceiling", bus->getLimiter().getCeilingDb());
             syncNum(prefix + "limiter.release", bus->getLimiter().getReleaseMs());
+            syncNum(prefix + "loudness.target", bus->getLoudnessTargetLufs());
             store.syncStringWithoutApply(prefix + "name", bus->getName(), ParamWriteSource::Session);
 
             for (int c = 0; c < chMgr.getNumChannels(); ++c)
@@ -472,6 +478,7 @@ namespace dsd
             syncNum("master.limiter.enabled", mst->getLimiter().isEnabled() ? 1.0f : 0.0f);
             syncNum("master.limiter.ceiling", mst->getLimiter().getCeilingDb());
             syncNum("master.limiter.release", mst->getLimiter().getReleaseMs());
+            syncNum("master.loudness.target", mst->getLoudnessTargetLufs());
             store.syncStringWithoutApply("master.name", mst->getName(), ParamWriteSource::Session);
         }
         for (int x = 0; x < busBank.getNumMatrices(); ++x)
@@ -484,6 +491,7 @@ namespace dsd
                 syncNum(prefix + "limiter.enabled", mtx->getLimiter().isEnabled() ? 1.0f : 0.0f);
                 syncNum(prefix + "limiter.ceiling", mtx->getLimiter().getCeilingDb());
                 syncNum(prefix + "limiter.release", mtx->getLimiter().getReleaseMs());
+                syncNum(prefix + "loudness.target", mtx->getLoudnessTargetLufs());
                 store.syncStringWithoutApply(prefix + "name", mtx->getName(), ParamWriteSource::Session);
             }
         }

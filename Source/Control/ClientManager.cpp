@@ -195,7 +195,8 @@ namespace dsd::control
                                                                   std::shared_ptr<ix::WebSocket> ws,
                                                                   const std::string& name,
                                                                   const std::string& type,
-                                                                  const std::string& pin)
+                                                                  const std::string& pin,
+                                                                  int protocolVersion)
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
@@ -208,6 +209,7 @@ namespace dsd::control
             {
                 c->name = name;
                 c->type = type;
+                c->protocolVersion = (protocolVersion >= 2) ? 2 : 1;
                 c->authenticated = authOk;
                 c->webSocket = ws;
                 return c;
@@ -219,13 +221,22 @@ namespace dsd::control
         session->clientId = "c_" + std::to_string(nextClientId_++);
         session->name = name.empty() ? "Remote Client" : name;
         session->type = type.empty() ? "control_surface" : type;
+        session->protocolVersion = (protocolVersion >= 2) ? 2 : 1;
         session->authenticated = authOk;
         session->webSocket = ws;
 
         // Default subscriptions
-        session->subscriptions.insert("channel.state");
-        session->subscriptions.insert("output.state");
-        session->subscriptions.insert("route.state");
+        if (session->protocolVersion >= 2)
+        {
+            session->subscriptions.insert("param");
+            session->subscriptions.insert("preset");
+        }
+        else
+        {
+            session->subscriptions.insert("channel.state");
+            session->subscriptions.insert("output.state");
+            session->subscriptions.insert("route.state");
+        }
         session->meteringSubscribed = false;
         session->meterIntervalMs = 100;
 
@@ -318,6 +329,17 @@ namespace dsd::control
         for (const auto& c : clients_)
         {
             if (c->authenticated && c->meteringSubscribed)
+                return true;
+        }
+        return false;
+    }
+
+    bool ClientManager::hasAnyTopicSubscriber(const std::string& topic) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& c : clients_)
+        {
+            if (c->authenticated && c->protocolVersion >= 2 && c->isSubscribedTo(topic))
                 return true;
         }
         return false;

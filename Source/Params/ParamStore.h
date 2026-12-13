@@ -50,6 +50,7 @@ namespace dsd
         std::optional<uint32_t> findIndex(const std::string& id) const;
         bool hasId(const std::string& id) const;
         std::optional<ParamDescriptor> getDescriptor(uint32_t index) const;
+        std::vector<ParamDescriptor> listDescriptorsMatching(const std::string& pattern) const;
         size_t getNumParams() const noexcept { return paramCount.load(std::memory_order_acquire); }
 
         void linkExclusiveBoolPair(uint32_t indexA, uint32_t indexB) noexcept;
@@ -138,6 +139,8 @@ namespace dsd
                                     ParamWriteSource source = ParamWriteSource::Session,
                                     uint64_t sequence = 0);
         std::string getStringById(const std::string& id, const std::string& fallback = {}) const;
+        std::optional<std::string> getStringParamExact(const std::string& id) const;
+        std::vector<std::string> listStringParamIdsMatching(const std::string& pattern) const;
 
         void addListener(Listener* listener);
         void removeListener(Listener* listener);

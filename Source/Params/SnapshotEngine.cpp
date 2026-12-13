@@ -327,14 +327,17 @@ namespace dsd
     bool SnapshotEngine::enqueueSnapshot(std::unique_ptr<CompiledSnapshot> snapshot,
                                          uint32_t clientId,
                                          uint64_t sequence,
-                                         ParamWriteSource source) noexcept
+                                         ParamWriteSource source,
+                                         uint64_t* outAckToken) noexcept
     {
         if (snapshot == nullptr)
             return false;
 
+        const uint64_t token = nextAckToken.fetch_add(1, std::memory_order_relaxed);
         EngineCommand cmd;
         cmd.type = EngineCommand::Type::SnapshotRecall;
         cmd.sequence = sequence;
+        cmd.ackToken = token;
         cmd.clientId = clientId;
         cmd.source = source;
         cmd.snapshot = snapshot.get();
@@ -343,6 +346,8 @@ namespace dsd
         if (!commandRing->tryPush(cmd))
             return false;
 
+        if (outAckToken != nullptr)
+            *outAckToken = token;
         snapshot.release();
         return true;
     }
@@ -352,18 +357,26 @@ namespace dsd
                                            float rampMs,
                                            uint32_t clientId,
                                            uint64_t sequence,
-                                           ParamWriteSource source) noexcept
+                                           ParamWriteSource source,
+                                           uint64_t* outAckToken) noexcept
     {
+        const uint64_t token = nextAckToken.fetch_add(1, std::memory_order_relaxed);
         EngineCommand cmd;
         cmd.type = EngineCommand::Type::ParamSet;
         cmd.sequence = sequence;
+        cmd.ackToken = token;
         cmd.clientId = clientId;
         cmd.source = source;
         cmd.paramIndex = paramIndex;
         cmd.value = value;
         cmd.rampMs = rampMs;
         cmd.enqueueQpcTicks = juce::Time::getHighResolutionTicks();
-        return commandRing->tryPush(cmd);
+        if (!commandRing->tryPush(cmd))
+            return false;
+
+        if (outAckToken != nullptr)
+            *outAckToken = token;
+        return true;
     }
 
     bool SnapshotEngine::isDuplicateOrStaleCommand(uint32_t clientId, EngineCommand::Type type, uint64_t sequence) noexcept
@@ -572,6 +585,7 @@ namespace dsd
                                ? EngineAckEvent::Kind::SnapshotAck
                                : EngineAckEvent::Kind::ParamAck;
                 ack.sequence = cmd.sequence;
+                ack.ackToken = cmd.ackToken;
                 ack.clientId = cmd.clientId;
                 ack.source = cmd.source;
                 ack.appliedAtSample = blockStartSample;
@@ -622,6 +636,7 @@ namespace dsd
                 EngineAckEvent ack;
                 ack.kind = EngineAckEvent::Kind::ParamAck;
                 ack.sequence = cmd.sequence;
+                ack.ackToken = cmd.ackToken;
                 ack.clientId = cmd.clientId;
                 ack.source = cmd.source;
                 ack.appliedAtSample = blockStartSample;
@@ -641,6 +656,7 @@ namespace dsd
                 EngineAckEvent ack;
                 ack.kind = EngineAckEvent::Kind::SnapshotAck;
                 ack.sequence = cmd.sequence;
+                ack.ackToken = cmd.ackToken;
                 ack.clientId = cmd.clientId;
                 ack.source = cmd.source;
                 ack.appliedAtSample = blockStartSample;
@@ -695,6 +711,7 @@ namespace dsd
             EngineAckEvent ack;
             ack.kind = EngineAckEvent::Kind::SnapshotAck;
             ack.sequence = cmd.sequence;
+            ack.ackToken = cmd.ackToken;
             ack.clientId = cmd.clientId;
             ack.source = cmd.source;
             ack.appliedAtSample = blockStartSample;
@@ -722,6 +739,104 @@ namespace dsd
         advanceActiveFloatRampsRt(store, numSamples);
 
         return appliedAnySnapshot;
+    }
+
+    size_t SnapshotEngine::drainEventsNonRt()
+    {
+        std::lock_guard<std::mutex> lock(ackMutex);
+        size_t drained = 0;
+        EngineAckEvent ev;
+        while (eventRing->tryPop(ev))
+        {
+            ++drained;
+            if (ev.kind == EngineAckEvent::Kind::SnapshotAck && !ev.duplicateIgnored && ev.ok)
+            {
+                if (recallLatencySamplesMs.size() >= 8192)
+                    recallLatencySamplesMs.erase(recallLatencySamplesMs.begin(),
+                                                 recallLatencySamplesMs.begin() + 4096);
+                recallLatencySamplesMs.push_back(ev.latencyMs);
+            }
+
+            if (ev.ackToken != 0)
+            {
+                if (recentAcks.size() >= 512)
+                    recentAcks.erase(recentAcks.begin(), recentAcks.begin() + 256);
+                recentAcks.push_back(ev);
+            }
+        }
+        return drained;
+    }
+
+    bool SnapshotEngine::waitForAckNonRt(uint64_t ackToken, int timeoutMs, EngineAckEvent& outAck)
+    {
+        if (ackToken == 0)
+            return false;
+
+        const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(std::max(0, timeoutMs));
+        for (;;)
+        {
+            {
+                std::lock_guard<std::mutex> lock(ackMutex);
+                EngineAckEvent ev;
+                while (eventRing->tryPop(ev))
+                {
+                    if (ev.kind == EngineAckEvent::Kind::SnapshotAck && !ev.duplicateIgnored && ev.ok)
+                    {
+                        if (recallLatencySamplesMs.size() >= 8192)
+                            recallLatencySamplesMs.erase(recallLatencySamplesMs.begin(),
+                                                         recallLatencySamplesMs.begin() + 4096);
+                        recallLatencySamplesMs.push_back(ev.latencyMs);
+                    }
+                    if (ev.ackToken != 0)
+                    {
+                        if (recentAcks.size() >= 512)
+                            recentAcks.erase(recentAcks.begin(), recentAcks.begin() + 256);
+                        recentAcks.push_back(ev);
+                    }
+                }
+
+                for (size_t i = 0; i < recentAcks.size(); ++i)
+                {
+                    if (recentAcks[i].ackToken == ackToken)
+                    {
+                        outAck = recentAcks[i];
+                        recentAcks.erase(recentAcks.begin() + static_cast<std::ptrdiff_t>(i));
+                        return true;
+                    }
+                }
+            }
+
+            if (timeoutMs <= 0 || juce::Time::getMillisecondCounter() >= deadline)
+                return false;
+
+            std::this_thread::sleep_for(std::chrono::microseconds(400));
+        }
+    }
+
+    SnapshotEngine::RecallLatencySummary SnapshotEngine::getRecallLatencySummary() const
+    {
+        RecallLatencySummary s;
+        std::lock_guard<std::mutex> lock(ackMutex);
+        if (recallLatencySamplesMs.empty())
+            return s;
+
+        std::vector<double> sorted = recallLatencySamplesMs;
+        std::sort(sorted.begin(), sorted.end());
+        s.count = static_cast<uint64_t>(sorted.size());
+        const size_t idx50 = static_cast<size_t>(std::floor(0.50 * static_cast<double>(sorted.size() - 1)));
+        const size_t idx99 = static_cast<size_t>(std::ceil(0.99 * static_cast<double>(sorted.size() - 1)));
+        s.p50Ms = sorted[idx50];
+        s.p99Ms = sorted[idx99];
+        s.maxMs = sorted.back();
+        return s;
+    }
+
+    void SnapshotEngine::recordRecallLatencyNonRt(double ms)
+    {
+        std::lock_guard<std::mutex> lock(ackMutex);
+        if (recallLatencySamplesMs.size() >= 8192)
+            recallLatencySamplesMs.erase(recallLatencySamplesMs.begin(), recallLatencySamplesMs.begin() + 4096);
+        recallLatencySamplesMs.push_back(ms);
     }
 
     size_t SnapshotEngine::reclaimRetiredSnapshots(AudioEngine& engine)

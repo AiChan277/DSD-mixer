@@ -63,6 +63,7 @@ namespace dsd::control
         // StateObserver::Listener implementation
         void onStateEvents(const std::vector<juce::String>& events) override;
         void onMeterEvent(const juce::String& meterJson) override;
+        void onV2Events(const std::vector<juce::String>& v2Events) override;
 
     private:
         void onClientMessage(std::shared_ptr<ix::ConnectionState> connectionState,

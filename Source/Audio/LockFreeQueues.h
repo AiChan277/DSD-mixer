@@ -19,6 +19,7 @@ namespace dsd
 
         Type type{Type::ParamSet};
         uint64_t sequence{0};
+        uint64_t ackToken{0};
         uint32_t clientId{0};
         ParamWriteSource source{ParamWriteSource::Internal};
         uint32_t paramIndex{0};
@@ -38,6 +39,7 @@ namespace dsd
 
         Kind kind{Kind::ParamAck};
         uint64_t sequence{0};
+        uint64_t ackToken{0};
         uint32_t clientId{0};
         ParamWriteSource source{ParamWriteSource::Internal};
         uint64_t appliedAtSample{0};

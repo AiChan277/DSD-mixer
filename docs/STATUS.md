@@ -47,10 +47,16 @@ The agent continues with the default until the owner answers, except where the i
 
 ## 3. Open stubs
 
-None yet. Every not-yet-implemented path added during v2 is listed here with its owning task.
+Every not-yet-implemented path returns `5010 NotImplemented` naming its owning task (AGENTS R-02):
 
 | Path | Returns | Owning task |
 |---|---|---|
+| DSDCP v2 `rec.start` / `rec.stop` / `rec.marker` | `5010 NotImplemented` (owning task: M6-07) | M6-07 |
+| DSDCP v2 `delay.dump` / `delay.set` | `5010 NotImplemented` (owning task: M6-05) | M6-05 |
+| DSDCP v2 `talkback.set` | `5010 NotImplemented` (owning task: M6-04) | M6-04 |
+| DSDCP v2 `surface.lock` | `5010 NotImplemented` (owning task: M6-08) | M6-08 |
+| DSDCP v2 `source.assign` (`kind: "player"`) | `5010 NotImplemented` (owning task: M7-06) | M7-06 |
+| DSDCP v2 `source.assign` (`kind: "virtual"`) | `5010 NotImplemented` (owning task: M9-01) | M9-01 |
 
 ## 4. Open questions
 

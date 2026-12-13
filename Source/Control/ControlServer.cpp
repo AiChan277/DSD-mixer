@@ -7,8 +7,24 @@ namespace dsd::control
         : engine_(engine)
         , port_(port)
         , commandDispatcher_(engine)
-        , stateObserver_(engine, 30)
+        , stateObserver_(engine, 60)
     {
+        stateObserver_.setSystemTelemetryProvider([this]()
+        {
+            auto sysExtra = std::make_unique<juce::DynamicObject>();
+            sysExtra->setProperty("connectedClients", clientManager_.getConnectedCount());
+            sysExtra->setProperty("authenticatedClients", clientManager_.getAuthenticatedCount());
+
+            auto dsdcpObj = std::make_unique<juce::DynamicObject>();
+            dsdcpObj->setProperty("running", webSocketServer_.isRunning());
+            dsdcpObj->setProperty("host", juce::String(webSocketServer_.getHost()));
+            dsdcpObj->setProperty("port", webSocketServer_.getPort());
+
+            auto serversObj = std::make_unique<juce::DynamicObject>();
+            serversObj->setProperty("dsdcp", juce::var(dsdcpObj.release()));
+            sysExtra->setProperty("serverStates", juce::var(serversObj.release()));
+            return juce::var(sysExtra.release());
+        });
         stateObserver_.addListener(this);
 
         webSocketServer_.setMessageCallback(
@@ -203,7 +219,14 @@ namespace dsd::control
             return;
         }
 
-        if (!frame.root.hasProperty("version") || static_cast<int>(frame.root["version"]) != DSDCP_VERSION)
+        if (!frame.root.hasProperty("version"))
+        {
+            webSocketServer_.sendText(ws,
+                serialiseError(ErrorCode::VersionMismatch, "Unsupported protocol version").toStdString());
+            return;
+        }
+        const int clientVersion = static_cast<int>(frame.root["version"]);
+        if (clientVersion != DSDCP_VERSION_V1 && clientVersion != DSDCP_VERSION_V2)
         {
             webSocketServer_.sendText(ws,
                 serialiseError(ErrorCode::VersionMismatch, "Unsupported protocol version").toStdString());
@@ -255,19 +278,20 @@ namespace dsd::control
             }
         }
 
-        auto session = clientManager_.registerClient(connectionId, wsPtr, clientName, clientType, pin);
+        auto session = clientManager_.registerClient(connectionId, wsPtr, clientName, clientType, pin, clientVersion);
 
         // Send welcome
         auto capObj = std::make_unique<juce::DynamicObject>();
         capObj->setProperty("channels", NUM_CHANNELS_LEVEL1);
         capObj->setProperty("outputs",  NUM_OUTPUT_BUSES_LEVEL1);
+        capObj->setProperty("protocolVersion", session->protocolVersion);
 
         juce::Array<juce::var> matrixDim;
         matrixDim.add(NUM_CHANNELS_LEVEL1);
         matrixDim.add(NUM_OUTPUT_BUSES_LEVEL1);
         capObj->setProperty("routingMatrix", matrixDim);
 
-        auto welcomeJson = serialiseWelcome(session->clientId, juce::var(capObj.release()));
+        auto welcomeJson = serialiseWelcome(session->clientId, juce::var(capObj.release()), session->protocolVersion);
         webSocketServer_.sendText(ws, welcomeJson.toStdString());
 
         // Immediately push initial full sync snapshot
@@ -288,18 +312,24 @@ namespace dsd::control
         }
 
         std::vector<std::string> categories;
-        if (frame.root.hasProperty("events") && frame.root["events"].isArray())
+        const auto extractArr = [&](const juce::var& arrVar)
         {
-            const auto* arr = frame.root["events"].getArray();
-            if (arr != nullptr)
+            if (arrVar.isArray() && arrVar.getArray() != nullptr)
             {
-                for (const auto& item : *arr)
+                for (const auto& item : *arrVar.getArray())
                     categories.push_back(item.toString().toStdString());
             }
-        }
+        };
+        if (frame.root.hasProperty("topics"))
+            extractArr(frame.root["topics"]);
+        if (frame.root.hasProperty("events"))
+            extractArr(frame.root["events"]);
 
         bool metering = client->meteringSubscribed;
         int meterInterval = client->meterIntervalMs;
+        if (std::find(categories.begin(), categories.end(), "meter") != categories.end())
+            metering = true;
+
         if (frame.root.hasProperty("meters") && frame.root["meters"].isObject())
         {
             const auto& m = frame.root["meters"];
@@ -311,8 +341,10 @@ namespace dsd::control
 
         clientManager_.updateSubscriptions(connectionId, categories, metering, meterInterval);
 
-        // Enable or disable StateObserver metering based on collective subscriber interest
+        // Enable or disable StateObserver telemetry streams based on collective subscriber interest
         stateObserver_.setMeteringEnabled(clientManager_.hasAnyMeteringSubscriber());
+        stateObserver_.setLoudnessTelemetryEnabled(clientManager_.hasAnyTopicSubscriber("loudness"));
+        stateObserver_.setSystemTelemetryEnabled(clientManager_.hasAnyTopicSubscriber("system"));
     }
 
     void ControlServer::handleCommand(const std::string& connectionId,
@@ -343,7 +375,7 @@ namespace dsd::control
         }
 
         DSDCPCommand cmd;
-        auto extractErr = extractCommand(frame, cmd);
+        auto extractErr = extractCommand(frame, cmd, client->protocolVersion);
         if (extractErr.has_value())
         {
             webSocketServer_.sendText(ws, serialiseResponse(*extractErr).toStdString());
@@ -356,17 +388,19 @@ namespace dsd::control
         std::uint64_t clientNumId = 0;
         if (!client->clientId.empty())
             clientNumId = static_cast<std::uint64_t>(std::hash<std::string>{}(client->clientId));
-        std::uint64_t seq = 0;
-        if (frame.root.hasProperty("seq"))
-            seq = static_cast<std::uint64_t>(static_cast<juce::int64>(frame.root["seq"]));
+        std::uint64_t seq = cmd.seq.has_value() ? static_cast<std::uint64_t>(*cmd.seq) : 0ull;
 
-        const auto resp = commandDispatcher_.execute(cmd, clientNumId, seq);
+        const auto resp = commandDispatcher_.execute(cmd, static_cast<uint32_t>(clientNumId), seq);
         const auto respJson = serialiseResponse(resp).toStdString();
 
         if (auto c = clientManager_.getClient(connectionId))
         {
             if (auto wsLocked = c->webSocket.lock())
+            {
                 webSocketServer_.sendText(wsLocked, respJson);
+                if (cmd.method == CommandMethod::SyncRequest && resp.success)
+                    webSocketServer_.sendText(wsLocked, stateObserver_.getFullSyncJson().toStdString());
+            }
         }
 
         // Immediately poll when offline (or notify observer thread when audio
@@ -374,7 +408,10 @@ namespace dsd::control
         if (engine_.isAudioCallbackActive())
             stateObserver_.notifyPollNow();
         else
+        {
             stateObserver_.pollState();
+            stateObserver_.pollV2Events(false);
+        }
     }
 
     void ControlServer::handlePing(ix::WebSocket& ws, const ParseResult& frame)
@@ -432,15 +469,55 @@ namespace dsd::control
 
         for (const auto& c : authClients)
         {
-            if (c->meteringSubscribed)
+            if (!c->meteringSubscribed && !(c->protocolVersion >= 2 && c->isSubscribedTo("meter")))
+                continue;
+
+            if (auto ws = c->webSocket.lock())
             {
-                if (auto ws = c->webSocket.lock())
+                if (webSocketServer_.getBufferedAmount(ws) < 32768)
                 {
-                    // If client's transmit buffer exceeds 32KB, it is experiencing network lag.
-                    // Drop superseded meter frames to avoid unbounded queue growth and latency buildup.
-                    if (webSocketServer_.getBufferedAmount(ws) < 32768)
+                    if (c->protocolVersion >= 2 && c->isSubscribedTo("meter"))
+                    {
+                        auto v = juce::JSON::parse(meterJson);
+                        if (auto* obj = v.getDynamicObject())
+                        {
+                            obj->setProperty("event", "meter");
+                            obj->setProperty("source", "internal");
+                            webSocketServer_.sendText(ws, juce::JSON::toString(v, false).toStdString());
+                        }
+                        else
+                        {
+                            webSocketServer_.sendText(ws, text);
+                        }
+                    }
+                    else
                     {
                         webSocketServer_.sendText(ws, text);
+                    }
+                }
+            }
+        }
+    }
+
+    void ControlServer::onV2Events(const std::vector<juce::String>& v2Events)
+    {
+        auto authClients = clientManager_.getAuthenticatedClients();
+        for (const auto& ev : v2Events)
+        {
+            const auto parsed = juce::JSON::parse(ev);
+            const std::string topic = parsed["event"].toString().toStdString();
+            if (topic.empty())
+                continue;
+
+            const std::string text = ev.toStdString();
+            for (const auto& c : authClients)
+            {
+                if (c->protocolVersion >= 2 && c->isSubscribedTo(topic))
+                {
+                    if (auto ws = c->webSocket.lock())
+                    {
+                        if (webSocketServer_.getBufferedAmount(ws) < 65536)
+                            webSocketServer_.sendText(ws, text);
                     }
                 }
             }

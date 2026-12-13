@@ -54,6 +54,7 @@ namespace dsd::control
         std::string clientId;       // Assigned server ID e.g. "c_1"
         std::string name;           // e.g. "Samsung A9"
         std::string type;           // e.g. "control_surface"
+        int protocolVersion { 1 };
         bool authenticated { false };
         std::set<std::string> subscriptions; // e.g. {"channel.state", "output.state", "route.state"}
         bool meteringSubscribed { false };
@@ -103,7 +104,8 @@ namespace dsd::control
                                                       std::shared_ptr<ix::WebSocket> ws,
                                                       const std::string& name,
                                                       const std::string& type,
-                                                      const std::string& pin);
+                                                      const std::string& pin,
+                                                      int protocolVersion = 1);
 
         void unregisterClient(const std::string& connectionId);
 
@@ -121,6 +123,7 @@ namespace dsd::control
         int getConnectedCount() const;
         int getAuthenticatedCount() const;
         bool hasAnyMeteringSubscriber() const;
+        bool hasAnyTopicSubscriber(const std::string& topic) const;
 
         void clear();
 

@@ -606,6 +606,7 @@ namespace dsd
         if (writeToLibraryIfGlobal && record.globalLibrary && libraryDir != juce::File{})
             writePresetFileAtomic(record);
 
+        presetChangeEpoch.fetch_add(1, std::memory_order_release);
         return true;
     }
 
@@ -726,6 +727,7 @@ namespace dsd
             activeBaselineValues.clear();
             activeModifiedFlag.store(false, std::memory_order_release);
         }
+        presetChangeEpoch.fetch_add(1, std::memory_order_release);
         return true;
     }
 
@@ -835,7 +837,10 @@ namespace dsd
     bool PresetManager::recallPresetById(const std::string& id,
                                          uint32_t clientId,
                                          uint64_t sequence,
-                                         ParamWriteSource source)
+                                         ParamWriteSource source,
+                                         std::optional<double> transitionMsOverride,
+                                         uint64_t* outAckToken,
+                                         bool applySynchronouslyIfOffline)
     {
         PresetRecord recCopy;
         std::unordered_map<std::string, float> numParams;
@@ -862,7 +867,9 @@ namespace dsd
         PresetDefinition def;
         def.id = recCopy.id;
         def.name = recCopy.name;
-        def.fadeMs = recCopy.fadeMs;
+        def.fadeMs = (transitionMsOverride.has_value() && *transitionMsOverride >= 0.0)
+                         ? *transitionMsOverride
+                         : recCopy.fadeMs;
         def.scope = recCopy.scope;
 
         auto& store = engine.getParamStore();
@@ -885,8 +892,20 @@ namespace dsd
             newBaseline[e.paramIndex] = e.targetValue;
         }
 
-        if (!engine.getSnapshotEngine().enqueueSnapshot(std::move(compiled), clientId, sequence, source))
+        const int64_t tStartTicks = juce::Time::getHighResolutionTicks();
+        uint64_t ackToken = 0;
+        if (!engine.getSnapshotEngine().enqueueSnapshot(std::move(compiled), clientId, sequence, source, &ackToken))
             return false;
+
+        if (outAckToken != nullptr)
+            *outAckToken = ackToken;
+
+        if (applySynchronouslyIfOffline && !engine.isAudioCallbackActive())
+        {
+            engine.getSnapshotEngine().applyAtBlockStart(
+                engine, DEFAULT_BUFFER_SIZE, engine.getProcessedSampleCount(), tStartTicks);
+            engine.getSnapshotEngine().drainEventsNonRt();
+        }
 
         applyBestEffortNonRtState(recCopy, strParams);
 
@@ -898,18 +917,22 @@ namespace dsd
             activeBaselineValues = std::move(newBaseline);
             activeModifiedFlag.store(false, std::memory_order_release);
         }
+        presetChangeEpoch.fetch_add(1, std::memory_order_release);
         return true;
     }
 
     bool PresetManager::recallPresetByName(const std::string& name,
                                            uint32_t clientId,
                                            uint64_t sequence,
-                                           ParamWriteSource source)
+                                           ParamWriteSource source,
+                                           std::optional<double> transitionMsOverride,
+                                           uint64_t* outAckToken,
+                                           bool applySynchronouslyIfOffline)
     {
         const auto recOpt = findPresetByName(name);
         if (!recOpt.has_value())
             return false;
-        return recallPresetById(recOpt->id, clientId, sequence, source);
+        return recallPresetById(recOpt->id, clientId, sequence, source, transitionMsOverride, outAckToken, applySynchronouslyIfOffline);
     }
 
     std::string PresetManager::getActivePresetId() const

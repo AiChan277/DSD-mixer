@@ -121,7 +121,7 @@ report.
   PRESET 10 "migration", "duplicate trigger"; four modes present on first start.
 - [x] **M3-03 Command path off the message thread** (B9, CTRL CP-2, ARCH 4). Accept: commands applied
   while a modal dialog blocks the message thread.
-- [ ] **M3-04 DSDCP v2 methods and events** (CTRL 4.1, 4.3 to 4.6). Accept: protocol tests per method;
+- [x] **M3-04 DSDCP v2 methods and events** (CTRL 4.1, 4.3 to 4.6). Accept: protocol tests per method;
   all v1 tests unchanged.
 - [ ] **M3-05 OSC server** (CTRL 5). Accept: CTRL 10 "OSC".
 - [ ] **M3-06 wss:// with Mbed TLS** (CTRL SEC-2). Accept: TLS handshake test with pinned fingerprint;

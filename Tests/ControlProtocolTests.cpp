@@ -28,6 +28,9 @@
 #include "Output/OutputManager.h"
 #include "Routing/RoutingEngine.h"
 #include "Params/EngineParamRegistry.h"
+#include "Session/PresetManager.h"
+#include "Plugin/BuiltInPlugins.h"
+#include "Graph/MixerBusBank.h"
 
 // Stage A, B & C: control protocol
 #include "Control/DSDCPTypes.h"
@@ -2384,6 +2387,386 @@ void testCommandPathOffMessageThreadDuringModalBlockM303()
               << maxAckMs << ")." << std::endl;
 }
 
+void testDscpV2CoexistenceAndEnvelopeM304()
+{
+    std::cout << "[TEST] M3-04 DSDCP v1+v2 coexistence, v2 envelope, -inf, and 64 KiB cap..." << std::endl;
+
+    auto engine = makeTestEngine();
+    const int port = 9195;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port));
+
+    auto connectAndHello = [&](int version, std::vector<std::string>& msgs, std::mutex& mtx, ix::WebSocket& ws)
+    {
+        ws.setUrl("ws://127.0.0.1:9195");
+        std::atomic<bool> open{false};
+        ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+        {
+            if (m->type == ix::WebSocketMessageType::Open)
+                open = true;
+            else if (m->type == ix::WebSocketMessageType::Message)
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                msgs.push_back(m->str);
+            }
+        });
+        ws.start();
+        for (int i = 0; i < 200 && !open; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(open);
+
+        ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":" + std::to_string(version)
+                    + ",\"client\":{\"name\":\"Client\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+
+        bool gotWelcome = false;
+        for (int i = 0; i < 200; ++i)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (const auto& s : msgs)
+                {
+                    auto p = juce::JSON::parse(juce::String(s));
+                    if (p["type"].toString() == "welcome")
+                    {
+                        CHECK(static_cast<int>(p["version"]) == version);
+                        gotWelcome = true;
+                        break;
+                    }
+                }
+                if (gotWelcome)
+                {
+                    msgs.clear();
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(gotWelcome);
+    };
+
+    ix::WebSocket ws1, ws2;
+    std::mutex mtx1, mtx2;
+    std::vector<std::string> msgs1, msgs2;
+    connectAndHello(1, msgs1, mtx1, ws1);
+    connectAndHello(2, msgs2, mtx2, ws2);
+
+    // v1 client sends v1 command -> receives v1 response format ("success": true, "id": ...)
+    ws1.sendText("{\"type\":\"command\",\"id\":\"v1_c\",\"method\":\"channel.fader\",\"params\":{\"channel\":1,\"value\":-5.0}}");
+    // v2 client sends v2 command -> receives v2 response format ("ok": true, "seq": 1842, "appliedAtSample", "latencyMs")
+    ws2.sendText("{\"type\":\"command\",\"seq\":1842,\"method\":\"param.set\",\"params\":{\"id\":\"ch.3.fader\",\"value\":\"-inf\",\"rampMs\":5}}");
+    // v2 invalid command -> returns { type: "error", seq: 1843, code: 4001 }
+    ws2.sendText("{\"type\":\"command\",\"seq\":1843,\"method\":\"param.set\",\"params\":{\"id\":\"ch.3.fader\",\"value\":999.0}}");
+
+    bool gotV1 = false, gotV2Ok = false, gotV2Err = false;
+    for (int i = 0; i < 200; ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx1);
+            for (const auto& s : msgs1)
+            {
+                auto p = juce::JSON::parse(juce::String(s));
+                if (p["type"].toString() == "response" && p["id"].toString() == "v1_c")
+                {
+                    CHECK(static_cast<bool>(p["success"]) == true);
+                    gotV1 = true;
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(mtx2);
+            for (const auto& s : msgs2)
+            {
+                auto p = juce::JSON::parse(juce::String(s));
+                if (p["type"].toString() == "response" && static_cast<juce::int64>(p["seq"]) == 1842)
+                {
+                    CHECK(static_cast<bool>(p["ok"]) == true);
+                    CHECK(p.hasProperty("appliedAtSample"));
+                    CHECK(p.hasProperty("latencyMs"));
+                    gotV2Ok = true;
+                }
+                if (p["type"].toString() == "error" && static_cast<juce::int64>(p["seq"]) == 1843)
+                {
+                    CHECK(static_cast<int>(p["code"]) == static_cast<int>(ErrorCode::ParameterOutOfRange));
+                    gotV2Err = true;
+                }
+            }
+        }
+        if (gotV1 && gotV2Ok && gotV2Err)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(gotV1 && gotV2Ok && gotV2Err);
+    CHECK(std::abs(engine->getChannelManager().getChannel(2)->getFaderDb() - dsd::MIN_FADER_DB) < 0.05f);
+
+    // CP-5: Reject > 64 KiB frame cleanly
+    juce::String bigPayload = "{\"type\":\"command\",\"seq\":1844,\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.name\",\"value\":\"";
+    for (int k = 0; k < 66000; ++k)
+        bigPayload << "a";
+    bigPayload << "\"}}";
+    const auto oversizeRes = parseFrame(bigPayload);
+    CHECK(oversizeRes.type == MessageType::Unknown);
+    CHECK(oversizeRes.parseError.contains("64 KiB"));
+
+    ws1.stop();
+    ws2.stop();
+    server.stop();
+    std::cout << "[PASS] M3-04 DSDCP v1+v2 coexistence, v2 envelope, -inf, and 64 KiB cap passed." << std::endl;
+}
+
+void testDscpV2EveryMethodM304()
+{
+    std::cout << "[TEST] M3-04 protocol verification per v2 method (CTRL 4.4)..." << std::endl;
+
+    auto engine = makeTestEngine();
+    CommandDispatcher disp(*engine);
+
+    auto runV2 = [&](juce::int64 seq, const juce::String& method, const juce::String& paramsJson)
+    {
+        DSDCPCommand cmd;
+        cmd.seq = seq;
+        cmd.protocolVersion = DSDCP_VERSION_V2;
+        cmd.method = commandMethodFromString(method);
+        cmd.params = juce::JSON::parse(paramsJson);
+        return disp.execute(cmd, 42, static_cast<uint64_t>(seq));
+    };
+
+    // 1. param.set + param.get (exact + glob)
+    {
+        auto r1 = runV2(1, "param.set", "{\"id\":\"ch.3.fader\",\"value\":-7.5,\"rampMs\":4.0}");
+        CHECK(r1.success && r1.hasAppliedSample && r1.hasLatencyMs);
+        CHECK(std::abs(engine->getParamStore().getFloatById("ch.3.fader") - (-7.5f)) < 0.01f);
+
+        auto r2 = runV2(2, "param.set", "{\"id\":\"ch.1.name\",\"value\":\"Lead Vocal\"}");
+        CHECK(r2.success);
+        CHECK(engine->getChannelManager().getChannel(0)->getName() == "Lead Vocal");
+
+        auto rBad = runV2(3, "param.set", "{\"id\":\"ch.99.nope\",\"value\":1.0}");
+        CHECK(!rBad.success && rBad.errorCode == ErrorCode::NotFound);
+
+        auto rGetOne = runV2(4, "param.get", "{\"id\":\"ch.3.fader\"}");
+        CHECK(rGetOne.success);
+        CHECK(std::abs(static_cast<double>(rGetOne.data["values"]["ch.3.fader"]) - (-7.5)) < 0.01);
+
+        auto rGetGlob = runV2(5, "param.get", "{\"id\":\"ch.3.*\"}");
+        CHECK(rGetGlob.success && static_cast<int>(rGetGlob.data["count"]) >= 12);
+        CHECK(rGetGlob.data["values"].hasProperty("ch.3.gain"));
+    }
+
+    // 2. param.setMany (atomic)
+    {
+        auto rMany = runV2(6, "param.setMany", "{\"items\":[{\"id\":\"ch.2.fader\",\"value\":-11.0},{\"id\":\"ch.2.mute\",\"value\":true}],\"rampMs\":2.0}");
+        CHECK(rMany.success && static_cast<int>(rMany.data["appliedCount"]) == 2);
+        CHECK(std::abs(engine->getChannelManager().getChannel(1)->getFaderDb() - (-11.0f)) < 0.05f);
+        CHECK(engine->getChannelManager().getChannel(1)->getMute());
+    }
+
+    // 3. param.safe
+    {
+        auto rSafeCh = runV2(7, "param.safe", "{\"id\":\"ch.4\",\"safe\":true}");
+        CHECK(rSafeCh.success && engine->getPresetManager().isChannelSafe(4));
+        auto rSafeParam = runV2(8, "param.safe", "{\"id\":\"ch.5.fader\",\"safe\":true}");
+        CHECK(rSafeParam.success && engine->getPresetManager().isParamSafe("ch.5.fader"));
+    }
+
+    // 4. preset.list / preset.store / preset.recall / preset.delete
+    {
+        auto rList = runV2(9, "preset.list", "{}");
+        CHECK(rList.success && rList.data["presets"].size() >= 4);
+
+        auto rStore = runV2(10, "preset.store", "{\"id\":\"user.test_mix\",\"name\":\"Test Mix\",\"scope\":{\"mix\":true,\"processing\":true,\"routing\":true,\"system\":false}}");
+        CHECK(rStore.success);
+
+        // Mutate param before recalling
+        CHECK(runV2(11, "param.set", "{\"id\":\"ch.3.fader\",\"value\":-2.0}").success);
+
+        auto rRecall = runV2(12, "preset.recall", "{\"id\":\"user.test_mix\",\"transitionMs\":0.0}");
+        CHECK(rRecall.success && rRecall.hasRecallTiming);
+        CHECK(rRecall.recallMs < 10.0 && !rRecall.budgetExceeded);
+        CHECK(std::abs(engine->getChannelManager().getChannel(2)->getFaderDb() - (-7.5f)) < 0.1f);
+
+        auto rRecallName = runV2(13, "preset.recall", "{\"name\":\"Singing\"}");
+        CHECK(rRecallName.success && engine->getPresetManager().getActivePresetId() == dsd::PresetManager::kModeSingingId);
+
+        auto rDelBuiltIn = runV2(14, "preset.delete", "{\"id\":\"mode.singing\"}");
+        CHECK(!rDelBuiltIn.success && rDelBuiltIn.errorCode == ErrorCode::Conflict);
+
+        auto rDelUser = runV2(15, "preset.delete", "{\"id\":\"user.test_mix\"}");
+        CHECK(rDelUser.success);
+    }
+
+    // 5. source.assign & source.list
+    {
+        CHECK(runV2(16, "source.assign", "{\"ch\":1,\"source\":{\"kind\":\"sine\",\"frequencyHz\":880,\"amplitude\":0.3}}").success);
+        CHECK(dynamic_cast<const dsd::SineGeneratorSource*>(engine->getChannelManager().getChannel(0)->getInputSource()) != nullptr);
+
+        CHECK(runV2(17, "source.assign", "{\"ch\":2,\"source\":{\"kind\":\"noise\",\"amplitude\":0.1}}").success);
+        CHECK(dynamic_cast<const dsd::NoiseGeneratorSource*>(engine->getChannelManager().getChannel(1)->getInputSource()) != nullptr);
+
+        CHECK(runV2(18, "source.assign", "{\"ch\":3,\"source\":{\"kind\":\"device\",\"left\":0,\"right\":1}}").success);
+        CHECK(dynamic_cast<const dsd::HardwareInputSource*>(engine->getChannelManager().getChannel(2)->getInputSource()) != nullptr);
+
+        auto rSrcPlayer = runV2(19, "source.assign", "{\"ch\":1,\"source\":{\"kind\":\"player\"}}");
+        CHECK(!rSrcPlayer.success && rSrcPlayer.errorCode == ErrorCode::NotImplemented && rSrcPlayer.errorMessage.contains("M7-06"));
+        auto rSrcVirt = runV2(20, "source.assign", "{\"ch\":1,\"source\":{\"kind\":\"virtual\"}}");
+        CHECK(!rSrcVirt.success && rSrcVirt.errorCode == ErrorCode::NotImplemented && rSrcVirt.errorMessage.contains("M9-01"));
+
+        auto rSrcList = runV2(21, "source.list", "{\"ch\":1}");
+        CHECK(rSrcList.success && rSrcList.data["channels"].size() == 1);
+        CHECK(rSrcList.data["channels"][0]["source"]["kind"].toString() == "generator.sine");
+    }
+
+    // 6. plugin.list / plugin.bypass / plugin.param
+    {
+        auto gate = dsd::BuiltInPlugins::create(dsd::BuiltInPlugins::kGateId);
+        CHECK(gate != nullptr);
+        engine->getChannelManager().getChannel(0)->getPluginRack().addPlugin(std::move(gate), "DSD Gate");
+
+        auto rPlugList = runV2(22, "plugin.list", "{\"ch\":1}");
+        CHECK(rPlugList.success && rPlugList.data["plugins"].size() == 1);
+
+        CHECK(runV2(23, "plugin.bypass", "{\"ch\":1,\"slot\":1,\"bypassed\":true}").success);
+        CHECK(engine->getChannelManager().getChannel(0)->getPluginRack().isBypassed(0));
+
+        CHECK(runV2(24, "plugin.param", "{\"ch\":1,\"slot\":1,\"index\":0,\"value\":0.4}").success);
+        const float pVal = engine->getChannelManager().getChannel(0)->getPluginRack().getSlot(0)->instance->getParameters()[0]->getValue();
+        CHECK(std::abs(pVal - 0.4f) < 0.05f);
+    }
+
+    // 7. route.set
+    {
+        CHECK(runV2(25, "route.set", "{\"from\":\"ch.1\",\"to\":\"out.3\",\"enabled\":true,\"level\":-6.0,\"pre\":true,\"pan\":0.5}").success);
+        CHECK(engine->getRoutingEngine().isRouteEnabled(0, 2));
+        CHECK(engine->getRoutingEngine().isRoutePreFader(0, 2));
+        CHECK(std::abs(engine->getRoutingEngine().getRouteGainDb(0, 2) - (-6.0f)) < 0.01f);
+        CHECK(std::abs(engine->getRoutingEngine().getRoutePan(0, 2) - 0.5f) < 0.01f);
+    }
+
+    // 8. loudness.target / loudness.reset / limiter.set / duck.rule.set / system.info
+    {
+        CHECK(runV2(26, "loudness.target", "{\"bus\":\"out.2\",\"target\":-16.0}").success);
+        CHECK(std::abs(engine->getOutputManager().getOutput(1)->getLoudnessTargetLufs() - (-16.0f)) < 0.01f);
+        CHECK(runV2(27, "loudness.reset", "{\"bus\":\"out.2\"}").success);
+
+        CHECK(runV2(28, "limiter.set", "{\"bus\":\"master\",\"enabled\":true,\"ceiling\":-1.5,\"release\":80.0}").success);
+        CHECK(engine->getBusBank().getMaster(0)->getLimiter().isEnabled());
+        CHECK(std::abs(engine->getBusBank().getMaster(0)->getLimiter().getCeilingDb() - (-1.5f)) < 0.01f);
+
+        CHECK(runV2(29, "duck.rule.set", "{\"rule\":1,\"enabled\":true,\"trigger\":0,\"targets\":[2,3],\"thresholdDb\":-30.0,\"depthDb\":-9.0}").success);
+        CHECK(engine->getAutoDucker().getRule(0).enabled.load());
+        CHECK(engine->getAutoDucker().getRule(0).targetMask.load() == ((1u << 1) | (1u << 2)));
+
+        auto rSys = runV2(30, "system.info", "{}");
+        CHECK(rSys.success && static_cast<int>(rSys.data["blockSize"]) == 128);
+        CHECK(rSys.data["latency"].hasProperty("totalInputToOutputMs"));
+    }
+
+    // 9. R-02 explicit M6 stubs (rec.*, delay.*, talkback.set, surface.lock)
+    {
+        auto rRec = runV2(31, "rec.start", "{}");
+        CHECK(!rRec.success && rRec.errorCode == ErrorCode::NotImplemented && rRec.errorMessage.contains("M6-07"));
+        auto rDel = runV2(32, "delay.dump", "{\"bus\":\"master\"}");
+        CHECK(!rDel.success && rDel.errorCode == ErrorCode::NotImplemented && rDel.errorMessage.contains("M6-05"));
+        auto rTb = runV2(33, "talkback.set", "{\"on\":true}");
+        CHECK(!rTb.success && rTb.errorCode == ErrorCode::NotImplemented && rTb.errorMessage.contains("M6-04"));
+        auto rLock = runV2(34, "surface.lock", "{\"locked\":true}");
+        CHECK(!rLock.success && rLock.errorCode == ErrorCode::NotImplemented && rLock.errorMessage.contains("M6-08"));
+    }
+
+    std::cout << "[PASS] M3-04 every DSDCP v2 method verified cleanly." << std::endl;
+}
+
+void testDscpV2EventsAndTelemetryM304()
+{
+    std::cout << "[TEST] M3-04 DSDCP v2 topics (param/preset/loudness/meter/system)..." << std::endl;
+
+    auto engine = makeTestEngine();
+    const int port = 9196;
+    ControlServer server(*engine, port);
+    CHECK(server.setPin("842719"));
+    CHECK(server.start(port));
+
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9196");
+    std::mutex mtx;
+    std::vector<std::string> msgs;
+    std::atomic<bool> open{false};
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+            open = true;
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.push_back(m->str);
+        }
+    });
+    ws.start();
+    for (int i = 0; i < 200 && !open; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(open);
+
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"V2Tel\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    for (int i = 0; i < 200; ++i)
+    {
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (msgs.size() >= 2) { msgs.clear(); ready = true; }
+        }
+        if (ready) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    ws.sendText("{\"type\":\"subscribe\",\"topics\":[\"param\",\"preset\",\"loudness\",\"meter\",\"system\"]}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    // Trigger param change + preset recall + force periodic poll
+    ws.sendText("{\"type\":\"command\",\"seq\":100,\"method\":\"param.set\",\"params\":{\"id\":\"ch.2.fader\",\"value\":-4.0}}");
+    ws.sendText("{\"type\":\"command\",\"seq\":101,\"method\":\"preset.recall\",\"params\":{\"name\":\"Chat\"}}");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    server.getStateObserver().pollV2Events(true);
+    server.getStateObserver().pollMeters();
+
+    bool gotParam = false, gotPreset = false, gotLoudness = false, gotSystem = false, gotMeter = false;
+    for (int i = 0; i < 200; ++i)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& s : msgs)
+            {
+                auto p = juce::JSON::parse(juce::String(s));
+                if (p["type"].toString() == "event")
+                {
+                    const auto ev = p["event"].toString();
+                    if (ev == "param" && p.hasProperty("source") && p["changes"].isArray())
+                        gotParam = true;
+                    else if (ev == "preset" && p["activeId"].toString() == dsd::PresetManager::kModeChatId)
+                        gotPreset = true;
+                    else if (ev == "loudness" && p["buses"].isObject())
+                        gotLoudness = true;
+                    else if (ev == "system" && p.hasProperty("recallHistogram") && p.hasProperty("serverStates"))
+                        gotSystem = true;
+                    else if (ev == "meter" && p["channels"].isArray())
+                        gotMeter = true;
+                }
+            }
+        }
+        if (gotParam && gotPreset && gotLoudness && gotSystem && gotMeter)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(gotParam);
+    CHECK(gotPreset);
+    CHECK(gotLoudness);
+    CHECK(gotSystem);
+    CHECK(gotMeter);
+
+    ws.stop();
+    server.stop();
+    std::cout << "[PASS] M3-04 DSDCP v2 topics (param/preset/loudness/meter/system) passed." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -2455,6 +2838,9 @@ int main()
     testEveryV1CommandMapsAndWritesToParamStore();
     testRoutePanProtocolDrivesAudioOutput();
     testCommandPathOffMessageThreadDuringModalBlockM303();
+    testDscpV2CoexistenceAndEnvelopeM304();
+    testDscpV2EveryMethodM304();
+    testDscpV2EventsAndTelemetryM304();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

@@ -117,17 +117,24 @@ namespace dsd
         bool recallPresetById(const std::string& id,
                               uint32_t clientId = 0,
                               uint64_t sequence = 0,
-                              ParamWriteSource source = ParamWriteSource::Snapshot);
+                              ParamWriteSource source = ParamWriteSource::Snapshot,
+                              std::optional<double> transitionMsOverride = std::nullopt,
+                              uint64_t* outAckToken = nullptr,
+                              bool applySynchronouslyIfOffline = false);
         bool recallPresetByName(const std::string& name,
                                 uint32_t clientId = 0,
                                 uint64_t sequence = 0,
-                                ParamWriteSource source = ParamWriteSource::Snapshot);
+                                ParamWriteSource source = ParamWriteSource::Snapshot,
+                                std::optional<double> transitionMsOverride = std::nullopt,
+                                uint64_t* outAckToken = nullptr,
+                                bool applySynchronouslyIfOffline = false);
 
         // Active / modified state (PR-7)
         std::string getActivePresetId() const;
         std::string getActivePresetName() const;
         bool isActivePresetModified() const;
         void clearActiveModifiedFlag();
+        uint64_t getPresetChangeEpoch() const noexcept { return presetChangeEpoch.load(std::memory_order_acquire); }
 
         // Session schema 2 persistence
         juce::var exportSessionPresetsToVar() const;
@@ -167,6 +174,7 @@ namespace dsd
         std::string activePresetName;
         PresetScope activePresetScope{};
         std::atomic<bool> activeModifiedFlag{false};
+        std::atomic<uint64_t> presetChangeEpoch{0};
         std::unordered_map<uint32_t, float> activeBaselineValues;
     };
 } // namespace dsd

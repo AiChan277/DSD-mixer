@@ -157,14 +157,16 @@ namespace dsd
         bool enqueueSnapshot(std::unique_ptr<CompiledSnapshot> snapshot,
                              uint32_t clientId = 0,
                              uint64_t sequence = 0,
-                             ParamWriteSource source = ParamWriteSource::Snapshot) noexcept;
+                             ParamWriteSource source = ParamWriteSource::Snapshot,
+                             uint64_t* outAckToken = nullptr) noexcept;
 
         bool enqueueParamWrite(uint32_t paramIndex,
                                float value,
                                float rampMs = -1.0f,
                                uint32_t clientId = 0,
                                uint64_t sequence = 0,
-                               ParamWriteSource source = ParamWriteSource::Network) noexcept;
+                               ParamWriteSource source = ParamWriteSource::Network,
+                               uint64_t* outAckToken = nullptr) noexcept;
 
         // Single-consumer RT entry point called at the start of every audio block BEFORE DSP.
         bool applyAtBlockStart(AudioEngine& engine,
@@ -173,8 +175,20 @@ namespace dsd
                                int64_t blockStartQpcTicks) noexcept;
         void advanceActiveRampsForChunk(ParamStore& store, int numSamples) noexcept { advanceActiveFloatRampsRt(store, numSamples); }
 
-        // Non-RT ack retrieval & retired snapshot/plan reclamation.
+        // Non-RT ack retrieval, recall latency summary, & retired snapshot/plan reclamation.
+        struct RecallLatencySummary
+        {
+            uint64_t count{0};
+            double p50Ms{0.0};
+            double p99Ms{0.0};
+            double maxMs{0.0};
+        };
+
         bool popAck(EngineAckEvent& out) noexcept { return eventRing->tryPop(out); }
+        size_t drainEventsNonRt();
+        bool waitForAckNonRt(uint64_t ackToken, int timeoutMs, EngineAckEvent& outAck);
+        RecallLatencySummary getRecallLatencySummary() const;
+        void recordRecallLatencyNonRt(double ms);
         size_t reclaimRetiredSnapshots(AudioEngine& engine);
         void drainAndCleanup(EpochReclaimer& planReclaimer);
 
@@ -244,6 +258,11 @@ namespace dsd
         std::unique_ptr<std::array<ClientSequenceSlot, kMaxTrackedClients>> clientSeqSlots;
         uint64_t seqAccessClock{0};
         mutable std::atomic<uint64_t> nextCompileGen{1};
+
+        std::atomic<uint64_t> nextAckToken{1};
+        mutable std::mutex ackMutex;
+        std::vector<EngineAckEvent> recentAcks;
+        std::vector<double> recallLatencySamplesMs;
 
         std::atomic<uint64_t> appliedSnapshotCount{0};
         std::atomic<uint64_t> lastAppliedSample{0};

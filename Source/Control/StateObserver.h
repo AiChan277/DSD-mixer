@@ -14,8 +14,10 @@
 #include <juce_core/juce_core.h>
 #include "Control/DSDCPTypes.h"
 #include "Control/MixerStateSnapshot.h"
+#include "Params/ParamStore.h"
 #include <vector>
 #include <algorithm>
+#include <functional>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -28,7 +30,7 @@ namespace dsd
 
 namespace dsd::control
 {
-    class StateObserver
+    class StateObserver : public ParamStore::Listener
     {
     public:
         class Listener
@@ -39,10 +41,12 @@ namespace dsd::control
             virtual void onStateEvents(const std::vector<juce::String>& events) = 0;
             // Called from the StateObserver worker thread with metering readings if metering is enabled.
             virtual void onMeterEvent(const juce::String& meterJson) {}
+            // Called from the StateObserver worker or command thread with DSDCP v2 topic events (CTRL 4.5, 4.6).
+            virtual void onV2Events(const std::vector<juce::String>& v2Events) { (void) v2Events; }
         };
 
-        explicit StateObserver(AudioEngine& engine, int timerHz = 30);
-        ~StateObserver();
+        explicit StateObserver(AudioEngine& engine, int timerHz = 60);
+        ~StateObserver() override;
 
         // Worker loop lifecycle (independent of JUCE message thread)
         void start();
@@ -55,21 +59,30 @@ namespace dsd::control
         void addListener(Listener* l);
         void removeListener(Listener* l);
 
-        // Manual polling (thread-safe; detects parameter changes and triggers onStateEvents)
+        // Manual polling (thread-safe; detects v1 parameter changes and triggers onStateEvents)
         std::vector<juce::String> pollState();
+
+        // Manual v2 topic polling (param, preset, loudness, system)
+        std::vector<juce::String> pollV2Events(bool forcePeriodic = false);
 
         // Manual meter polling (generates meters event and triggers onMeterEvent)
         juce::String pollMeters();
 
-        // Metering configuration
+        // Telemetry configuration
         void setMeteringEnabled(bool enabled) noexcept { meteringEnabled_.store(enabled, std::memory_order_relaxed); }
         bool isMeteringEnabled() const noexcept { return meteringEnabled_.load(std::memory_order_relaxed); }
+        void setLoudnessTelemetryEnabled(bool enabled) noexcept { loudnessTelemetryEnabled_.store(enabled, std::memory_order_relaxed); }
+        void setSystemTelemetryEnabled(bool enabled) noexcept { systemTelemetryEnabled_.store(enabled, std::memory_order_relaxed); }
+        void setSystemTelemetryProvider(std::function<juce::var()> provider);
 
         void setMeterIntervalMs(int intervalMs) noexcept
         {
             meterIntervalMs_.store(std::max(DSDCP_METER_MIN_INTERVAL_MS, intervalMs), std::memory_order_relaxed);
         }
         int getMeterIntervalMs() const noexcept { return meterIntervalMs_.load(std::memory_order_relaxed); }
+
+        // ParamStore::Listener
+        void onParamsChanged(const std::vector<ParamChangeEvent>& changes) override;
 
         // Full state snapshot (e.g. for handshake "sync" message)
         juce::String getFullSyncJson() const;
@@ -81,16 +94,25 @@ namespace dsd::control
         void runLoop();
 
         AudioEngine& engine_;
-        std::atomic<int> timerHz_ { 30 };
+        std::atomic<int> timerHz_ { 60 };
 
         mutable std::mutex stateMutex_;
         MixerStateSnapshot lastSnapshot_;
         juce::uint32 lastMeterTimeMs_ { 0 };
+        juce::uint32 lastLoudnessTimeMs_ { 0 };
+        juce::uint32 lastSystemTimeMs_ { 0 };
+        uint64_t lastPresetEpoch_ { 0 };
+
+        mutable std::mutex v2Mutex_;
+        std::vector<ParamChangeEvent> pendingParamChanges_;
+        std::function<juce::var()> systemTelemetryProvider_;
 
         mutable std::recursive_mutex listenersMutex_;
         std::vector<Listener*> listeners_;
 
         std::atomic<bool> meteringEnabled_ { false };
+        std::atomic<bool> loudnessTelemetryEnabled_ { false };
+        std::atomic<bool> systemTelemetryEnabled_ { false };
         std::atomic<int> meterIntervalMs_ { 100 }; // default 100ms
 
         std::mutex threadMutex_;

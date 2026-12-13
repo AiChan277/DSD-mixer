@@ -34,7 +34,8 @@ namespace dsd::control
     // Returns nullopt on success and a failed DSDCPResponse on parse error.
     // The DSDCPResponse carries an empty id if the id field itself is malformed.
     std::optional<DSDCPResponse> extractCommand(const ParseResult& frame,
-                                                DSDCPCommand&       outCommand);
+                                                DSDCPCommand&       outCommand,
+                                                int                 clientProtocolVersion = DSDCP_VERSION_V1);
 
     // =========================================================================
     // Serialisation — structured types → JSON text
@@ -46,7 +47,13 @@ namespace dsd::control
     // Serialise a server-sent "hello" acknowledgement / welcome message.
     // capabilities is a juce::var object (e.g. channels:16, outputs:4, …).
     juce::String serialiseWelcome(const juce::String& clientId,
-                                  const juce::var&    capabilities);
+                                  const juce::var&    capabilities,
+                                  int                 protocolVersion = DSDCP_VERSION);
+
+    // Serialise a v2 event frame (CTRL 4.5, 4.6).
+    juce::String serialiseV2Event(const juce::String& topic,
+                                  const juce::String& sourceTag,
+                                  const juce::var&    payload);
 
     // Serialise a ping frame (timestamp = milliseconds since epoch).
     juce::String serialisePing(juce::int64 timestampMs);

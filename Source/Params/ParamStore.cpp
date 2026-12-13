@@ -120,6 +120,52 @@ namespace dsd
         return std::nullopt;
     }
 
+    namespace
+    {
+        bool matchGlob(const char* pattern, const char* text) noexcept
+        {
+            const char* starP = nullptr;
+            const char* starT = nullptr;
+            while (*text != '\0')
+            {
+                if (*pattern == '?' || *pattern == *text)
+                {
+                    ++pattern;
+                    ++text;
+                }
+                else if (*pattern == '*')
+                {
+                    starP = pattern++;
+                    starT = text;
+                }
+                else if (starP != nullptr)
+                {
+                    pattern = starP + 1;
+                    text = ++starT;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            while (*pattern == '*')
+                ++pattern;
+            return *pattern == '\0';
+        }
+    }
+
+    std::vector<ParamDescriptor> ParamStore::listDescriptorsMatching(const std::string& pattern) const
+    {
+        std::vector<ParamDescriptor> out;
+        std::lock_guard<std::mutex> lock(registryMutex);
+        for (const auto& d : descriptors)
+        {
+            if (pattern.empty() || matchGlob(pattern.c_str(), d.id.c_str()))
+                out.push_back(d);
+        }
+        return out;
+    }
+
     void ParamStore::linkExclusiveBoolPair(uint32_t indexA, uint32_t indexB) noexcept
     {
         const size_t n = paramCount.load(std::memory_order_acquire);
@@ -424,6 +470,27 @@ namespace dsd
         if (it == stringParams.end())
             return fallback;
         return it->second.value;
+    }
+
+    std::optional<std::string> ParamStore::getStringParamExact(const std::string& id) const
+    {
+        std::lock_guard<std::mutex> lock(stringMutex);
+        const auto it = stringParams.find(id);
+        if (it == stringParams.end())
+            return std::nullopt;
+        return it->second.value;
+    }
+
+    std::vector<std::string> ParamStore::listStringParamIdsMatching(const std::string& pattern) const
+    {
+        std::vector<std::string> out;
+        std::lock_guard<std::mutex> lock(stringMutex);
+        for (const auto& [k, _] : stringParams)
+        {
+            if (pattern.empty() || matchGlob(pattern.c_str(), k.c_str()))
+                out.push_back(k);
+        }
+        return out;
     }
 
     void ParamStore::addListener(Listener* listener)

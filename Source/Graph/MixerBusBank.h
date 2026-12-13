@@ -84,6 +84,8 @@ namespace dsd
         const TruePeakLimiter& getLimiter() const noexcept { return limiter; }
         LoudnessMeter& getLoudnessMeter() noexcept { return loudness; }
         const LoudnessMeter& getLoudnessMeter() const noexcept { return loudness; }
+        void setLoudnessTargetLufs(float targetLufs) noexcept { loudnessTargetLufs.store(std::clamp(targetLufs, -36.0f, -6.0f), std::memory_order_relaxed); }
+        float getLoudnessTargetLufs() const noexcept { return loudnessTargetLufs.load(std::memory_order_relaxed); }
         MeterValues& getMeterValues() noexcept { return meterValues; }
         const MeterValues& getMeterValues() const noexcept { return meterValues; }
 
@@ -115,6 +117,7 @@ namespace dsd
         PluginRack pluginRack;
         TruePeakLimiter limiter;
         LoudnessMeter loudness;
+        std::atomic<float> loudnessTargetLufs{-14.0f};
         MeterProcessor meterProcessor;
         MeterValues meterValues;
         juce::MidiBuffer midiBuffer;

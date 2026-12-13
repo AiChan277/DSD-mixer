@@ -70,30 +70,30 @@ to v2 internally. v1 is removed only by an owner decision.
 
 Responses: `{ "type": "response", "seq": 1842, "ok": true, "appliedAtSample": 912384, "latencyMs": 4.1 }`
 or `{ "type": "error", "seq": 1842, "code": 4001, "message": "..." }`. Error codes keep the v1 table
-and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`.
+and add 4040 `NotFound`, 4090 `Conflict`, 4290 `LockedOut`, 4230 `SurfaceLocked`, 5010 `NotImplemented` (naming the owning task for deferred M6/M7 paths).
 
 ### 4.4 Methods
 
 | Method | Params | Notes |
 |---|---|---|
 | `param.set` | `id`, `value`, optional `rampMs` | any store parameter allowed by the role |
-| `param.setMany` | list of `{id, value}`, optional `rampMs` | applied in one block |
-| `param.get` | `id` or glob (`ch.3.*`) | |
-| `param.safe` | `id` or `ch.N`, `safe` | recall-safe (SPEC_PRESET 5) |
-| `preset.list` | | ids, names, scope, active, modified |
+| `param.setMany` | `items` (list of `{id, value}`), optional `rampMs` | applied atomically in one block |
+| `param.get` | `id` or glob (`ch.3.*`) | returns matching key/value map in `result.values` |
+| `param.safe` | `id` (`<param>` or `ch.N`), `safe` | recall-safe (SPEC_PRESET 5) |
+| `preset.list` | | `result.presets` with ids, names, scope, active, modified |
 | `preset.recall` | `id` or `name`, optional `transitionMs` | acknowledgement carries `recallMs`, `budgetExceeded` |
-| `preset.store` | `id` or `name`, optional `scope` | role `control` |
-| `preset.delete` | `id` | role `control` |
-| `source.list`, `source.assign` | `ch`, source descriptor | sources: device pair, app (exe name), player, generator, virtual endpoint |
-| `plugin.list`, `plugin.bypass`, `plugin.param` | `ch`, slot, index | |
-| `route.set` | `from`, `to`, `enabled`, `level`, `pre`, `pan` | replaces v1 `route.*` |
-| `loudness.reset`, `loudness.target` | bus, target | |
-| `limiter.set` | bus, `enabled`, `ceiling` | |
-| `duck.rule.set` | rule fields of SPEC_BROADCAST 12 | |
-| `rec.start`, `rec.stop`, `rec.marker` | optional label | SPEC_BROADCAST 9 |
-| `delay.dump`, `delay.set` | bus, seconds | SPEC_BROADCAST 7 |
-| `talkback.set` | `on`, destination | |
-| `surface.lock` | `locked` | SPEC_BROADCAST 10 |
+| `preset.store` | `id` or `name`, optional `scope`, `fadeMs`, `globalLibrary` | role `control` |
+| `preset.delete` | `id` | role `control` (`4090` if built-in mode) |
+| `source.list`, `source.assign` | `ch` (1-based), `source` descriptor | sources: device pair (`device`), app (`app` / exe name), generator (`sine`/`noise`), `none`; `player` -> `5010` (`M7-06`), `virtual` -> `5010` (`M9-01`) |
+| `plugin.list`, `plugin.bypass`, `plugin.param` | `ch` (1-based), `slot` (1-based), `index`, `bypassed`/`value` | |
+| `route.set` | `from` (`ch.N` or N), `to` (`out.M` or M), optional `enabled`, `level`, `pre`, `pan` | replaces v1 `route.*` |
+| `loudness.reset`, `loudness.target` | `bus` (`out.M`, `master`, `mtx.M`), `target` (LUFS) | resets or sets bus loudness target |
+| `limiter.set` | `bus` (`out.M`, `master`, `mtx.M`), optional `enabled`, `ceiling`, `release` | updates bus true-peak limiter |
+| `duck.rule.set` | `rule` (1..4) and fields of SPEC_BROADCAST 12 (`enabled`, `trigger`, `targetMask`/`targets`, `thresholdDb`, `depthDb`, `attackMs`, `holdMs`, `releaseMs`) | updates auto-ducker rule |
+| `rec.start`, `rec.stop`, `rec.marker` | optional label | SPEC_BROADCAST 9 (returns `5010` naming `M6-07` until implemented) |
+| `delay.dump`, `delay.set` | bus, seconds | SPEC_BROADCAST 7 (returns `5010` naming `M6-05` until implemented) |
+| `talkback.set` | `on`, destination | returns `5010` naming `M6-04` until implemented |
+| `surface.lock` | `locked` | SPEC_BROADCAST 10 (returns `5010` naming `M6-08` until implemented) |
 | `sync.request` | | full state |
 | `system.info` | | version, sample rate, block, latency per path (ARCHITECTURE 9.2) |
 
