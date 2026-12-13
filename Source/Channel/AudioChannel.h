@@ -84,6 +84,9 @@ namespace dsd
         int getInputChannelIndex() const noexcept { return inputChannelIndex; }
         void setInputChannelIndex(int idx) { inputChannelIndex = idx; }
 
+        void setPendingAppCaptureExe(const std::string& exeName);
+        std::string getPendingAppCaptureExe() const;
+
         void setInputSource(std::unique_ptr<AudioInputSource> source);
         AudioInputSource* getInputSource() const noexcept { return activeSource.load(std::memory_order_acquire); }
 
@@ -155,6 +158,7 @@ namespace dsd
         ChannelID channelID;
         std::string name;
         std::string inputDeviceName{"None"};
+        std::string pendingAppCaptureExe;
         int inputChannelIndex{-1};
 
         std::atomic<float> gainDb{0.0f};

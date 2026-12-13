@@ -190,6 +190,18 @@ namespace dsd
         return sourceReclaimer.getRetiredCount();
     }
 
+    void AudioChannel::setPendingAppCaptureExe(const std::string& exeName)
+    {
+        std::lock_guard<std::mutex> lock(sourceControlMutex);
+        pendingAppCaptureExe = exeName;
+    }
+
+    std::string AudioChannel::getPendingAppCaptureExe() const
+    {
+        std::lock_guard<std::mutex> lock(sourceControlMutex);
+        return pendingAppCaptureExe;
+    }
+
     void AudioChannel::processBlock(const juce::AudioBuffer<float>& deviceInputBuffer, int numSamples)
     {
         if (numSamples <= 0)

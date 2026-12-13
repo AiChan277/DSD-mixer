@@ -87,7 +87,12 @@ namespace dsd
         {
             outputManager.reclaimRetiredSinks();
             channelManager.reclaimRetiredSources();
+            pollAppCaptureRebindIfDue(500);
         }
+
+        // Rebind any channel waiting for a delayed/restarted application capture target (M1-09, B10)
+        int pollAppCaptureRebind();
+        int pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs = 500);
 
     private:
         ChannelManager channelManager;
@@ -103,6 +108,7 @@ namespace dsd
 
         void updateDelayCompensation() noexcept;
         BlockTimingHistogram blockTimingHistogram;
+        std::atomic<juce::uint32> lastRebindPollMs{0};
 
         double currentSampleRate{DEFAULT_SAMPLE_RATE};
         int currentBlockSize{DEFAULT_BUFFER_SIZE};

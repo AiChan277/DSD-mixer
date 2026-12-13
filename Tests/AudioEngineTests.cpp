@@ -3602,6 +3602,124 @@ void testRcuSourceSwapNoDropoutsAndCrossfades()
     std::cout << "[PASS] M1-06 1100 concurrent RCU source swaps: 0 silent blocks, 0 audio-thread prepares, 0 leaks." << std::endl;
 }
 
+void testAppCaptureRebindAfterSessionLoad()
+{
+    std::cout << "Testing M1-09: App capture rebinds by exe name when target process starts after session load..." << std::endl;
+
+    const juce::File dummyExe = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                    .getSiblingFile("dsd_dummy_capture_app.exe");
+    CHECK(dummyExe.existsAsFile());
+    CHECK(dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app") == 0);
+
+    const juce::File sessFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                    .getChildFile("test_m109_app_rebind.dsd");
+    const char* sessJson = R"JSON({
+        "channels": [
+            {
+                "name": "Game Audio",
+                "gainDb": 0.0,
+                "faderDb": 0.0,
+                "pan": 0.0,
+                "mute": false,
+                "solo": false,
+                "directMonitor": false,
+                "disableOutput": false,
+                "phaseInvert": false,
+                "forceMono": false,
+                "inputDeviceName": "dsd_dummy_capture_app",
+                "inputChannelIndex": 0
+            }
+        ]
+    })JSON";
+    CHECK(sessFile.replaceWithText(sessJson));
+
+    dsd::AudioEngine engine;
+    dsd::AudioDeviceManager devMgr;
+    engine.prepare(48000.0, 128, 2);
+
+    CHECK(dsd::SessionManager::loadSessionFromFile(sessFile, engine, devMgr));
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    CHECK(ch0->getInputDeviceName() == "dsd_dummy_capture_app");
+    CHECK(dsd::WindowAudioCapture::normalizeExeName(juce::String(ch0->getPendingAppCaptureExe()))
+          == "dsd_dummy_capture_app");
+
+    // Process is not running yet -> remains NullInputSource and pollAppCaptureRebind() returns 0
+    bool hasCaptureBeforeStart = false;
+    ch0->withInputSource([&hasCaptureBeforeStart](const dsd::AudioInputSource* src)
+    {
+        hasCaptureBeforeStart = (dynamic_cast<const dsd::WindowAudioCapture*>(src) != nullptr);
+    });
+    CHECK(!hasCaptureBeforeStart);
+    CHECK(engine.pollAppCaptureRebind() == 0);
+
+    // 1. Start the dummy process AFTER session load and verify automatic rebind
+    juce::ChildProcess proc1;
+    CHECK(proc1.start(dummyExe.getFullPathName()));
+    juce::uint32 pid1 = 0;
+    for (int i = 0; i < 40 && pid1 == 0; ++i)
+    {
+        pid1 = dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app.exe");
+        if (pid1 == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    CHECK(pid1 != 0);
+
+    const int rebound1 = engine.pollAppCaptureRebind();
+    CHECK(rebound1 == 1);
+
+    juce::uint32 boundPid1 = 0;
+    juce::String boundName1;
+    ch0->withInputSource([&](const dsd::AudioInputSource* src)
+    {
+        if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+        {
+            boundPid1 = wac->getTargetPid();
+            boundName1 = wac->getProcessName();
+        }
+    });
+    CHECK(boundPid1 == pid1);
+    CHECK(boundName1.equalsIgnoreCase("dsd_dummy_capture_app"));
+    CHECK(engine.pollAppCaptureRebind() == 0); // already bound and alive
+
+    // 2. Kill first process and launch a second instance -> must rebind to the new PID
+    proc1.kill();
+    proc1.waitForProcessToFinish(2000);
+    for (int i = 0; i < 40 && dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app") != 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    juce::ChildProcess proc2;
+    CHECK(proc2.start(dummyExe.getFullPathName()));
+    juce::uint32 pid2 = 0;
+    for (int i = 0; i < 40 && pid2 == 0; ++i)
+    {
+        pid2 = dsd::WindowAudioCapture::findProcessIdByExeName("dsd_dummy_capture_app");
+        if (pid2 == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    CHECK(pid2 != 0 && pid2 != pid1);
+
+    const int rebound2 = engine.pollAppCaptureRebind();
+    CHECK(rebound2 == 1);
+
+    juce::uint32 boundPid2 = 0;
+    ch0->withInputSource([&boundPid2](const dsd::AudioInputSource* src)
+    {
+        if (const auto* wac = dynamic_cast<const dsd::WindowAudioCapture*>(src))
+            boundPid2 = wac->getTargetPid();
+    });
+    CHECK(boundPid2 == pid2);
+
+    ch0->setInputSource(std::make_unique<dsd::NullInputSource>());
+    engine.reclaimRetiredResources();
+    proc2.kill();
+    proc2.waitForProcessToFinish(2000);
+    sessFile.deleteFile();
+
+    std::cout << "[PASS] M1-09 Rebound app capture across delayed launch (pid1=" << pid1
+              << ") and process restart (pid2=" << pid2 << ")." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -3654,6 +3772,7 @@ int main()
     testMutedOutputFeedsSilenceToSink();
     testClickFreeSwitchesAtRandomPhases();
     testRcuSourceSwapNoDropoutsAndCrossfades();
+    testAppCaptureRebindAfterSessionLoad();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

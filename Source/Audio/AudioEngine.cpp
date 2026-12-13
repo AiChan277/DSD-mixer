@@ -255,4 +255,51 @@ namespace dsd
     {
         return WindowAudioCapture::getGlobalLatencyMode();
     }
+
+    int AudioEngine::pollAppCaptureRebind()
+    {
+        int reboundCount = 0;
+        const int numCh = channelManager.getNumChannels();
+        for (int i = 0; i < numCh; ++i)
+        {
+            auto* ch = channelManager.getChannel(i);
+            if (ch == nullptr)
+                continue;
+
+            const std::string targetExe = ch->getPendingAppCaptureExe();
+            if (targetExe.empty())
+                continue;
+
+            bool alreadyBoundAndAlive = false;
+            ch->withInputSource([&alreadyBoundAndAlive](const AudioInputSource* src)
+            {
+                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                {
+                    if (WindowAudioCapture::isProcessAlive(wac->getTargetPid()))
+                        alreadyBoundAndAlive = true;
+                }
+            });
+
+            if (alreadyBoundAndAlive)
+                continue;
+
+            const juce::uint32 pid = WindowAudioCapture::findProcessIdByExeName(targetExe);
+            if (pid != 0)
+            {
+                ch->setInputSource(std::make_unique<WindowAudioCapture>(pid, juce::String(targetExe)));
+                ++reboundCount;
+            }
+        }
+        return reboundCount;
+    }
+
+    int AudioEngine::pollAppCaptureRebindIfDue(juce::uint32 minIntervalMs)
+    {
+        const juce::uint32 now = juce::Time::getMillisecondCounter();
+        const juce::uint32 prev = lastRebindPollMs.load(std::memory_order_relaxed);
+        if (now - prev < minIntervalMs)
+            return 0;
+        lastRebindPollMs.store(now, std::memory_order_relaxed);
+        return pollAppCaptureRebind();
+    }
 } // namespace dsd

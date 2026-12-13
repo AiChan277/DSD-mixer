@@ -200,6 +200,10 @@ target_link_libraries(DSDMixer PRIVATE
     winmm
 )
 
+add_executable(dsd_dummy_capture_app
+    Tests/TestDummyProcess.cpp
+)
+
 # Automated test target for DSP, 16x4 routing, and multicore engine
 add_executable(AudioEngineTests
     Tests/AudioEngineTests.cpp
@@ -243,6 +247,8 @@ target_link_libraries(AudioEngineTests PRIVATE
     avrt
     winmm
 )
+
+add_dependencies(AudioEngineTests dsd_dummy_capture_app)
 
 # -------------------------------------------------------------------------
 # Stage A: DSDCP protocol and CommandDispatcher tests

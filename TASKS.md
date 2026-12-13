@@ -75,7 +75,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   `ControlProtocolTests` cases for each rule; existing cases still pass.
 - [x] **M1-08 Meter integration** (B8, BCAST 4.3 sample peak). Time-based ballistics. Accept: identical
   readings (+/- 0.05 dB) at 64, 128, 256, 512 samples for tone and pink noise.
-- [ ] **M1-09 App capture rebind** (B10). Rebind by exe name when the process appears later. Accept: test
+- [x] **M1-09 App capture rebind** (B10). Rebind by exe name when the process appears later. Accept: test
   with a dummy process started after session load.
 - [ ] **M1-10 Remove dead buses** (D1). Remove `MasterBus`, `BusManager`, `MasterStrip`; keep the
   output limiter and loudness where they run today. Accept: build, tests and v1.2 session fixture render

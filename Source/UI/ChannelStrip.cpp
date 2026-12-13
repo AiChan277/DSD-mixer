@@ -256,6 +256,7 @@ namespace dsd
         {
             channelRef.setInputChannelIndex(-1);
             channelRef.setInputDeviceName("None");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<NullInputSource>());
         }
         else if (id == 10)
@@ -263,6 +264,7 @@ namespace dsd
             // Primary In 1 (Mic / L centered to stereo) - Direct Hardware
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Primary In 1 (Mic / L)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(0, -1));
         }
         else if (id == 11)
@@ -270,6 +272,7 @@ namespace dsd
             // Primary In 2 (Right channel centered to stereo) - Direct Hardware
             channelRef.setInputChannelIndex(1);
             channelRef.setInputDeviceName("Primary In 2 (R)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(1, -1));
         }
         else if (id == 12)
@@ -277,12 +280,14 @@ namespace dsd
             // Primary In 1+2 (Stereo pair) - Direct Hardware
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Primary In 1+2 (Stereo)");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<HardwareInputSource>(0, 1));
         }
         else if (id == 50)
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Sine Wave (1 kHz)");
+            channelRef.setPendingAppCaptureExe("");
             auto sine = std::make_unique<SineInputSource>(1000.0f);
             sine->setEnabled(true);
             channelRef.setInputSource(std::move(sine));
@@ -291,6 +296,7 @@ namespace dsd
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Pink Noise");
+            channelRef.setPendingAppCaptureExe("");
             channelRef.setInputSource(std::make_unique<NoiseInputSource>());
         }
         else if (id >= 500 && id < 500 + static_cast<int>(runningApps.size()))
@@ -300,6 +306,7 @@ namespace dsd
             const auto& app = runningApps[appIdx];
             channelRef.setInputChannelIndex(static_cast<int>(appIdx));
             channelRef.setInputDeviceName(app.appName.toStdString());
+            channelRef.setPendingAppCaptureExe(app.appName.toStdString());
             channelRef.setInputSource(std::make_unique<WindowAudioCapture>(app.processId, app.appName));
         }
         else if (id >= 100 && id < 500)
@@ -307,6 +314,7 @@ namespace dsd
             const juce::String selectedName = inputDeviceSelector.getText();
             channelRef.setInputChannelIndex(id - 100);
             channelRef.setInputDeviceName(selectedName.toStdString());
+            channelRef.setPendingAppCaptureExe("");
 
             const juce::String primaryName = MultiDeviceManager::getInstance().getPrimaryInputDeviceName();
             if (primaryName.isNotEmpty() && selectedName.equalsIgnoreCase(primaryName))
