@@ -2,6 +2,62 @@
 
 namespace dsd::control
 {
+    namespace
+    {
+        inline constexpr int kMaxJsonNestingDepth = 64;
+
+        bool exceedsJsonNestingLimit(const juce::String& jsonText, int maxDepth) noexcept
+        {
+            const char* p = jsonText.toRawUTF8();
+            if (p == nullptr)
+                return false;
+
+            int depth = 0;
+            char quoteChar = 0;
+            bool escaped = false;
+
+            for (; *p != '\0'; ++p)
+            {
+                const char c = *p;
+                if (quoteChar != 0)
+                {
+                    if (escaped)
+                    {
+                        escaped = false;
+                        continue;
+                    }
+                    if (c == '\\')
+                    {
+                        escaped = true;
+                        continue;
+                    }
+                    if (c == quoteChar)
+                        quoteChar = 0;
+                    continue;
+                }
+
+                if (c == '"' || c == '\'')
+                {
+                    quoteChar = c;
+                    continue;
+                }
+
+                if (c == '{' || c == '[')
+                {
+                    ++depth;
+                    if (depth > maxDepth)
+                        return true;
+                }
+                else if (c == '}' || c == ']')
+                {
+                    if (depth > 0)
+                        --depth;
+                }
+            }
+            return false;
+        }
+    }
+
     // =========================================================================
     // Parsing helpers
     // =========================================================================
@@ -13,6 +69,12 @@ namespace dsd::control
         if (jsonText.getNumBytesAsUTF8() > DSDCP_MAX_MESSAGE_BYTES)
         {
             result.parseError = "Message exceeds 64 KiB DSDCP limit";
+            return result;
+        }
+
+        if (exceedsJsonNestingLimit(jsonText, kMaxJsonNestingDepth))
+        {
+            result.parseError = "JSON nesting depth exceeds limit";
             return result;
         }
 

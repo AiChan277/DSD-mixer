@@ -3444,6 +3444,295 @@ void testClientRolesControlOperatorViewM307()
     std::cout << "[PASS] M3-07 control / operator / view role checks passed." << std::endl;
 }
 
+static void testParserFuzzing1MillionM308()
+{
+    std::cout << "[TEST] M3-08 Parser fuzzing (1,000,000 inputs per parser + oversize/nesting guards)..." << std::endl;
+
+    uint64_t rngState = 0xD5D0308012345678ULL;
+    auto nextU64 = [&rngState]() noexcept -> uint64_t
+    {
+        rngState ^= rngState >> 12;
+        rngState ^= rngState << 25;
+        rngState ^= rngState >> 27;
+        return rngState * 0x2545F4914F6CDD1DULL;
+    };
+
+    const auto startTime = std::chrono::steady_clock::now();
+
+    // -------------------------------------------------------------------------
+    // 1. DSDCP JSON frame + command parser (parseFrame + extractCommand): 1,000,000 inputs
+    // -------------------------------------------------------------------------
+    {
+        // Deeply nested JSON (> 64 levels) must reject cleanly without stack overflow
+        std::string deepArr(128, '[');
+        deepArr.append(128, ']');
+        auto deepRes = parseFrame(juce::String::fromUTF8(deepArr.data(), static_cast<int>(deepArr.size())));
+        CHECK(deepRes.type == MessageType::Unknown && deepRes.parseError.isNotEmpty());
+
+        std::string deepObj;
+        for (int k = 0; k < 80; ++k) deepObj += "{\"a\":";
+        deepObj += "1";
+        for (int k = 0; k < 80; ++k) deepObj += "}";
+        auto deepObjRes = parseFrame(juce::String::fromUTF8(deepObj.data(), static_cast<int>(deepObj.size())));
+        CHECK(deepObjRes.type == MessageType::Unknown && deepObjRes.parseError.isNotEmpty());
+
+        // Exact 64 KiB boundary & >64 KiB rejection (CP-5)
+        std::string atLimit = "{\"type\":\"ping\",\"timestamp\":1,\"pad\":\"" + std::string(DSDCP_MAX_MESSAGE_BYTES - 42, 'x') + "\"}";
+        CHECK(atLimit.size() <= DSDCP_MAX_MESSAGE_BYTES);
+        auto okBoundary = parseFrame(juce::String::fromUTF8(atLimit.data(), static_cast<int>(atLimit.size())));
+        CHECK(okBoundary.type == MessageType::Ping);
+
+        std::string oversize65k = "{\"type\":\"ping\",\"pad\":\"" + std::string(DSDCP_MAX_MESSAGE_BYTES, 'x') + "\"}";
+        CHECK(oversize65k.size() > DSDCP_MAX_MESSAGE_BYTES);
+        auto badOversize = parseFrame(juce::String::fromUTF8(oversize65k.data(), static_cast<int>(oversize65k.size())));
+        CHECK(badOversize.type == MessageType::Unknown && badOversize.parseError.isNotEmpty());
+
+        const std::vector<std::string> jsonSeeds = {
+            R"({"type":"command","id":"1","method":"channel.mute","params":{"channel":0,"value":true}})",
+            R"({"type":"command","seq":42,"method":"param.set","params":{"id":"ch.1.fader","value":"-inf"}})",
+            R"({"type":"command","seq":7,"method":"param.setMany","params":{"items":[{"id":"ch.1.fader","value":-6.5},{"id":"ch.2.mute","value":true}]}})",
+            R"({"type":"command","seq":9,"method":"preset.recall","params":{"name":"Singing"}})",
+            R"({"type":"hello","protocol":"DSDCP","version":2,"client":{"name":"Fuzz","type":"test"},"token":"abc"})",
+            R"({"type":"subscribe","topics":["param","meter","preset","system"]})",
+            R"({"type":"ping","timestamp":123456})",
+            R"({"type":"goodbye"})"
+        };
+
+        static constexpr const char kJsonCharset[] =
+            "{}[]:,\"'\\truefalsn0123456789.-+eEabcdefghijklmnopqrstuvwxyz_/ \t\r\n\x7f";
+        constexpr size_t kCharsetLen = sizeof(kJsonCharset) - 1;
+
+        std::string buf;
+        buf.reserve(512);
+        DSDCPCommand cmd;
+        int validCommands = 0;
+
+        for (int i = 0; i < 1000000; ++i)
+        {
+            const uint64_t r = nextU64();
+            const int mode = static_cast<int>(r & 3ULL);
+            buf.clear();
+
+            if (mode == 0)
+            {
+                const size_t len = static_cast<size_t>((r >> 8) % 64ULL);
+                for (size_t j = 0; j < len; ++j)
+                    buf.push_back(kJsonCharset[nextU64() % kCharsetLen]);
+            }
+            else if (mode == 1)
+            {
+                buf = jsonSeeds[static_cast<size_t>((r >> 8) % jsonSeeds.size())];
+                const int mutations = 1 + static_cast<int>((r >> 16) % 4ULL);
+                for (int m = 0; m < mutations && !buf.empty(); ++m)
+                {
+                    const size_t pos = static_cast<size_t>(nextU64() % buf.size());
+                    buf[pos] = kJsonCharset[nextU64() % kCharsetLen];
+                }
+                if (((r >> 24) & 3ULL) == 0ULL && buf.size() > 4)
+                    buf.resize(static_cast<size_t>(nextU64() % buf.size()));
+            }
+            else if (mode == 2)
+            {
+                const int openDepth = 1 + static_cast<int>((r >> 8) % 72ULL);
+                for (int d = 0; d < openDepth; ++d)
+                    buf.push_back(((d + static_cast<int>(r)) & 1) ? '[' : '{');
+                buf.append("\"k\":1");
+                if (((r >> 16) & 1ULL) != 0ULL)
+                {
+                    for (int d = openDepth - 1; d >= 0; --d)
+                        buf.push_back(((d + static_cast<int>(r)) & 1) ? ']' : '}');
+                }
+            }
+            else
+            {
+                buf = jsonSeeds[static_cast<size_t>((r >> 8) % jsonSeeds.size())];
+                if ((r & 0x10ULL) != 0ULL && buf.size() > 16)
+                    buf[buf.size() - 2] = '1';
+            }
+
+            const auto frame = parseFrame(juce::String::fromUTF8(buf.data(), static_cast<int>(buf.size())));
+            if (frame.type == MessageType::Command)
+            {
+                const int ver = ((r & 0x20ULL) != 0ULL) ? DSDCP_VERSION_V2 : DSDCP_VERSION_V1;
+                if (!extractCommand(frame, cmd, ver).has_value())
+                    ++validCommands;
+            }
+        }
+        CHECK(validCommands > 0);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. OSC 1.0 packet parser (parseOscPacket): 1,000,000 inputs
+    // -------------------------------------------------------------------------
+    {
+        std::vector<OscMessage> msgs;
+        std::string err;
+
+        // Exact 8 KiB boundary & >8 KiB rejection (CP-5)
+        {
+            OscMessage maxMsg;
+            maxMsg.address = "/dsd/test"; // 12 bytes padded + ",s\0\0" (4 bytes) + strLen+pad
+            std::string bigStr(OSC_MAX_PACKET_BYTES - 24u, 'a'); // total = 12 + 4 + (8168+1+padding=8172) = 8188 <= 8192
+            maxMsg.args.push_back(OscArg::makeString(bigStr));
+            std::vector<uint8_t> encoded;
+            CHECK(encodeOscMessage(maxMsg, encoded));
+            CHECK(encoded.size() <= OSC_MAX_PACKET_BYTES);
+            CHECK(parseOscPacket(encoded.data(), encoded.size(), msgs, err));
+
+            std::vector<uint8_t> over8k(OSC_MAX_PACKET_BYTES + 1u, 0);
+            std::memcpy(over8k.data(), encoded.data(), (std::min)(encoded.size(), over8k.size()));
+            CHECK(!parseOscPacket(over8k.data(), over8k.size(), msgs, err));
+        }
+
+        // Seed valid binary OSC messages + bundle
+        std::vector<std::vector<uint8_t>> oscSeeds;
+        {
+            OscMessage m1;
+            m1.address = "/dsd/ch.1.fader";
+            m1.args.push_back(OscArg::makeFloat(-12.5f));
+            std::vector<uint8_t> b1;
+            encodeOscMessage(m1, b1);
+            oscSeeds.push_back(b1);
+
+            OscMessage m2;
+            m2.address = "/dsd/preset/recall";
+            m2.args.push_back(OscArg::makeString("Singing"));
+            std::vector<uint8_t> b2;
+            encodeOscMessage(m2, b2);
+            oscSeeds.push_back(b2);
+
+            std::vector<uint8_t> bundle = { '#', 'b', 'u', 'n', 'd', 'l', 'e', '\0', 0, 0, 0, 0, 0, 0, 0, 1 };
+            auto appendElem = [&](const std::vector<uint8_t>& elem)
+            {
+                const uint32_t sz = static_cast<uint32_t>(elem.size());
+                bundle.push_back(static_cast<uint8_t>((sz >> 24) & 0xFFu));
+                bundle.push_back(static_cast<uint8_t>((sz >> 16) & 0xFFu));
+                bundle.push_back(static_cast<uint8_t>((sz >> 8) & 0xFFu));
+                bundle.push_back(static_cast<uint8_t>(sz & 0xFFu));
+                bundle.insert(bundle.end(), elem.begin(), elem.end());
+            };
+            appendElem(b1);
+            appendElem(b2);
+            oscSeeds.push_back(std::move(bundle));
+        }
+
+        std::vector<uint8_t> pkt(256);
+        int validOsc = 0;
+
+        for (int i = 0; i < 1000000; ++i)
+        {
+            const uint64_t r = nextU64();
+            const int mode = static_cast<int>(r & 3ULL);
+            size_t len = 0;
+
+            if (mode == 0)
+            {
+                len = static_cast<size_t>((r >> 8) % 96ULL);
+                for (size_t j = 0; j < len; ++j)
+                    pkt[j] = static_cast<uint8_t>(nextU64() & 0xFFu);
+            }
+            else if (mode == 1)
+            {
+                const auto& seed = oscSeeds[static_cast<size_t>((r >> 8) % oscSeeds.size())];
+                len = seed.size();
+                std::memcpy(pkt.data(), seed.data(), len);
+                const size_t flips = 1u + static_cast<size_t>((r >> 16) % 4ULL);
+                for (size_t f = 0; f < flips && len > 0; ++f)
+                    pkt[static_cast<size_t>(nextU64() % len)] = static_cast<uint8_t>(nextU64() & 0xFFu);
+                if (((r >> 24) & 3ULL) == 0ULL && len > 0)
+                    len = static_cast<size_t>(nextU64() % len);
+            }
+            else if (mode == 2)
+            {
+                // Adversarial #bundle framing headers & extreme lengths
+                static const uint8_t kBundleHdr[8] = { '#', 'b', 'u', 'n', 'd', 'l', 'e', 0 };
+                std::memcpy(pkt.data(), kBundleHdr, 8);
+                len = 16u + static_cast<size_t>((r >> 8) % 48ULL);
+                for (size_t j = 8; j < len; ++j)
+                    pkt[j] = static_cast<uint8_t>(nextU64() & 0xFFu);
+            }
+            else
+            {
+                const auto& seed = oscSeeds[static_cast<size_t>((r >> 8) % oscSeeds.size())];
+                len = seed.size();
+                std::memcpy(pkt.data(), seed.data(), len);
+            }
+
+            if (parseOscPacket(pkt.data(), len, msgs, err))
+                ++validOsc;
+        }
+        CHECK(validOsc > 0);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. RFC 1055 SLIP stream parser (SlipDecoder::feed): 1,000,000 chunks
+    // -------------------------------------------------------------------------
+    {
+        SlipDecoder slip;
+        std::vector<OscMessage> msgs;
+        std::string err;
+
+        OscMessage validMsg;
+        validMsg.address = "/dsd/ch.2.mute";
+        validMsg.args.push_back(OscArg::makeBool(true));
+        std::vector<uint8_t> validRaw;
+        encodeOscMessage(validMsg, validRaw);
+        const std::vector<uint8_t> validSlip = slipEncode(validRaw.data(), validRaw.size());
+
+        std::vector<uint8_t> chunk(64);
+        int slipPackets = 0;
+        auto onSlipPacket = [&](const uint8_t* pData, size_t pLen)
+        {
+            CHECK(pLen > 0 && pLen <= SlipDecoder::kMaxFrameBytes);
+            ++slipPackets;
+            parseOscPacket(pData, pLen, msgs, err);
+        };
+
+        for (int i = 0; i < 1000000; ++i)
+        {
+            const uint64_t r = nextU64();
+            if ((r & 0xFFULL) == 0ULL)
+            {
+                slip.feed(validSlip.data(), validSlip.size(), onSlipPacket);
+                continue;
+            }
+            const size_t len = 1u + static_cast<size_t>((r >> 8) % 24ULL);
+            for (size_t j = 0; j < len; ++j)
+            {
+                const uint64_t x = nextU64();
+                const uint8_t sel = static_cast<uint8_t>(x & 0x0Fu);
+                if (sel == 0u)      chunk[j] = 0xC0u;
+                else if (sel == 1u) chunk[j] = 0xDBu;
+                else if (sel == 2u) chunk[j] = 0xDCu;
+                else if (sel == 3u) chunk[j] = 0xDDu;
+                else                chunk[j] = static_cast<uint8_t>(x >> 8);
+            }
+            slip.feed(chunk.data(), len, onSlipPacket);
+        }
+
+        // Verify oversize SLIP (>8 KiB without END) drops safely and next packet recovers
+        const auto dropsBefore = slip.getOversizeDropCount();
+        std::vector<uint8_t> giantRaw(OSC_MAX_PACKET_BYTES + 256u, 0x41u);
+        slip.feed(giantRaw.data(), giantRaw.size(), onSlipPacket);
+        static const uint8_t kEndByte = 0xC0u;
+        slip.feed(&kEndByte, 1u, onSlipPacket);
+        CHECK(slip.getOversizeDropCount() > dropsBefore);
+
+        int recoveredValid = 0;
+        slip.feed(validSlip.data(), validSlip.size(), [&](const uint8_t* pData, size_t pLen)
+        {
+            if (parseOscPacket(pData, pLen, msgs, err) && !msgs.empty() && msgs[0].address == "/dsd/ch.2.mute")
+                ++recoveredValid;
+        });
+        CHECK(recoveredValid == 1);
+        CHECK(slipPackets > 0);
+    }
+
+    const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
+    std::cout << "[PASS] M3-08 3,000,000 fuzz inputs (DSDCP + OSC + SLIP) completed cleanly in "
+              << elapsedSec << " s." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -3522,6 +3811,7 @@ int main()
     testWssMbedTlsPinnedFingerprintAndStorageM306();
     testQrContentAndOneTimePairingDeviceTokenM307();
     testClientRolesControlOperatorViewM307();
+    testParserFuzzing1MillionM308();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

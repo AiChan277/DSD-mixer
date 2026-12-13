@@ -235,7 +235,13 @@ namespace dsd::control
         }
         else if (msg->type == ix::WebSocketMessageType::Message)
         {
-            auto frame = parseFrame(juce::String(msg->str));
+            if (msg->str.size() > DSDCP_MAX_MESSAGE_BYTES)
+            {
+                webSocketServer_.sendText(webSocket,
+                    serialiseError(ErrorCode::UnknownMethod, "Message exceeds 64 KiB DSDCP limit").toStdString());
+                return;
+            }
+            auto frame = parseFrame(juce::String::fromUTF8(msg->str.data(), static_cast<int>(msg->str.size())));
             if (frame.type == MessageType::Unknown)
             {
                 webSocketServer_.sendText(webSocket,

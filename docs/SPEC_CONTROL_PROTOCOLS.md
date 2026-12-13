@@ -24,7 +24,7 @@ ARCHITECTURE section 4.
 | CP-2 | Commands are parsed and validated on the protocol's network thread and enqueued directly to the engine; never through the message thread (fixes COMPATIBILITY B9). |
 | CP-3 | Every command carries or is given a sequence number and a source tag; acknowledgements quote both. |
 | CP-4 | Every server is off by default except DSDCP on the interface chosen in setup; each server shows its state in the status bar and the tray tooltip. |
-| CP-5 | All parsers are fuzzed (task M3-08) and reject oversize messages (DSDCP 64 KiB, OSC 8 KiB). |
+| CP-5 | All parsers are fuzzed (task M3-08) and reject oversize or over-nested messages (DSDCP 64 KiB and JSON nesting depth > 64; OSC / SLIP 8 KiB and bundle depth > 8). |
 
 ## 3. Parameter id grammar
 
