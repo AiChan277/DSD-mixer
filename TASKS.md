@@ -18,7 +18,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   `docs/phases/M0-cleanup-list.md`. Ask the owner; on approval move images worth keeping to
   `tools/snapshots/legacy/` and delete the rest. Do not delete anything without the approval.
   Accept: owner approval quoted in the commit; `git status --ignored` at the root shows only build output.
-- [ ] **M0-02 CI script** (AGENTS R-03). `tools/ci.ps1` with switches `-Quick` and `-UpdateBaselines`:
+- [x] **M0-02 CI script** (AGENTS R-03). `tools/ci.ps1` with switches `-Quick` and `-UpdateBaselines`:
   enters the MSVC environment, configures and builds Release (`all`), runs `AudioEngineTests` and
   `ControlProtocolTests`, runs `DSD Mixer.exe --quit-after=6`, runs the snapshot gallery of M0-03 and
   compares it with `Tests/ui-baselines/` (from M0-03 on), runs the grep gates (no emoji; from M5-01
