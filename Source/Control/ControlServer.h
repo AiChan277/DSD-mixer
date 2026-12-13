@@ -54,9 +54,11 @@ namespace dsd::control
         static std::string getDefaultLanBindAddress();
         static std::string sanitizeBindInterface(const std::string& host);
 
-        // PIN Pairing (CTRL SEC-4)
+        // PIN & QR / token pairing (CTRL SEC-3, SEC-4, SEC-6)
         bool setPin(const juce::String& pin);
         juce::String getPin() const;
+        std::string generateOneTimePairingCode(ClientRole role = ClientRole::Control, int ttlSeconds = 300);
+        juce::String getPairingQrPayload(const std::string& hostOverride = "");
 
         // Client metrics
         int getConnectedClientCount() const;

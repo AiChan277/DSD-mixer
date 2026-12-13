@@ -153,7 +153,10 @@ namespace dsd::control
 
     juce::String serialiseWelcome(const juce::String& clientId,
                                   const juce::var&    capabilities,
-                                  int                 protocolVersion)
+                                  int                 protocolVersion,
+                                  const juce::String& role,
+                                  const juce::String& deviceToken,
+                                  const juce::String& deviceId)
     {
         auto serverObj = std::make_unique<juce::DynamicObject>();
         serverObj->setProperty("name",    "DSD Mixer");
@@ -161,7 +164,12 @@ namespace dsd::control
 
         auto sessionObj = std::make_unique<juce::DynamicObject>();
         sessionObj->setProperty("clientId",     clientId);
+        sessionObj->setProperty("role",         role.isNotEmpty() ? role : juce::String("control"));
         sessionObj->setProperty("capabilities", capabilities);
+        if (deviceId.isNotEmpty())
+            sessionObj->setProperty("deviceId", deviceId);
+        if (deviceToken.isNotEmpty())
+            sessionObj->setProperty("deviceToken", deviceToken);
 
         auto root = std::make_unique<juce::DynamicObject>();
         root->setProperty("type",     "welcome");

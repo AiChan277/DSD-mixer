@@ -47,6 +47,16 @@ set(IX_SRC_DIR "${ixwebsocket_SOURCE_DIR}")
 include("${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_ixwebsocket_mbedtls.cmake")
 target_compile_definitions(ixwebsocket PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
 
+# Nayuki QR Code generator (MIT, M3-07 SEC-3)
+FetchContent_Declare(
+    qrcodegen
+    GIT_REPOSITORY https://github.com/nayuki/QR-Code-generator.git
+    GIT_TAG        v1.8.0
+)
+FetchContent_MakeAvailable(qrcodegen)
+add_library(qrcodegen_lib STATIC "${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp")
+target_include_directories(qrcodegen_lib PUBLIC "${qrcodegen_SOURCE_DIR}/cpp")
+
 # Embed binary assets (fader PNG) into the executable
 juce_add_binary_data(DSDMixerBinaryData
     SOURCES
@@ -240,6 +250,7 @@ target_link_libraries(DSDMixer PRIVATE
     juce::juce_audio_utils
     DSDMixerBinaryData
     ixwebsocket
+    qrcodegen_lib
     mbedtls
     mbedx509
     mbedcrypto
@@ -371,6 +382,7 @@ target_link_libraries(ControlProtocolTests PRIVATE
     juce::juce_audio_devices
     juce::juce_audio_processors
     ixwebsocket
+    qrcodegen_lib
     mbedtls
     mbedx509
     mbedcrypto
@@ -419,6 +431,7 @@ target_link_libraries(UITests PRIVATE
     juce::juce_audio_utils
     DSDMixerBinaryData
     ixwebsocket
+    qrcodegen_lib
     mbedtls
     mbedx509
     mbedcrypto

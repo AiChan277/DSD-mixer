@@ -102,8 +102,10 @@ namespace dsd
         {
             const auto tlsHost = control::ControlServer::sanitizeBindInterface(
                 settings.getRemoteServerBindInterface().trim().toStdString());
-            controlServer->ensureTlsIdentity(
-                control::TlsIdentityManager::getDefaultTlsDirectory(), tlsHost);
+            const auto tlsDir = control::TlsIdentityManager::getDefaultTlsDirectory();
+            controlServer->ensureTlsIdentity(tlsDir, tlsHost);
+            controlServer->getClientManager().setPairedDevicesFile(
+                tlsDir.getParentDirectory().getChildFile("paired_devices.json"));
         }
 
         if (!isolatedModeActive && (isSnapshotMode || settings.getStartRemoteServerAuto()))

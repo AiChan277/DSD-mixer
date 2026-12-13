@@ -179,6 +179,31 @@ namespace dsd::control
         return juce::String(clientManager_.getPin());
     }
 
+    std::string ControlServer::generateOneTimePairingCode(ClientRole role, int ttlSeconds)
+    {
+        return clientManager_.generateOneTimePairingCode(role, ttlSeconds);
+    }
+
+    juce::String ControlServer::getPairingQrPayload(const std::string& hostOverride)
+    {
+        std::string effectiveHost = hostOverride;
+        if (effectiveHost.empty())
+        {
+            effectiveHost = getBoundHost();
+            if (effectiveHost.empty() || effectiveHost == "0.0.0.0")
+                effectiveHost = getDefaultLanBindAddress();
+        }
+
+        const int port = (getPort() > 0) ? getPort() : port_;
+        const std::string code = clientManager_.getOrCreateActivePairingCode(ClientRole::Control, 300);
+
+        auto obj = std::make_unique<juce::DynamicObject>();
+        obj->setProperty("url", "wss://" + juce::String(effectiveHost) + ":" + juce::String(port));
+        obj->setProperty("fingerprint", juce::String(tlsIdentity_.sha256Fingerprint));
+        obj->setProperty("code", juce::String(code));
+        return juce::JSON::toString(juce::var(obj.release()), false);
+    }
+
     int ControlServer::getConnectedClientCount() const
     {
         return clientManager_.getConnectedCount();
@@ -281,15 +306,18 @@ namespace dsd::control
             if (c.hasProperty("type")) clientType = c["type"].toString().toStdString();
         }
 
-        // Check PIN Authentication
-        std::string pin;
+        // Check authentication credentials: 256-bit device token, one-time pairing code, or PIN
+        std::string pin, pairingCode, deviceToken;
         if (frame.root.hasProperty("auth") && frame.root["auth"].isObject())
         {
-            if (frame.root["auth"].hasProperty("pin"))
-                pin = frame.root["auth"]["pin"].toString().toStdString();
+            const auto& a = frame.root["auth"];
+            if (a.hasProperty("pin"))   pin         = a["pin"].toString().toStdString();
+            if (a.hasProperty("code"))  pairingCode = a["code"].toString().toStdString();
+            if (a.hasProperty("token")) deviceToken = a["token"].toString().toStdString();
         }
 
-        const auto authResult = clientManager_.authenticateAddress(remoteIp, pin);
+        const auto authResult = clientManager_.authenticateCredentials(
+            remoteIp, pin, pairingCode, deviceToken, clientName);
         if (authResult.status == AuthAttemptStatus::LockedOut)
         {
             webSocketServer_.sendText(ws,
@@ -301,7 +329,7 @@ namespace dsd::control
         if (authResult.status == AuthAttemptStatus::InvalidPin)
         {
             webSocketServer_.sendText(ws,
-                serialiseError(ErrorCode::NotAuthenticated, "Invalid or missing PIN pairing").toStdString());
+                serialiseError(ErrorCode::NotAuthenticated, "Invalid credentials (PIN, pairing code, or device token)").toStdString());
             return;
         }
 
@@ -316,7 +344,9 @@ namespace dsd::control
             }
         }
 
-        auto session = clientManager_.registerClient(connectionId, wsPtr, clientName, clientType, pin, clientVersion);
+        auto session = clientManager_.registerClient(
+            connectionId, wsPtr, clientName, clientType, pin, clientVersion,
+            true, authResult.assignedRole, authResult.deviceId);
 
         // Send welcome
         auto capObj = std::make_unique<juce::DynamicObject>();
@@ -329,7 +359,13 @@ namespace dsd::control
         matrixDim.add(NUM_OUTPUT_BUSES_LEVEL1);
         capObj->setProperty("routingMatrix", matrixDim);
 
-        auto welcomeJson = serialiseWelcome(session->clientId, juce::var(capObj.release()), session->protocolVersion);
+        auto welcomeJson = serialiseWelcome(
+            session->clientId,
+            juce::var(capObj.release()),
+            session->protocolVersion,
+            roleToString(session->role),
+            juce::String(authResult.issuedDeviceToken),
+            juce::String(authResult.deviceId));
         webSocketServer_.sendText(ws, welcomeJson.toStdString());
 
         // Immediately push initial full sync snapshot
@@ -417,6 +453,25 @@ namespace dsd::control
         if (extractErr.has_value())
         {
             webSocketServer_.sendText(ws, serialiseResponse(*extractErr).toStdString());
+            return;
+        }
+
+        // SEC-7: per-client rate limit (500 cmds/sec)
+        if (!clientManager_.checkAndConsumeCommandQuota(connectionId))
+        {
+            webSocketServer_.sendText(ws,
+                serialiseResponse(DSDCPResponse::forCommandFail(
+                    cmd, ErrorCode::RateLimitExceeded, "Rate limit exceeded (max 500 commands/s)")).toStdString());
+            return;
+        }
+
+        // SEC-6: enforce client role (control, operator, view)
+        std::string roleErr;
+        if (!ClientManager::isCommandAllowedForRole(client->role, cmd, roleErr))
+        {
+            webSocketServer_.sendText(ws,
+                serialiseResponse(DSDCPResponse::forCommandFail(
+                    cmd, ErrorCode::PermissionDenied, juce::String(roleErr))).toStdString());
             return;
         }
 

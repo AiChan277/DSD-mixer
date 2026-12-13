@@ -2,9 +2,56 @@
 #include "UI/DSDLookAndFeel.h"
 #include "Session/AppSettings.h"
 #include <juce_core/juce_core.h>
+#include <qrcodegen.hpp>
 
 namespace dsd
 {
+    void ControlServerDialog::QrCodePreview::setPayload(const juce::String& payload)
+    {
+        if (payload == currentPayload)
+            return;
+        currentPayload = payload;
+        modules.clear();
+        qrSize = 0;
+        if (payload.isNotEmpty())
+        {
+            const auto qr = qrcodegen::QrCode::encodeText(payload.toRawUTF8(), qrcodegen::QrCode::Ecc::MEDIUM);
+            qrSize = qr.getSize();
+            modules.reserve(static_cast<size_t>(qrSize * qrSize));
+            for (int y = 0; y < qrSize; ++y)
+                for (int x = 0; x < qrSize; ++x)
+                    modules.push_back(qr.getModule(x, y) ? 1u : 0u);
+        }
+        repaint();
+    }
+
+    void ControlServerDialog::QrCodePreview::paint(juce::Graphics& g)
+    {
+        g.fillAll(juce::Colours::white);
+        if (qrSize <= 0 || modules.size() != static_cast<size_t>(qrSize * qrSize))
+            return;
+
+        const int quiet = 2;
+        const int totalModules = qrSize + quiet * 2;
+        const float avail = static_cast<float>(juce::jmin(getWidth(), getHeight()));
+        const float cell = avail / static_cast<float>(totalModules);
+        const float ox = (static_cast<float>(getWidth()) - avail) * 0.5f;
+        const float oy = (static_cast<float>(getHeight()) - avail) * 0.5f;
+
+        g.setColour(juce::Colours::black);
+        for (int y = 0; y < qrSize; ++y)
+        {
+            for (int x = 0; x < qrSize; ++x)
+            {
+                if (modules[static_cast<size_t>(y * qrSize + x)] != 0u)
+                {
+                    g.fillRect(ox + static_cast<float>(x + quiet) * cell,
+                               oy + static_cast<float>(y + quiet) * cell,
+                               cell, cell);
+                }
+            }
+        }
+    }
     ControlServerDialog::ControlServerDialog(control::ControlServer& server)
         : serverRef(server)
     {
@@ -75,6 +122,8 @@ namespace dsd
         instructionLabel.setFont(juce::FontOptions(10.5f));
         instructionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff3E434D));
         addAndMakeVisible(instructionLabel);
+
+        addAndMakeVisible(qrPreview);
 
         // 3. PIN Pairing Section
         pinSectionLabel.setText("SECURITY & PIN PAIRING", juce::dontSendNotification);
@@ -200,6 +249,7 @@ namespace dsd
         }
 
         ipAddressesLabel.setText(ipText.trimEnd(), juce::dontSendNotification);
+        qrPreview.setPayload(serverRef.getPairingQrPayload());
 
         juce::String pin = serverRef.getPin();
         // Format with spaces for readability; slightly smaller font for 7-12 digit PINs
@@ -346,7 +396,7 @@ namespace dsd
                 clientsContainer.addAndMakeVisible(row.subLabel.get());
             }
 
-            row.nameLabel->setText(juce::String(c->name) + " (" + juce::String(c->type) + ")", juce::dontSendNotification);
+            row.nameLabel->setText(juce::String(c->name) + " (" + control::roleToString(c->role) + ")", juce::dontSendNotification);
             row.idLabel->setText("ID: " + juce::String(c->clientId), juce::dontSendNotification);
 
             if (c->authenticated)
@@ -453,13 +503,16 @@ namespace dsd
         applyPortBtn.setBounds(pad + 468, y, 80, 28);
         y += 36;
 
-        // Network Info Pod
+        // Network Info Pod + QR Code Preview
         networkSectionLabel.setBounds(pad, y, w, 18);
         y += 20;
+        const int qrSizePx = 88;
+        const int leftNetW = w - qrSizePx - 10;
         bindLabel.setBounds(pad, y + 3, 76, 20);
-        bindInterfaceCombo.setBounds(pad + 80, y, w - 80, 26);
+        bindInterfaceCombo.setBounds(pad + 80, y, leftNetW - 80, 26);
+        qrPreview.setBounds(pad + w - qrSizePx, y, qrSizePx, qrSizePx);
         y += 30;
-        ipAddressesLabel.setBounds(pad, y, w, 56);
+        ipAddressesLabel.setBounds(pad, y, leftNetW, 56);
         y += 60;
         instructionLabel.setBounds(pad, y, w, 28);
         y += 32;

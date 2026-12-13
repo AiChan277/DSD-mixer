@@ -44,6 +44,7 @@
 #include "Control/OscCodec.h"
 #include "Control/OscServer.h"
 #include "Control/ControlServer.h"
+#include <qrcodegen.hpp>
 #include <ixwebsocket/IXWebSocket.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -3078,6 +3079,371 @@ void testWssMbedTlsPinnedFingerprintAndStorageM306()
     std::cout << "[PASS] M3-06 wss:// Mbed TLS handshake, SAN/pinning verification, and persistence passed." << std::endl;
 }
 
+void testQrContentAndOneTimePairingDeviceTokenM307()
+{
+    std::cout << "[TEST] M3-07 QR payload (wss URL + SHA-256 fingerprint + 1-time code), 256-bit token, persistence, revocation..." << std::endl;
+
+    const juce::File tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                  .getChildFile("dsd_m307_pairing_test");
+    tmpDir.deleteRecursively();
+    tmpDir.createDirectory();
+    const juce::File pairedFile = tmpDir.getChildFile("paired_devices.json");
+
+    auto engine = makeTestEngine();
+    const int port = 9199;
+    {
+        ControlServer server(*engine, port);
+        server.getClientManager().setPairedDevicesFile(pairedFile, false);
+        CHECK(server.startWithTls(tmpDir, port, "127.0.0.1"));
+
+        const std::string fp = server.getTlsFingerprint();
+        CHECK(fp.size() == 95);
+
+        // Check QR content contains wss:// URL, SHA-256 fingerprint, and active one-time pairing code
+        const juce::String qrJson = server.getPairingQrPayload("192.168.18.3");
+        const auto qrVar = juce::JSON::parse(qrJson);
+        CHECK(qrVar["url"].toString() == "wss://192.168.18.3:9199");
+        CHECK(qrVar["fingerprint"].toString() == juce::String(fp));
+        const juce::String oneTimeCode = qrVar["code"].toString();
+        CHECK(oneTimeCode.length() >= 8);
+
+        // Verify Nayuki qrcodegen produces a scannable QR symbol from the payload
+        const auto qrSymbol = qrcodegen::QrCode::encodeText(qrJson.toRawUTF8(), qrcodegen::QrCode::Ecc::MEDIUM);
+        CHECK(qrSymbol.getSize() >= 21);
+
+        ix::SocketTLSOptions tlsOpts;
+        tlsOpts.caFile = server.getTlsIdentity().certPath;
+
+        // 1. Pair using one-time code -> receive 256-bit random deviceToken (64 hex chars)
+        std::string issuedToken, issuedDevId;
+        {
+            ix::WebSocket ws;
+            ws.setTLSOptions(tlsOpts);
+            ws.setUrl("wss://127.0.0.1:9199");
+            std::mutex mtx;
+            std::vector<std::string> msgs;
+            std::atomic<bool> open{false};
+            ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+            {
+                if (m->type == ix::WebSocketMessageType::Open) open = true;
+                else if (m->type == ix::WebSocketMessageType::Message)
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    msgs.push_back(m->str);
+                }
+            });
+            ws.start();
+            for (int i = 0; i < 300 && !open; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(open);
+
+            ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"A9 Tablet\",\"type\":\"control_surface\"},\"auth\":{\"code\":\""
+                        + oneTimeCode.toStdString() + "\"}}");
+
+            for (int i = 0; i < 200 && issuedToken.empty(); ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    for (const auto& s : msgs)
+                    {
+                        auto p = juce::JSON::parse(juce::String(s));
+                        if (p["type"].toString() == "welcome")
+                        {
+                            CHECK(p["session"]["role"].toString() == "control");
+                            issuedToken = p["session"]["deviceToken"].toString().toStdString();
+                            issuedDevId = p["session"]["deviceId"].toString().toStdString();
+                        }
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            ws.stop();
+        }
+        CHECK(issuedToken.size() == 64); // 256-bit hex
+        CHECK(!issuedDevId.empty());
+
+        // 2. Replaying same one-time pairing code MUST fail
+        {
+            ix::WebSocket wsReplay;
+            wsReplay.setTLSOptions(tlsOpts);
+            wsReplay.setUrl("wss://127.0.0.1:9199");
+            std::mutex mtx;
+            std::vector<std::string> msgs;
+            std::atomic<bool> open{false};
+            wsReplay.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+            {
+                if (m->type == ix::WebSocketMessageType::Open) open = true;
+                else if (m->type == ix::WebSocketMessageType::Message)
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    msgs.push_back(m->str);
+                }
+            });
+            wsReplay.start();
+            for (int i = 0; i < 300 && !open; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(open);
+
+            wsReplay.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"Replay\",\"type\":\"control_surface\"},\"auth\":{\"code\":\""
+                              + oneTimeCode.toStdString() + "\"}}");
+            bool gotErr = false;
+            for (int i = 0; i < 200 && !gotErr; ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    for (const auto& s : msgs)
+                    {
+                        auto p = juce::JSON::parse(juce::String(s));
+                        if (p["type"].toString() == "error" && static_cast<int>(p["error"]["code"]) == static_cast<int>(ErrorCode::NotAuthenticated))
+                            gotErr = true;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            CHECK(gotErr);
+            wsReplay.stop();
+        }
+        server.stop();
+
+        // 3. Restart server & reload paired_devices.json -> token still authenticates cleanly!
+        ControlServer server2(*engine, port);
+        server2.getClientManager().setPairedDevicesFile(pairedFile, true);
+        CHECK(server2.startWithTls(tmpDir, port, "127.0.0.1"));
+
+        {
+            ix::WebSocket wsTok;
+            wsTok.setTLSOptions(tlsOpts);
+            wsTok.setUrl("wss://127.0.0.1:9199");
+            std::mutex mtx;
+            std::vector<std::string> msgs;
+            std::atomic<bool> open{false};
+            wsTok.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+            {
+                if (m->type == ix::WebSocketMessageType::Open) open = true;
+                else if (m->type == ix::WebSocketMessageType::Message)
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    msgs.push_back(m->str);
+                }
+            });
+            wsTok.start();
+            for (int i = 0; i < 300 && !open; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(open);
+            wsTok.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"token\":\""
+                           + issuedToken + "\"}}");
+            bool gotWelcome = false;
+            for (int i = 0; i < 200 && !gotWelcome; ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    for (const auto& s : msgs)
+                    {
+                        auto p = juce::JSON::parse(juce::String(s));
+                        if (p["type"].toString() == "welcome")
+                        {
+                            CHECK(p["session"]["deviceId"].toString().toStdString() == issuedDevId);
+                            CHECK(!p["session"].hasProperty("deviceToken")); // token NOT re-issued on reconnect
+                            gotWelcome = true;
+                        }
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            CHECK(gotWelcome);
+            wsTok.stop();
+        }
+
+        // 4. Revoke paired device -> next reconnect rejected!
+        CHECK(server2.getClientManager().revokePairedDevice(issuedDevId));
+        {
+            ix::WebSocket wsRev;
+            wsRev.setTLSOptions(tlsOpts);
+            wsRev.setUrl("wss://127.0.0.1:9199");
+            std::mutex mtx;
+            std::vector<std::string> msgs;
+            std::atomic<bool> open{false};
+            wsRev.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+            {
+                if (m->type == ix::WebSocketMessageType::Open) open = true;
+                else if (m->type == ix::WebSocketMessageType::Message)
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    msgs.push_back(m->str);
+                }
+            });
+            wsRev.start();
+            for (int i = 0; i < 300 && !open; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(open);
+            wsRev.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"A9\",\"type\":\"control_surface\"},\"auth\":{\"token\":\""
+                           + issuedToken + "\"}}");
+            bool gotErr = false;
+            for (int i = 0; i < 200 && !gotErr; ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    for (const auto& s : msgs)
+                    {
+                        auto p = juce::JSON::parse(juce::String(s));
+                        if (p["type"].toString() == "error" && static_cast<int>(p["error"]["code"]) == static_cast<int>(ErrorCode::NotAuthenticated))
+                            gotErr = true;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            CHECK(gotErr);
+            wsRev.stop();
+        }
+        server2.stop();
+    }
+
+    tmpDir.deleteRecursively();
+    std::cout << "[PASS] M3-07 QR payload, one-time pairing, 256-bit token persistence & revocation passed." << std::endl;
+}
+
+void testClientRolesControlOperatorViewM307()
+{
+    std::cout << "[TEST] M3-07 Role enforcement per role: control vs operator vs view (CTRL SEC-6)..." << std::endl;
+
+    auto engine = makeTestEngine();
+    const int port = 9200;
+    ControlServer server(*engine, port);
+    CHECK(server.start(port, "127.0.0.1"));
+
+    auto pairAndConnect = [&](ClientRole role, const std::string& clientName, ix::WebSocket& ws,
+                              std::mutex& mtx, std::vector<std::string>& msgs)
+    {
+        const std::string code = server.generateOneTimePairingCode(role, 120);
+        ws.setUrl("ws://127.0.0.1:9200");
+        std::atomic<bool> open{false};
+        ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+        {
+            if (m->type == ix::WebSocketMessageType::Open) open = true;
+            else if (m->type == ix::WebSocketMessageType::Message)
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                msgs.push_back(m->str);
+            }
+        });
+        ws.start();
+        for (int i = 0; i < 200 && !open; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(open);
+
+        ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\""
+                    + clientName + "\",\"type\":\"control_surface\"},\"auth\":{\"code\":\"" + code + "\"}}");
+        bool gotWelcome = false;
+        for (int i = 0; i < 200 && !gotWelcome; ++i)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (const auto& s : msgs)
+                {
+                    auto p = juce::JSON::parse(juce::String(s));
+                    if (p["type"].toString() == "welcome")
+                    {
+                        CHECK(p["session"]["role"].toString() == roleToString(role));
+                        gotWelcome = true;
+                    }
+                }
+                if (gotWelcome) msgs.clear();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(gotWelcome);
+    };
+
+    auto sendV2Wait = [&](ix::WebSocket& ws, std::mutex& mtx, std::vector<std::string>& msgs,
+                          juce::int64 seq, const std::string& method, const std::string& paramsJson) -> juce::var
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            msgs.clear();
+        }
+        ws.sendText("{\"type\":\"command\",\"seq\":" + std::to_string(seq) + ",\"method\":\"" + method
+                    + "\",\"params\":" + paramsJson + "}");
+        for (int i = 0; i < 200; ++i)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (const auto& s : msgs)
+                {
+                    auto p = juce::JSON::parse(juce::String(s));
+                    const auto t = p["type"].toString();
+                    if ((t == "response" || t == "error") && static_cast<juce::int64>(p["seq"]) == seq)
+                        return p;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return {};
+    };
+
+    ix::WebSocket wsCtrl, wsOp, wsView;
+    std::mutex mCtrl, mOp, mView;
+    std::vector<std::string> vCtrl, vOp, vView;
+    pairAndConnect(ClientRole::Control,  "Ctrl", wsCtrl, mCtrl, vCtrl);
+    pairAndConnect(ClientRole::Operator, "Op",   wsOp,   mOp,   vOp);
+    pairAndConnect(ClientRole::View,     "View", wsView, mView, vView);
+
+    // 1. Control role: routing + preset.store + param.set(gain) + limiter.set ALL allowed
+    {
+        auto r1 = sendV2Wait(wsCtrl, mCtrl, vCtrl, 1, "route.set", "{\"from\":\"ch.1\",\"to\":\"out.2\",\"enabled\":true}");
+        CHECK(r1["type"].toString() == "response" && static_cast<bool>(r1["ok"]));
+        auto r2 = sendV2Wait(wsCtrl, mCtrl, vCtrl, 2, "preset.store", "{\"id\":\"user.role_test\",\"name\":\"Role Test\"}");
+        CHECK(r2["type"].toString() == "response" && static_cast<bool>(r2["ok"]));
+        auto r3 = sendV2Wait(wsCtrl, mCtrl, vCtrl, 3, "param.set", "{\"id\":\"ch.1.gain\",\"value\":4.0}");
+        CHECK(r3["type"].toString() == "response" && static_cast<bool>(r3["ok"]));
+        auto r4 = sendV2Wait(wsCtrl, mCtrl, vCtrl, 4, "preset.delete", "{\"id\":\"user.role_test\"}");
+        CHECK(r4["type"].toString() == "response" && static_cast<bool>(r4["ok"]));
+    }
+
+    // 2. Operator role: presets/faders/mutes allowed; routing, gain, source, preset store/delete, sys settings DENIED (4011)
+    {
+        auto a1 = sendV2Wait(wsOp, mOp, vOp, 10, "preset.recall", "{\"name\":\"Chat\"}");
+        CHECK(a1["type"].toString() == "response" && static_cast<bool>(a1["ok"]));
+        auto a2 = sendV2Wait(wsOp, mOp, vOp, 11, "param.set", "{\"id\":\"ch.2.fader\",\"value\":-5.0}");
+        CHECK(a2["type"].toString() == "response" && static_cast<bool>(a2["ok"]));
+        auto a3 = sendV2Wait(wsOp, mOp, vOp, 12, "channel.mute", "{\"channel\":1,\"value\":true}");
+        CHECK(a3["type"].toString() == "response" && static_cast<bool>(a3["ok"]));
+
+        auto d1 = sendV2Wait(wsOp, mOp, vOp, 13, "route.set", "{\"from\":\"ch.1\",\"to\":\"out.2\",\"enabled\":false}");
+        CHECK(d1["type"].toString() == "error" && static_cast<int>(d1["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto d2 = sendV2Wait(wsOp, mOp, vOp, 14, "preset.store", "{\"name\":\"Forbidden\"}");
+        CHECK(d2["type"].toString() == "error" && static_cast<int>(d2["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto d3 = sendV2Wait(wsOp, mOp, vOp, 15, "source.assign", "{\"ch\":1,\"source\":{\"kind\":\"sine\"}}");
+        CHECK(d3["type"].toString() == "error" && static_cast<int>(d3["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto d4 = sendV2Wait(wsOp, mOp, vOp, 16, "param.set", "{\"id\":\"ch.1.gain\",\"value\":2.0}");
+        CHECK(d4["type"].toString() == "error" && static_cast<int>(d4["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto d5 = sendV2Wait(wsOp, mOp, vOp, 17, "param.set", "{\"id\":\"out.1.send.ch.1.level\",\"value\":-6.0}");
+        CHECK(d5["type"].toString() == "error" && static_cast<int>(d5["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto d6 = sendV2Wait(wsOp, mOp, vOp, 18, "limiter.set", "{\"bus\":\"master\",\"enabled\":false}");
+        CHECK(d6["type"].toString() == "error" && static_cast<int>(d6["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+    }
+
+    // 3. View role: read queries + telemetry allowed; ALL writes DENIED (4011)
+    {
+        auto q1 = sendV2Wait(wsView, mView, vView, 20, "param.get", "{\"id\":\"ch.2.fader\"}");
+        CHECK(q1["type"].toString() == "response" && static_cast<bool>(q1["ok"]));
+        auto q2 = sendV2Wait(wsView, mView, vView, 21, "system.info", "{}");
+        CHECK(q2["type"].toString() == "response" && static_cast<bool>(q2["ok"]));
+
+        auto w1 = sendV2Wait(wsView, mView, vView, 22, "param.set", "{\"id\":\"ch.2.fader\",\"value\":0.0}");
+        CHECK(w1["type"].toString() == "error" && static_cast<int>(w1["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto w2 = sendV2Wait(wsView, mView, vView, 23, "preset.recall", "{\"name\":\"Singing\"}");
+        CHECK(w2["type"].toString() == "error" && static_cast<int>(w2["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+        auto w3 = sendV2Wait(wsView, mView, vView, 24, "channel.mute", "{\"channel\":0,\"value\":true}");
+        CHECK(w3["type"].toString() == "error" && static_cast<int>(w3["code"]) == static_cast<int>(ErrorCode::PermissionDenied));
+    }
+
+    wsCtrl.stop();
+    wsOp.stop();
+    wsView.stop();
+    server.stop();
+    std::cout << "[PASS] M3-07 control / operator / view role checks passed." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -3154,6 +3520,8 @@ int main()
     testDscpV2EventsAndTelemetryM304();
     testOscCodecAndServerRoundTripM305();
     testWssMbedTlsPinnedFingerprintAndStorageM306();
+    testQrContentAndOneTimePairingDeviceTokenM307();
+    testClientRolesControlOperatorViewM307();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

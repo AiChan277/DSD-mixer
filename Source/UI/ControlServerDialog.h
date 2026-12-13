@@ -37,6 +37,20 @@ namespace dsd
         juce::Label ipAddressesLabel;
         juce::Label instructionLabel;
 
+        // QR Code Pairing Preview (CTRL SEC-3)
+        class QrCodePreview final : public juce::Component
+        {
+        public:
+            void setPayload(const juce::String& payload);
+            void paint(juce::Graphics& g) override;
+
+        private:
+            juce::String currentPayload;
+            int qrSize { 0 };
+            std::vector<uint8_t> modules;
+        };
+        QrCodePreview qrPreview;
+
         // PIN Code Pairing
         juce::Label pinSectionLabel;
         juce::Label pinDisplayLabel;

@@ -263,69 +263,74 @@ namespace dsd::control
         activeSequence_ = (sequence != 0)
                               ? sequence
                               : (command.seq.has_value() ? static_cast<uint64_t>(*command.seq) : 0ull);
+        DSDCPResponse resp = DSDCPResponse::forCommandFail(command, ErrorCode::UnknownMethod, "Unknown command method");
         switch (command.method)
         {
             // --- v1 Channel ---
-            case CommandMethod::ChannelMute:    return doChannelMute   (command);
-            case CommandMethod::ChannelGain:    return doChannelGain   (command);
-            case CommandMethod::ChannelFader:   return doChannelFader  (command);
-            case CommandMethod::ChannelPan:     return doChannelPan    (command);
-            case CommandMethod::ChannelPfl:     return doChannelPfl    (command);
-            case CommandMethod::ChannelDm:      return doChannelDm     (command);
-            case CommandMethod::ChannelSolo:    return doChannelSolo   (command);
-            case CommandMethod::ChannelOn:      return doChannelOn     (command);
-            case CommandMethod::ChannelPhase:   return doChannelPhase  (command);
-            case CommandMethod::ChannelMono:    return doChannelMono   (command);
-            case CommandMethod::ChannelHpf:     return doChannelHpf    (command);
-            case CommandMethod::ChannelPad:     return doChannelPad    (command);
-            case CommandMethod::ChannelName:    return doChannelName   (command);
+            case CommandMethod::ChannelMute:    resp = doChannelMute   (command); break;
+            case CommandMethod::ChannelGain:    resp = doChannelGain   (command); break;
+            case CommandMethod::ChannelFader:   resp = doChannelFader  (command); break;
+            case CommandMethod::ChannelPan:     resp = doChannelPan    (command); break;
+            case CommandMethod::ChannelPfl:     resp = doChannelPfl    (command); break;
+            case CommandMethod::ChannelDm:      resp = doChannelDm     (command); break;
+            case CommandMethod::ChannelSolo:    resp = doChannelSolo   (command); break;
+            case CommandMethod::ChannelOn:      resp = doChannelOn     (command); break;
+            case CommandMethod::ChannelPhase:   resp = doChannelPhase  (command); break;
+            case CommandMethod::ChannelMono:    resp = doChannelMono   (command); break;
+            case CommandMethod::ChannelHpf:     resp = doChannelHpf    (command); break;
+            case CommandMethod::ChannelPad:     resp = doChannelPad    (command); break;
+            case CommandMethod::ChannelName:    resp = doChannelName   (command); break;
 
             // --- v1 Output ---
-            case CommandMethod::OutputMute:     return doOutputMute    (command);
-            case CommandMethod::OutputFader:    return doOutputFader   (command);
-            case CommandMethod::OutputMonitor:  return doOutputMonitor (command);
-            case CommandMethod::OutputName:     return doOutputName    (command);
+            case CommandMethod::OutputMute:     resp = doOutputMute    (command); break;
+            case CommandMethod::OutputFader:    resp = doOutputFader   (command); break;
+            case CommandMethod::OutputMonitor:  resp = doOutputMonitor (command); break;
+            case CommandMethod::OutputName:     resp = doOutputName    (command); break;
 
             // --- v1 Route ---
-            case CommandMethod::RouteEnable:    return doRouteEnable   (command);
-            case CommandMethod::RouteGain:      return doRouteGain     (command);
-            case CommandMethod::RoutePan:       return doRoutePan      (command);
+            case CommandMethod::RouteEnable:    resp = doRouteEnable   (command); break;
+            case CommandMethod::RouteGain:      resp = doRouteGain     (command); break;
+            case CommandMethod::RoutePan:       resp = doRoutePan      (command); break;
 
             // --- Utility ---
-            case CommandMethod::SyncRequest:    return doSyncRequest   (command);
+            case CommandMethod::SyncRequest:    resp = doSyncRequest   (command); break;
 
             // --- DSDCP v2 (CTRL 4.4) ---
-            case CommandMethod::ParamSet:       return doParamSet      (command);
-            case CommandMethod::ParamSetMany:   return doParamSetMany  (command);
-            case CommandMethod::ParamGet:       return doParamGet      (command);
-            case CommandMethod::ParamSafe:      return doParamSafe     (command);
-            case CommandMethod::PresetList:     return doPresetList    (command);
-            case CommandMethod::PresetRecall:   return doPresetRecall  (command);
-            case CommandMethod::PresetStore:    return doPresetStore   (command);
-            case CommandMethod::PresetDelete:   return doPresetDelete  (command);
-            case CommandMethod::SourceList:     return doSourceList    (command);
-            case CommandMethod::SourceAssign:   return doSourceAssign  (command);
-            case CommandMethod::PluginList:     return doPluginList    (command);
-            case CommandMethod::PluginBypass:   return doPluginBypass  (command);
-            case CommandMethod::PluginParam:    return doPluginParam   (command);
-            case CommandMethod::RouteSet:       return doRouteSet      (command);
-            case CommandMethod::LoudnessReset:  return doLoudnessReset (command);
-            case CommandMethod::LoudnessTarget: return doLoudnessTarget(command);
-            case CommandMethod::LimiterSet:     return doLimiterSet    (command);
-            case CommandMethod::DuckRuleSet:    return doDuckRuleSet   (command);
-            case CommandMethod::RecStart:       return doNotImplemented(command, "M6-07");
-            case CommandMethod::RecStop:        return doNotImplemented(command, "M6-07");
-            case CommandMethod::RecMarker:      return doNotImplemented(command, "M6-07");
-            case CommandMethod::DelayDump:      return doNotImplemented(command, "M6-05");
-            case CommandMethod::DelaySet:       return doNotImplemented(command, "M6-05");
-            case CommandMethod::TalkbackSet:    return doNotImplemented(command, "M6-04");
-            case CommandMethod::SurfaceLock:    return doNotImplemented(command, "M6-08");
-            case CommandMethod::SystemInfo:     return doSystemInfo    (command);
+            case CommandMethod::ParamSet:       resp = doParamSet      (command); break;
+            case CommandMethod::ParamSetMany:   resp = doParamSetMany  (command); break;
+            case CommandMethod::ParamGet:       resp = doParamGet      (command); break;
+            case CommandMethod::ParamSafe:      resp = doParamSafe     (command); break;
+            case CommandMethod::PresetList:     resp = doPresetList    (command); break;
+            case CommandMethod::PresetRecall:   resp = doPresetRecall  (command); break;
+            case CommandMethod::PresetStore:    resp = doPresetStore   (command); break;
+            case CommandMethod::PresetDelete:   resp = doPresetDelete  (command); break;
+            case CommandMethod::SourceList:     resp = doSourceList    (command); break;
+            case CommandMethod::SourceAssign:   resp = doSourceAssign  (command); break;
+            case CommandMethod::PluginList:     resp = doPluginList    (command); break;
+            case CommandMethod::PluginBypass:   resp = doPluginBypass  (command); break;
+            case CommandMethod::PluginParam:    resp = doPluginParam   (command); break;
+            case CommandMethod::RouteSet:       resp = doRouteSet      (command); break;
+            case CommandMethod::LoudnessReset:  resp = doLoudnessReset (command); break;
+            case CommandMethod::LoudnessTarget: resp = doLoudnessTarget(command); break;
+            case CommandMethod::LimiterSet:     resp = doLimiterSet    (command); break;
+            case CommandMethod::DuckRuleSet:    resp = doDuckRuleSet   (command); break;
+            case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::RecStop:        resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::RecMarker:      resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::DelayDump:      resp = doNotImplemented(command, "M6-05"); break;
+            case CommandMethod::DelaySet:       resp = doNotImplemented(command, "M6-05"); break;
+            case CommandMethod::TalkbackSet:    resp = doNotImplemented(command, "M6-04"); break;
+            case CommandMethod::SurfaceLock:    resp = doNotImplemented(command, "M6-08"); break;
+            case CommandMethod::SystemInfo:     resp = doSystemInfo    (command); break;
 
             case CommandMethod::Unknown:
             default:
-                return DSDCPResponse::forCommandFail(command, ErrorCode::UnknownMethod, "Unknown command method");
+                break;
         }
+
+        if (command.protocolVersion >= DSDCP_VERSION_V2 && !resp.hasLatencyMs)
+            return finalizeResponse(command, std::move(resp), 0);
+        return resp;
     }
 
     // =========================================================================

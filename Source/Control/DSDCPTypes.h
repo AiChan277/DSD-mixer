@@ -110,6 +110,33 @@ namespace dsd::control
     };
 
     // -------------------------------------------------------------------------
+    // Client roles (CTRL SEC-6)
+    enum class ClientRole : uint8_t
+    {
+        Control = 0, // everything
+        Operator,    // presets, mutes, faders; no routing, devices, preset store/delete, or server settings
+        View         // read-only telemetry only
+    };
+
+    inline juce::String roleToString(ClientRole r)
+    {
+        switch (r)
+        {
+            case ClientRole::Control:  return "control";
+            case ClientRole::Operator: return "operator";
+            case ClientRole::View:     return "view";
+            default:                   return "control";
+        }
+    }
+
+    inline std::optional<ClientRole> roleFromString(const juce::String& s)
+    {
+        if (s == "control")  return ClientRole::Control;
+        if (s == "operator") return ClientRole::Operator;
+        if (s == "view")     return ClientRole::View;
+        return std::nullopt;
+    }
+
     // Command methods  (wire: "method" field inside a Command message)
     // -------------------------------------------------------------------------
 

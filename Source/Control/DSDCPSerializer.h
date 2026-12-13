@@ -48,7 +48,10 @@ namespace dsd::control
     // capabilities is a juce::var object (e.g. channels:16, outputs:4, …).
     juce::String serialiseWelcome(const juce::String& clientId,
                                   const juce::var&    capabilities,
-                                  int                 protocolVersion = DSDCP_VERSION);
+                                  int                 protocolVersion = DSDCP_VERSION,
+                                  const juce::String& role = "control",
+                                  const juce::String& deviceToken = {},
+                                  const juce::String& deviceId = {});
 
     // Serialise a v2 event frame (CTRL 4.5, 4.6).
     juce::String serialiseV2Event(const juce::String& topic,
