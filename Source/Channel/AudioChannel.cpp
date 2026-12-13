@@ -29,12 +29,31 @@ namespace dsd
         faderProcessor.prepare(sampleRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load()));
 
+        padRamp.prepare(sampleRate, LinearSwitchRamp::kDefaultRampSec);
+        padRamp.reset(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);
+
+        polarityRamp.prepare(sampleRate, LinearSwitchRamp::kDefaultRampSec);
+        polarityRamp.reset(phaseInvert.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+
+        monoRamp.prepare(sampleRate, LinearSwitchRamp::kDefaultRampSec);
+        monoRamp.reset(forceMono.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+
+        hpfMixRamp.prepare(sampleRate, LinearSwitchRamp::kDefaultRampSec);
+        hpfMixRamp.reset(hpfEnabled.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+
+        muteRamp.prepare(sampleRate, LinearSwitchRamp::kDefaultRampSec);
+        muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+
+        hpfDryBuffer.setSize(2, maxBlockSize, false, true, true);
+        hpfDryBuffer.clear();
+
         panProcessor.setPan(pan.load(std::memory_order_relaxed));
         panProcessor.snapToTarget();
 
         hpfFilter.prepare(sampleRate);
         hpfFilter.setCutoffHz(80.0);
-        hpfFilter.setBypassed(!hpfEnabled.load(std::memory_order_relaxed));
+        hpfFilter.setBypassed(false);
+        hpfFilter.reset();
 
         meterInputProc.prepare(sampleRate);
         meterPostGainProc.prepare(sampleRate);
@@ -55,6 +74,13 @@ namespace dsd
         channelBuffer.setSize(0, 0);
         pflBuffer.setSize(0, 0);
         dmBuffer.setSize(0, 0);
+        hpfDryBuffer.setSize(0, 0);
+
+        padRamp.reset(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);
+        polarityRamp.reset(phaseInvert.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+        monoRamp.reset(forceMono.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+        hpfMixRamp.reset(hpfEnabled.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+        muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
 
         hpfFilter.reset();
 
@@ -104,7 +130,6 @@ namespace dsd
     void AudioChannel::setHpfEnabled(bool enable) noexcept
     {
         hpfEnabled.store(enable, std::memory_order_relaxed);
-        hpfFilter.setBypassed(!enable);
     }
 
     void AudioChannel::setInputSource(std::unique_ptr<AudioInputSource> source)
@@ -142,22 +167,60 @@ namespace dsd
                                     numSamples,
                                     meterInputValues);
 
-        // 2. PAD Attenuation (-20 dB ≈ 0.1x linear) applied after Stage A meter
-        if (padEnabled.load(std::memory_order_relaxed))
+        // 2. PAD Attenuation (-20 dB = 0.1x linear), crossfaded over 3 ms (ARCH RT-3)
+        padRamp.setTarget(padEnabled.load(std::memory_order_relaxed) ? 0.1f : 1.0f);
+        if (padRamp.isRamping())
         {
-            channelBuffer.applyGain(0, 0, numSamples, 0.1f);
-            channelBuffer.applyGain(1, 0, numSamples, 0.1f);
+            float* l = channelBuffer.getWritePointer(0);
+            float* r = channelBuffer.getWritePointer(1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float g = padRamp.nextSample();
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        else if (padRamp.getCurrent() != 1.0f)
+        {
+            const float g = padRamp.getCurrent();
+            channelBuffer.applyGain(0, 0, numSamples, g);
+            channelBuffer.applyGain(1, 0, numSamples, g);
         }
 
-        // 3. Polarity / Phase Invert
-        if (phaseInvert.load(std::memory_order_relaxed))
+        // 3. Polarity / Phase Invert, crossfaded over 3 ms (ARCH RT-3)
+        polarityRamp.setTarget(phaseInvert.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+        if (polarityRamp.isRamping())
+        {
+            float* l = channelBuffer.getWritePointer(0);
+            float* r = channelBuffer.getWritePointer(1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float g = polarityRamp.nextSample();
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        else if (polarityRamp.getCurrent() < 0.0f)
         {
             channelBuffer.applyGain(0, 0, numSamples, -1.0f);
             channelBuffer.applyGain(1, 0, numSamples, -1.0f);
         }
 
-        // 4. Force Mono (sum left & right)
-        if (forceMono.load(std::memory_order_relaxed))
+        // 4. Force Mono (sum left & right), crossfaded over 3 ms (ARCH RT-3)
+        monoRamp.setTarget(forceMono.load(std::memory_order_relaxed) ? 1.0f : 0.0f);
+        if (monoRamp.isRamping())
+        {
+            float* l = channelBuffer.getWritePointer(0);
+            float* r = channelBuffer.getWritePointer(1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float m = monoRamp.nextSample();
+                const float mono = (l[i] + r[i]) * 0.5f;
+                l[i] += m * (mono - l[i]);
+                r[i] += m * (mono - r[i]);
+            }
+        }
+        else if (monoRamp.getCurrent() >= 0.5f)
         {
             float* l = channelBuffer.getWritePointer(0);
             float* r = channelBuffer.getWritePointer(1);
@@ -179,11 +242,43 @@ namespace dsd
                                        numSamples,
                                        meterPostGainValues);
 
-        // 6. High-Pass Filter (80 Hz 2nd-order Butterworth)
-        hpfFilter.setBypassed(!hpfEnabled.load(std::memory_order_relaxed));
-        hpfFilter.processBlock(channelBuffer.getWritePointer(0),
-                               channelBuffer.getWritePointer(1),
-                               numSamples);
+        // 6. High-Pass Filter (80 Hz 2nd-order Butterworth), dry/wet crossfaded over 3 ms (ARCH RT-3)
+        const bool wantHpf = hpfEnabled.load(std::memory_order_relaxed);
+        const bool hpfWasSettledOff = !hpfMixRamp.isRamping() && hpfMixRamp.getCurrent() <= 0.0f;
+        if (hpfWasSettledOff && wantHpf)
+            hpfFilter.reset();
+        hpfMixRamp.setTarget(wantHpf ? 1.0f : 0.0f);
+
+        if (hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() > 0.0f)
+        {
+            const bool needDryCrossfade = hpfMixRamp.isRamping() || hpfMixRamp.getCurrent() < 1.0f;
+            if (needDryCrossfade)
+            {
+                if (hpfDryBuffer.getNumSamples() < numSamples)
+                    hpfDryBuffer.setSize(2, std::max(currentBlockSize, numSamples), false, true, true);
+                hpfDryBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), numSamples);
+                hpfDryBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), numSamples);
+            }
+
+            hpfFilter.setBypassed(false);
+            hpfFilter.processBlock(channelBuffer.getWritePointer(0),
+                                   channelBuffer.getWritePointer(1),
+                                   numSamples);
+
+            if (needDryCrossfade)
+            {
+                const float* dryL = hpfDryBuffer.getReadPointer(0);
+                const float* dryR = hpfDryBuffer.getReadPointer(1);
+                float* wetL = channelBuffer.getWritePointer(0);
+                float* wetR = channelBuffer.getWritePointer(1);
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    const float mix = hpfMixRamp.nextSample();
+                    wetL[i] = dryL[i] + mix * (wetL[i] - dryL[i]);
+                    wetR[i] = dryR[i] + mix * (wetR[i] - dryR[i]);
+                }
+            }
+        }
 
         // 7. Per-Channel VST3 Plugin Rack
         midiBuffer.clear();
@@ -213,11 +308,26 @@ namespace dsd
                                    channelBuffer.getWritePointer(1),
                                    numSamples);
 
-        // 10. Post-fader Gain & Mute Processing
-        const bool isMuted = mute.load(std::memory_order_relaxed);
-        const float targetFader = isMuted ? -60.0f : faderDb.load(std::memory_order_relaxed);
-        faderProcessor.setTargetGainDb(targetFader);
+        // 10. Post-fader Gain & Mute Processing (mute crossfaded over 3 ms, ARCH RT-3)
+        faderProcessor.setTargetGainDb(faderDb.load(std::memory_order_relaxed));
         faderProcessor.processBlock(channelBuffer.getArrayOfWritePointers(), 2, numSamples);
+
+        muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+        if (muteRamp.isRamping())
+        {
+            float* l = channelBuffer.getWritePointer(0);
+            float* r = channelBuffer.getWritePointer(1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float g = muteRamp.nextSample();
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        else if (muteRamp.getCurrent() <= 0.0f)
+        {
+            channelBuffer.clear(0, numSamples);
+        }
 
         // 11. Meter Stage D: Post-Fader
         meterProcessor.processBlock(channelBuffer.getReadPointer(0),

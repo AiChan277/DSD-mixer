@@ -5,6 +5,7 @@
 #include "Audio/EpochReclaimer.h"
 #include "Output/OutputSink.h"
 #include "DSP/GainProcessor.h"
+#include "DSP/LinearSwitchRamp.h"
 #include "DSP/MeterProcessor.h"
 #include "DSP/TruePeakLimiter.h"
 #include "DSP/LoudnessMeter.h"
@@ -79,6 +80,7 @@ namespace dsd
         std::atomic<bool> monitor{false};
 
         GainProcessor faderProcessor;
+        LinearSwitchRamp muteRamp;
         MeterProcessor meterProcessor;
         MeterValues meterValues;
         TruePeakLimiter limiter;

@@ -58,7 +58,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   clean under `/fsanitize=address`.
 - [x] **M1-02 Muted output starves its sink** (B2, ARCH RT-5). Muted outputs write silence. Accept: test
   mutes an output 10 s: zero underruns, FIFO fill level stays within +/- 1 block.
-- [ ] **M1-03 Click-free switches** (B4, ARCH RT-3). Crossfade PAD, polarity, mono, HPF on/off, ON/OFF,
+- [x] **M1-03 Click-free switches** (B4, ARCH RT-3). Crossfade PAD, polarity, mono, HPF on/off, ON/OFF,
   mute over 3 ms. Define the click metric (max absolute sample-to-sample difference on a 1 kHz -6 dBFS
   sine must stay below 1.5x the steady-state maximum). Accept: test toggles each switch at 20 random
   phases and meets the metric.

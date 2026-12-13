@@ -39,7 +39,7 @@ The known defects of v1.2 are owned by [`COMPATIBILITY.md`](COMPATIBILITY.md).
 |---|---|
 | RT-1 | Audio-thread and DSP-worker code never allocates, frees, locks a mutex, waits on a condition, does I/O, logs, or calls into the message thread. |
 | RT-2 | Shared structures are published by pointer swap (RCU): the writer builds a new immutable object off the audio thread, swaps an atomic pointer, and frees the old object only after the audio thread has passed an epoch boundary (`EpochReclaimer`, section 4). |
-| RT-3 | Every value change that is audible is ramped: gains linear over the parameter's ramp time; switches (PAD, polarity, mono, HPF on/off, ON/OFF, mute, source change, route on/off) crossfade over 2 to 5 ms. No hard per-sample switching. |
+| RT-3 | Every value change that is audible is ramped: gains linear over the parameter's ramp time; switches (PAD, polarity, mono, HPF on/off, ON/OFF, mute, source change, route on/off) crossfade over 3 ms (2 to 5 ms permitted; 3 ms default for switches). No hard per-sample switching. Click metric: on a 1 kHz -6 dBFS sine at 48 kHz, the maximum absolute sample-to-sample difference across any transition must remain strictly below 1.5x the steady-state maximum. |
 | RT-4 | No block-size dependence in results: meters, ramps, delays and ballistics are defined in seconds and produce the same values at 64, 128, 256 and 512 samples (test required). |
 | RT-5 | Silence is still written: a muted or empty output keeps feeding its device sink so FIFOs and drift tracking stay stable. |
 | RT-6 | Queues into the audio thread are bounded SPSC or MPSC rings with a fixed capacity; overflow is counted and reported, never blocks. |

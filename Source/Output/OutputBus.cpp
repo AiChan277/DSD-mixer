@@ -85,6 +85,9 @@ namespace dsd
         faderProcessor.prepare(safeRate);
         faderProcessor.reset(GainProcessor::dbToLinear(faderDb.load()));
 
+        muteRamp.prepare(safeRate, LinearSwitchRamp::kDefaultRampSec);
+        muteRamp.reset(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+
         meterProcessor.prepare(safeRate);
         limiter.prepare(safeRate);
         loudness.prepare(safeRate);
@@ -116,10 +119,25 @@ namespace dsd
         if (numSamples <= 0 || busBuffer.getNumChannels() < 2)
             return;
 
-        const bool isMuted = mute.load(std::memory_order_relaxed);
-        const float targetFader = isMuted ? -60.0f : faderDb.load(std::memory_order_relaxed);
-        faderProcessor.setTargetGainDb(targetFader);
+        faderProcessor.setTargetGainDb(faderDb.load(std::memory_order_relaxed));
         faderProcessor.processBlock(busBuffer.getArrayOfWritePointers(), 2, numSamples);
+
+        muteRamp.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
+        if (muteRamp.isRamping())
+        {
+            float* l = busBuffer.getWritePointer(0);
+            float* r = busBuffer.getWritePointer(1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float g = muteRamp.nextSample();
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        else if (muteRamp.getCurrent() <= 0.0f)
+        {
+            busBuffer.clear(0, numSamples);
+        }
 
         limiter.process(busBuffer.getWritePointer(0), busBuffer.getWritePointer(1), numSamples);
         loudness.process(busBuffer.getReadPointer(0), busBuffer.getReadPointer(1), numSamples);

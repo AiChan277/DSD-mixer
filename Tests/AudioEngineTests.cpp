@@ -2,6 +2,7 @@
 #include <iostream>
 #include <cassert>
 #include <cmath>
+#include <random>
 #include <vector>
 
 #include "Audio/AudioTypes.h"
@@ -1005,7 +1006,7 @@ void testPreFaderSends()
     CHECK(std::abs(pre - 0.5f) < 1.0e-3f); // PRE ignores fader and pan (pre-pan, unity)
 
     ch->setMute(true);
-    run(2);
+    run(3); // 3 * 128 = 384 samples > 3 ms (144 samples) PRE mute crossfade (ARCH RT-3)
     CHECK(outputMgr.getOutput(2)->getBuffer().getMagnitude(0, 0, n) < 1.0e-6f); // MUTE kills PRE too
 
     ch->setMute(false);
@@ -2270,10 +2271,11 @@ void testPadDsp()
     CHECK(std::abs(preGainOff - 0.5f) < 0.02f);
     CHECK(std::abs(postGainOff - 0.5f) < 0.02f);
 
-    // 2. PAD ON: -20 dB attenuation (~0.1x linear, 0.5 * 0.1 = 0.05)
+    // 2. PAD ON: -20 dB attenuation (~0.1x linear, 0.5 * 0.1 = 0.05) settled after 3 ms crossfade
     // PRE-GAIN meter must STILL read raw input (~0.5f) before PAD!
     ch.setPadEnabled(true);
-    ch.processBlock(devIn, 128);
+    for (int b = 0; b < 3; ++b)
+        ch.processBlock(devIn, 128);
 
     float preGainOn = ch.getMeterPreGain().peakL.load();
     float postGainOn = ch.getMeterPostGain().peakL.load();
@@ -2451,9 +2453,10 @@ void testPhaseAndMono()
     juce::AudioBuffer<float> devIn(2, 128);
     devIn.clear();
 
-    // 1. Force Mono test: (0.6 + 0.2) * 0.5 = 0.4
+    // 1. Force Mono test: (0.6 + 0.2) * 0.5 = 0.4 after 3 ms crossfade (ARCH RT-3)
     ch.setForceMono(true);
-    ch.processBlock(devIn, 128);
+    for (int b = 0; b < 3; ++b)
+        ch.processBlock(devIn, 128);
 
     auto& bufMono = ch.getOutputBuffer();
     for (int i = 0; i < 128; ++i)
@@ -2462,9 +2465,10 @@ void testPhaseAndMono()
         CHECK(std::abs(bufMono.getSample(1, i) - 0.4f * kCentrePan) < 0.001f);
     }
 
-    // 2. Phase Invert test: -0.4f
+    // 2. Phase Invert test: -0.4f after 3 ms crossfade (ARCH RT-3)
     ch.setPhaseInvert(true);
-    ch.processBlock(devIn, 128);
+    for (int b = 0; b < 3; ++b)
+        ch.processBlock(devIn, 128);
 
     auto& bufPhase = ch.getOutputBuffer();
     for (int i = 0; i < 128; ++i)
@@ -2835,6 +2839,231 @@ static void testMutedOutputFeedsSilenceToSink()
     std::cout << "[PASS] M1-02 Muted output wrote silence continuously for 10 s with 0 underruns." << std::endl;
 }
 
+void testClickFreeSwitchesAtRandomPhases()
+{
+    std::cout << "Testing M1-03: Click-free 3 ms switch crossfades across 20 random phases..." << std::endl;
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockSize = 64;
+    constexpr float kSineAmp = 0.50118723f; // 10^(-6/20) = -6 dBFS
+    constexpr double kTwoPi = 6.28318530717958647692;
+    constexpr double kPhaseInc = kTwoPi * 1000.0 / kSampleRate;
+
+    // Steady-state analytical max |sin(w(n)) - sin(w(n-1))| for verification and ratio checks
+    const float expectedSteadyMax = kSineAmp * 2.0f * static_cast<float>(std::sin(kPhaseInc * 0.5));
+
+    enum class SwitchKind
+    {
+        Pad,
+        Polarity,
+        Mono,
+        Hpf,
+        ChannelMute,
+        ChannelOnOff,
+        OutputMute
+    };
+
+    const SwitchKind kinds[] = {
+        SwitchKind::Pad,
+        SwitchKind::Polarity,
+        SwitchKind::Mono,
+        SwitchKind::Hpf,
+        SwitchKind::ChannelMute,
+        SwitchKind::ChannelOnOff,
+        SwitchKind::OutputMute
+    };
+
+    std::mt19937 rng(0xD5D1003u);
+    std::uniform_int_distribution<int> startSampleDist(0, 47);
+
+    float globalWorstRatio = 0.0f;
+
+    for (SwitchKind kind : kinds)
+    {
+        for (int trial = 0; trial < 20; ++trial)
+        {
+            dsd::ChannelManager chMgr;
+            dsd::OutputManager outMgr;
+            dsd::RoutingEngine router;
+
+            chMgr.initializeDefaultChannels(2);
+            outMgr.initializeDefaultOutputs(1);
+            chMgr.prepare(kSampleRate, kBlockSize);
+            outMgr.prepare(kSampleRate, kBlockSize);
+            router.prepare(kSampleRate, kBlockSize);
+
+            auto* ch = chMgr.getChannel(0);
+            auto* out0 = outMgr.getOutput(0);
+            CHECK(ch != nullptr && out0 != nullptr);
+
+            // Center-pan rule yields 1/sqrt(2) unless pan is hard or mono sums L/R;
+            // keep pan centered and normalize steadyMax against the actual channel/bus output.
+            ch->setGainDb(0.0f);
+            ch->setFaderDb(0.0f);
+            ch->setPan(0.0f);
+            out0->setFaderDb(0.0f);
+            router.setRouteEnabled(0, 0, true);
+            router.setRouteGainDb(0, 0, 0.0f);
+
+            const int phaseShift = startSampleDist(rng);
+            double phase = static_cast<double>(phaseShift) * kPhaseInc;
+
+            juce::AudioBuffer<float> inBuf(2, kBlockSize);
+            juce::AudioBuffer<float> emptyIn(2, kBlockSize);
+            emptyIn.clear();
+
+            auto fillInputBlock = [&](int samples)
+            {
+                float* inL = inBuf.getWritePointer(0);
+                float* inR = inBuf.getWritePointer(1);
+                for (int i = 0; i < samples; ++i)
+                {
+                    const float s = kSineAmp * static_cast<float>(std::sin(phase));
+                    phase += kPhaseInc;
+                    inL[i] = s;
+                    inR[i] = (kind == SwitchKind::Mono) ? 0.0f : s;
+                }
+            };
+
+            class BufferInputSource : public dsd::AudioInputSource
+            {
+            public:
+                explicit BufferInputSource(const juce::AudioBuffer<float>& src) : source(src) {}
+                void prepare(double, int) override {}
+                void releaseResources() override {}
+                void readBlock(juce::AudioBuffer<float>& outputBuffer,
+                               const juce::AudioBuffer<float>&,
+                               int numSamples) override
+                {
+                    outputBuffer.copyFrom(0, 0, source.getReadPointer(0), numSamples);
+                    outputBuffer.copyFrom(1, 0, source.getReadPointer(1), numSamples);
+                }
+            private:
+                const juce::AudioBuffer<float>& source;
+            };
+            ch->setInputSource(std::make_unique<BufferInputSource>(inBuf));
+
+            auto runOneBlock = [&](const float*& outPtrL,
+                                   const float*& outPtrR,
+                                   int& outCount)
+            {
+                fillInputBlock(kBlockSize);
+                ch->processBlock(emptyIn, kBlockSize);
+                if (kind == SwitchKind::ChannelOnOff || kind == SwitchKind::OutputMute)
+                {
+                    router.routeChannelsToOutputs(chMgr, outMgr, kBlockSize);
+                    out0->processBlock(kBlockSize);
+                    const auto& busBuf = out0->getBuffer();
+                    outPtrL = busBuf.getReadPointer(0);
+                    outPtrR = busBuf.getReadPointer(1);
+                }
+                else
+                {
+                    const auto& chOut = ch->getOutputBuffer();
+                    outPtrL = chOut.getReadPointer(0);
+                    outPtrR = chOut.getReadPointer(1);
+                }
+                outCount = kBlockSize;
+            };
+
+            auto measureMaxDiff = [](const float* ptr, int count, float& prevSample, bool& havePrev) -> float
+            {
+                float m = 0.0f;
+                for (int i = 0; i < count; ++i)
+                {
+                    if (havePrev)
+                        m = std::max(m, std::abs(ptr[i] - prevSample));
+                    prevSample = ptr[i];
+                    havePrev = true;
+                }
+                return m;
+            };
+
+            // Warm up 4 blocks (256 samples > 5 ms) and capture steady-state max sample-to-sample diff.
+            const float* outL = nullptr;
+            const float* outR = nullptr;
+            int outN = 0;
+            float steadyMax = 0.0f;
+            float prevL = 0.0f;
+            float prevR = 0.0f;
+            bool havePrevL = false;
+            bool havePrevR = false;
+
+            for (int b = 0; b < 4; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                if (b >= 2)
+                {
+                    steadyMax = std::max(steadyMax, measureMaxDiff(outL, outN, prevL, havePrevL));
+                    if (kind == SwitchKind::Mono)
+                        measureMaxDiff(outR, outN, prevR, havePrevR);
+                }
+                else
+                {
+                    prevL = outL[outN - 1];
+                    prevR = outR[outN - 1];
+                    havePrevL = true;
+                    havePrevR = true;
+                }
+            }
+            CHECK(steadyMax > expectedSteadyMax * 0.4f);
+
+            auto setSwitchState = [&](bool engage)
+            {
+                switch (kind)
+                {
+                    case SwitchKind::Pad:          ch->setPadEnabled(engage); break;
+                    case SwitchKind::Polarity:     ch->setPhaseInvert(engage); break;
+                    case SwitchKind::Mono:         ch->setForceMono(engage); break;
+                    case SwitchKind::Hpf:          ch->setHpfEnabled(engage); break;
+                    case SwitchKind::ChannelMute:  ch->setMute(engage); break;
+                    case SwitchKind::ChannelOnOff: ch->setDisableOutput(engage); break;
+                    case SwitchKind::OutputMute:   out0->setMute(engage); break;
+                }
+            };
+
+            // Toggle ON and measure 4 blocks (256 samples = 5.33 ms, spanning the entire 3 ms crossfade).
+            setSwitchState(true);
+            float transitionMaxOn = 0.0f;
+            for (int b = 0; b < 4; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                transitionMaxOn = std::max(transitionMaxOn, measureMaxDiff(outL, outN, prevL, havePrevL));
+                if (kind == SwitchKind::Mono)
+                    transitionMaxOn = std::max(transitionMaxOn, measureMaxDiff(outR, outN, prevR, havePrevR));
+            }
+            const float ratioOn = transitionMaxOn / steadyMax;
+            globalWorstRatio = std::max(globalWorstRatio, ratioOn);
+            CHECK(ratioOn < 1.5f);
+
+            // Advance continuously across 1-3 steady blocks so the un-toggle occurs at a fresh phase
+            const int preOffBlocks = 1 + (startSampleDist(rng) % 3);
+            for (int b = 0; b < preOffBlocks; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                prevL = outL[outN - 1];
+                prevR = outR[outN - 1];
+            }
+
+            setSwitchState(false);
+            float transitionMaxOff = 0.0f;
+            for (int b = 0; b < 4; ++b)
+            {
+                runOneBlock(outL, outR, outN);
+                transitionMaxOff = std::max(transitionMaxOff, measureMaxDiff(outL, outN, prevL, havePrevL));
+                if (kind == SwitchKind::Mono)
+                    transitionMaxOff = std::max(transitionMaxOff, measureMaxDiff(outR, outN, prevR, havePrevR));
+            }
+            const float ratioOff = transitionMaxOff / steadyMax;
+            globalWorstRatio = std::max(globalWorstRatio, ratioOff);
+            CHECK(ratioOff < 1.5f);
+        }
+    }
+
+    std::cout << "[PASS] M1-03 All 7 switch paths x 20 random phases (ON+OFF) stayed below 1.5x steadyMax "
+              << "(worst ratio = " << globalWorstRatio << "x)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -2882,6 +3111,7 @@ int main()
     testDefaultBlockSizeSelection();
     testEpochReclaimerAndOutputSinkSwapRace();
     testMutedOutputFeedsSilenceToSink();
+    testClickFreeSwitchesAtRandomPhases();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

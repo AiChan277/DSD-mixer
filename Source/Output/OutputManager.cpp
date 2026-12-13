@@ -80,10 +80,12 @@ namespace dsd
                 std::fill_n(outputChannelData[ch], numSamples, 0.0f);
         }
 
-        // Sum active output buses to physical device channels based on channel offset
+        // Sum output buses to physical device channels based on channel offset.
+        // OutputBus::processBlock fades mute over 3 ms and zeroes busBuffer once settled,
+        // so keeping muted buses in the sum avoids a hard sample-0 cut on primary hardware outs.
         for (const auto& out : outputs)
         {
-            if (out == nullptr || out->getMute())
+            if (out == nullptr)
                 continue;
 
             const int offset = out->getDeviceChannelOffset();

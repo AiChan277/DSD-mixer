@@ -4,6 +4,7 @@
 #include "Audio/AudioTypes.h"
 #include "Audio/AudioInputSource.h"
 #include "DSP/GainProcessor.h"
+#include "DSP/LinearSwitchRamp.h"
 #include "DSP/PanProcessor.h"
 #include "DSP/MeterProcessor.h"
 #include "DSP/BiquadFilter.h"
@@ -154,6 +155,12 @@ namespace dsd
         GainProcessor faderProcessor;
         PanProcessor panProcessor;
         BiquadFilter hpfFilter;
+        LinearSwitchRamp padRamp;
+        LinearSwitchRamp polarityRamp;
+        LinearSwitchRamp monoRamp;
+        LinearSwitchRamp hpfMixRamp;
+        LinearSwitchRamp muteRamp;
+        juce::AudioBuffer<float> hpfDryBuffer;
 
         // Stage Processors
         MeterProcessor meterInputProc;    // Stage A: Raw Input
