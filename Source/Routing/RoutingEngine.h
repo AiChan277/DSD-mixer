@@ -41,6 +41,10 @@ namespace dsd
 
         float getRoutePan(int channelIdx, int outputIdx) const noexcept;
 
+        // 0 dB center cosine stereo balance pan law (SPEC_BROADCAST 2):
+        // pan in [-1.0, +1.0] -> pan=0 gives (1,1), pan=-1 gives (1,0), pan=+1 gives (0,1).
+        static void computeSendPanGains(float pan, float& outGainL, float& outGainR) noexcept;
+
         // PRE: send taken after the inserts, before fader and pan (independent
         // of the channel fader, ideal for monitor/IFB mixes). POST: default.
         bool isRoutePreFader(int channelIdx, int outputIdx) const noexcept;
@@ -58,12 +62,13 @@ namespace dsd
     private:
         RouteMatrixCell matrix[NUM_CHANNELS_LEVEL1][NUM_OUTPUT_BUSES_LEVEL1];
 
-        // Audio-thread-only smoothing state for each send. Level changes ramp
-        // across one block; channel ON/OFF and PRE-fader mute crossfade over 3 ms
+        // Audio-thread-only smoothing state for each send. Level and pan changes ramp
+        // linearly across one block; channel ON/OFF and PRE-fader mute crossfade over 3 ms
         // (ARCH RT-3); solo and matrix route enable keep immediate transitions.
         struct SendSmoothingState
         {
-            float appliedGain{0.0f};
+            float appliedGainL{0.0f};
+            float appliedGainR{0.0f};
             bool activeLastBlock{false};
             bool preFaderLastBlock{false};
             LinearSwitchRamp onOffRamp;

@@ -95,7 +95,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   the graph equals the v1.2 engine output within 1e-6 after ramps.
 - [x] **M2-02 Parameter store** (ARCH 6, CTRL 3). Ids, ranges, tapers, ramps, recall classes; UI writes
   go through it. Accept: every v1 control has an id; round-trip tests for id parsing.
-- [ ] **M2-03 Aux sends with pan** (D2, BCAST 2). Pre/post sends with level and pan; v1 `route.pan` now
+- [x] **M2-03 Aux sends with pan** (D2, BCAST 2). Pre/post sends with level and pan; v1 `route.pan` now
   works. Accept: pan law test; `route.pan` protocol test.
 - [ ] **M2-04 Group, VCA, Aux, Master, Matrix, Monitor nodes** (ARCH 5.1, BCAST 2). Default sizes from
   ARCH 5.1. Accept: tests per node; VCA scales member faders in dB.

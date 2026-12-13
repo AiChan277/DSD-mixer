@@ -47,7 +47,8 @@ namespace dsd
             for (int outIdx = 0; outIdx < NUM_OUTPUT_BUSES_LEVEL1; ++outIdx)
             {
                 auto& s = sendState[chIdx][outIdx];
-                s.appliedGain = 0.0f;
+                s.appliedGainL = 0.0f;
+                s.appliedGainR = 0.0f;
                 s.activeLastBlock = false;
                 s.preFaderLastBlock = false;
                 s.onOffRamp.prepare(preparedSampleRate, LinearSwitchRamp::kDefaultRampSec);
@@ -116,7 +117,28 @@ namespace dsd
         if (channelIdx >= 0 && channelIdx < NUM_CHANNELS_LEVEL1 &&
             outputIdx >= 0 && outputIdx < NUM_OUTPUT_BUSES_LEVEL1)
         {
-            matrix[channelIdx][outputIdx].sendPan.store(pan, std::memory_order_relaxed);
+            matrix[channelIdx][outputIdx].sendPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+        }
+    }
+
+    void RoutingEngine::computeSendPanGains(float pan, float& outGainL, float& outGainR) noexcept
+    {
+        constexpr float kHalfPi = 1.5707963267948966f;
+        const float p = std::clamp(pan, -1.0f, 1.0f);
+        if (p == 0.0f)
+        {
+            outGainL = 1.0f;
+            outGainR = 1.0f;
+        }
+        else if (p < 0.0f)
+        {
+            outGainL = 1.0f;
+            outGainR = std::cos((-p) * kHalfPi);
+        }
+        else
+        {
+            outGainL = std::cos(p * kHalfPi);
+            outGainR = 1.0f;
         }
     }
 
@@ -233,10 +255,17 @@ namespace dsd
 
                         const float sendGainDb = matrix[chIdx][outIdx].sendGainDb.load(std::memory_order_relaxed);
                         const float sendLinear = GainProcessor::dbToLinear(sendGainDb);
+                        const float sendPanVal = matrix[chIdx][outIdx].sendPan.load(std::memory_order_relaxed);
+                        float panGainL = 1.0f;
+                        float panGainR = 1.0f;
+                        computeSendPanGains(sendPanVal, panGainL, panGainR);
+                        const float targetGainL = sendLinear * panGainL;
+                        const float targetGainR = sendLinear * panGainR;
 
                         if (!smoothing.activeLastBlock)
                         {
-                            smoothing.appliedGain = sendLinear;
+                            smoothing.appliedGainL = targetGainL;
+                            smoothing.appliedGainR = targetGainR;
                             smoothing.activeLastBlock = true;
                             smoothing.onOffRamp.reset(channelOn ? 1.0f : 0.0f);
                             smoothing.preMuteRamp.reset(preMuted ? 0.0f : 1.0f);
@@ -245,21 +274,25 @@ namespace dsd
                         {
                             // PRE/POST switched on a live route: the two taps differ by
                             // fader and pan, so fade the new tap in instead of jumping.
-                            smoothing.appliedGain = 0.0f;
+                            smoothing.appliedGainL = 0.0f;
+                            smoothing.appliedGainR = 0.0f;
                         }
                         smoothing.preFaderLastBlock = preFaderTap;
 
                         smoothing.onOffRamp.setTarget(channelOn ? 1.0f : 0.0f);
                         smoothing.preMuteRamp.setTarget(preMuted ? 0.0f : 1.0f);
 
-                        const float startGain = smoothing.appliedGain;
-                        smoothing.appliedGain = sendLinear;
+                        const float startGainL = smoothing.appliedGainL;
+                        const float startGainR = smoothing.appliedGainR;
+                        smoothing.appliedGainL = targetGainL;
+                        smoothing.appliedGainR = targetGainR;
 
                         const bool anySwitchRamp = smoothing.onOffRamp.isRamping() || smoothing.preMuteRamp.isRamping();
                         if (!anySwitchRamp)
                         {
                             const float switchGain = smoothing.onOffRamp.getCurrent() * smoothing.preMuteRamp.getCurrent();
-                            if (switchGain <= 0.0f || (sendLinear <= 0.0f && startGain <= 0.0f))
+                            if (switchGain <= 0.0f
+                                || (targetGainL <= 0.0f && targetGainR <= 0.0f && startGainL <= 0.0f && startGainR <= 0.0f))
                                 continue;
 
                             const auto& chBuf = preFaderTap ? ch->getPflBuffer() : ch->getOutputBuffer();
@@ -270,24 +303,28 @@ namespace dsd
                             float* outWriteL = outBuf.getWritePointer(0);
                             float* outWriteR = outBuf.getWritePointer(1);
 
-                            if (startGain == sendLinear)
+                            if (startGainL == targetGainL && startGainR == targetGainR)
                             {
-                                const float g = sendLinear * switchGain;
+                                const float gL = targetGainL * switchGain;
+                                const float gR = targetGainR * switchGain;
                                 for (int s = 0; s < numSamples; ++s)
                                 {
-                                    outWriteL[s] += chReadL[s] * g;
-                                    outWriteR[s] += chReadR[s] * g;
+                                    outWriteL[s] += chReadL[s] * gL;
+                                    outWriteR[s] += chReadR[s] * gR;
                                 }
                             }
                             else
                             {
-                                // Linear ramp to the new send level across this block.
-                                const float step = (sendLinear - startGain) / static_cast<float>(numSamples);
+                                // Linear ramp to the new send level/pan across this block.
+                                const float stepL = (targetGainL - startGainL) / static_cast<float>(numSamples);
+                                const float stepR = (targetGainR - startGainR) / static_cast<float>(numSamples);
                                 for (int s = 0; s < numSamples; ++s)
                                 {
-                                    const float g = (startGain + step * static_cast<float>(s + 1)) * switchGain;
-                                    outWriteL[s] += chReadL[s] * g;
-                                    outWriteR[s] += chReadR[s] * g;
+                                    const float t = static_cast<float>(s + 1);
+                                    const float gL = (startGainL + stepL * t) * switchGain;
+                                    const float gR = (startGainR + stepR * t) * switchGain;
+                                    outWriteL[s] += chReadL[s] * gL;
+                                    outWriteR[s] += chReadR[s] * gR;
                                 }
                             }
                         }
@@ -301,18 +338,20 @@ namespace dsd
                             float* outWriteL = outBuf.getWritePointer(0);
                             float* outWriteR = outBuf.getWritePointer(1);
 
-                            const float step = (sendLinear != startGain)
-                                                   ? (sendLinear - startGain) / static_cast<float>(numSamples)
-                                                   : 0.0f;
+                            const float stepL = (targetGainL != startGainL)
+                                                    ? (targetGainL - startGainL) / static_cast<float>(numSamples)
+                                                    : 0.0f;
+                            const float stepR = (targetGainR != startGainR)
+                                                    ? (targetGainR - startGainR) / static_cast<float>(numSamples)
+                                                    : 0.0f;
                             for (int s = 0; s < numSamples; ++s)
                             {
-                                const float levelGain = (step == 0.0f)
-                                                            ? sendLinear
-                                                            : (startGain + step * static_cast<float>(s + 1));
+                                const float t = static_cast<float>(s + 1);
+                                const float lGain = (stepL == 0.0f) ? targetGainL : (startGainL + stepL * t);
+                                const float rGain = (stepR == 0.0f) ? targetGainR : (startGainR + stepR * t);
                                 const float swGain = smoothing.onOffRamp.nextSample() * smoothing.preMuteRamp.nextSample();
-                                const float g = levelGain * swGain;
-                                outWriteL[s] += chReadL[s] * g;
-                                outWriteR[s] += chReadR[s] * g;
+                                outWriteL[s] += chReadL[s] * (lGain * swGain);
+                                outWriteR[s] += chReadR[s] * (rGain * swGain);
                             }
                         }
                     }

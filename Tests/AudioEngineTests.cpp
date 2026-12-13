@@ -4340,6 +4340,104 @@ void testParamStoreIdsTaperListenersAndBuiltIns()
     std::cout << "[PASS] M2-02 ParamStore ID parsing, metadata, source tags, P-4 listeners, and P-5 built-ins verified." << std::endl;
 }
 
+void testAuxAndRouteSendPanLaw()
+{
+    std::cout << "[TEST] M2-03 Aux/route pre+post sends with pan law and zipper-free transitions..." << std::endl;
+
+    // 1. Direct verification of 0 dB-center cosine stereo balance pan law
+    float gL = 0.0f, gR = 0.0f;
+    dsd::RoutingEngine::computeSendPanGains(0.0f, gL, gR);
+    CHECK(std::abs(gL - 1.0f) < 1.0e-6f && std::abs(gR - 1.0f) < 1.0e-6f);
+
+    dsd::RoutingEngine::computeSendPanGains(-1.0f, gL, gR);
+    CHECK(std::abs(gL - 1.0f) < 1.0e-6f && std::abs(gR) < 1.0e-6f);
+
+    dsd::RoutingEngine::computeSendPanGains(1.0f, gL, gR);
+    CHECK(std::abs(gL) < 1.0e-6f && std::abs(gR - 1.0f) < 1.0e-6f);
+
+    dsd::RoutingEngine::computeSendPanGains(-0.5f, gL, gR);
+    CHECK(std::abs(gL - 1.0f) < 1.0e-6f);
+    CHECK(std::abs(gR - std::cos(0.5f * 1.57079632679f)) < 1.0e-5f); // ~ -3.01 dB
+
+    // 2. Render channel -> OUT 01 (pan=0), OUT 02 (pan=-1 POST), OUT 03 (pan=+1 PRE)
+    dsd::ChannelManager chMgr;
+    chMgr.initializeDefaultChannels(4);
+    chMgr.prepare(48000.0, 128);
+
+    dsd::OutputManager outMgr;
+    outMgr.initializeDefaultOutputs(4);
+    outMgr.prepare(48000.0, 128);
+    // Prevent monitor auto-override from altering OUT 02 in this program-routing test
+    outMgr.getOutput(1)->setMonitor(false);
+
+    auto* ch0 = chMgr.getChannel(0);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+    ch0->setFaderDb(-6.0f); // ~0.5x on POST outputs, ignored on PRE outputs
+
+    dsd::RoutingEngine router;
+    router.prepare(48000.0, 128);
+
+    router.setRouteEnabled(0, 0, true);  // OUT 01: center POST
+    router.setRoutePan(0, 0, 0.0f);
+
+    router.setRouteEnabled(0, 1, true);  // OUT 02: hard left POST
+    router.setRoutePreFader(0, 1, false);
+    router.setRoutePan(0, 1, -1.0f);
+
+    router.setRouteEnabled(0, 2, true);  // OUT 03: hard right PRE
+    router.setRoutePreFader(0, 2, true);
+    router.setRoutePan(0, 2, 1.0f);
+
+    router.setRouteEnabled(0, 3, true);  // OUT 04: pan = -0.5 POST
+    router.setRoutePreFader(0, 3, false);
+    router.setRoutePan(0, 3, -0.5f);
+
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+    for (int b = 0; b < 10; ++b)
+    {
+        chMgr.processChannels(devIn, 128);
+        router.routeChannelsToOutputs(chMgr, outMgr, 128);
+        outMgr.processOutputs(128);
+    }
+
+    const float out1L = outMgr.getOutput(0)->getBuffer().getMagnitude(0, 0, 128);
+    const float out1R = outMgr.getOutput(0)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(out1L - out1R) < 1.0e-4f);
+    CHECK(out1L > 0.1f);
+
+    const float out2L = outMgr.getOutput(1)->getBuffer().getMagnitude(0, 0, 128);
+    const float out2R = outMgr.getOutput(1)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(out2L - out1L) < 1.0e-4f);
+    CHECK(out2R < 1.0e-5f);
+
+    const float out3L = outMgr.getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float out3R = outMgr.getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(out3L < 1.0e-5f);
+    CHECK(out3R > out1L * 2.0f); // PRE bypasses fader (-6 dB) and constant-power center pan
+
+    const float out4L = outMgr.getOutput(3)->getBuffer().getMagnitude(0, 0, 128);
+    const float out4R = outMgr.getOutput(3)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(std::abs(out4L - out1L) < 1.0e-4f);
+    CHECK(std::abs((out4R / out4L) - 0.70710678f) < 0.01f);
+
+    // 3. Zipper-free pan sweep from -1.0 to +1.0 (RT-3 click metric < 1.5x steadyMax)
+    router.setRoutePan(0, 1, 1.0f);
+    chMgr.processChannels(devIn, 128);
+    router.routeChannelsToOutputs(chMgr, outMgr, 128);
+    const float* rampR = outMgr.getOutput(1)->getBuffer().getReadPointer(1);
+    float maxDiff = 0.0f;
+    for (int s = 1; s < 128; ++s)
+        maxDiff = std::max(maxDiff, std::abs(rampR[s] - rampR[s - 1]));
+    const float steadyStepLimit = 2.0f * 3.14159265f * 1000.0f / 48000.0f * out1L * 1.5f;
+    CHECK(maxDiff < steadyStepLimit);
+    CHECK(outMgr.getOutput(1)->getBuffer().getMagnitude(0, 0, 128) > 1.0e-4f);
+
+    std::cout << "[PASS] M2-03 Aux/route pre+post sends pan law and zipper-free sweep verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -4399,6 +4497,7 @@ int main()
     testGraphRcuSwapAndParallelExecution();
     testM201V12FixtureRenderThroughGraphMatchesWithin1e6();
     testParamStoreIdsTaperListenersAndBuiltIns();
+    testAuxAndRouteSendPanLaw();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

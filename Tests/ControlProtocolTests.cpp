@@ -2162,6 +2162,49 @@ void testEveryV1CommandMapsAndWritesToParamStore()
     std::cout << "[PASS] M2-02 All 20 v1 control methods mapped and verified in ParamStore." << std::endl;
 }
 
+void testRoutePanProtocolDrivesAudioOutput()
+{
+    std::cout << "[TEST] M2-03 route.pan protocol command pans live audio output..." << std::endl;
+
+    auto engine = makeTestEngine();
+    engine->prepare(48000.0, 128);
+    // Keep OUT 03 independent of PFL/DM monitor takeover
+    engine->getOutputManager().getOutput(2)->setMonitor(false);
+    auto* ch0 = engine->getChannelManager().getChannel(0);
+    CHECK(ch0 != nullptr);
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+
+    CommandDispatcher disp(*engine);
+    CHECK(disp.execute(makeCommand("rp1", CommandMethod::RouteEnable, "{\"channel\":0,\"output\":2,\"value\":true}")).success);
+    CHECK(disp.execute(makeCommand("rp2", CommandMethod::RoutePan,    "{\"channel\":0,\"output\":2,\"value\":-1.0}")).success);
+
+    float outL[128]{};
+    float outR[128]{};
+    float* outPtrs[2] = { outL, outR };
+    juce::AudioIODeviceCallbackContext ctx{};
+
+    for (int b = 0; b < 8; ++b)
+        engine->audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+
+    const float magL_left = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float magR_left = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(magL_left > 0.2f);
+    CHECK(magR_left < 1.0e-5f);
+
+    CHECK(disp.execute(makeCommand("rp3", CommandMethod::RoutePan, "{\"channel\":0,\"output\":2,\"value\":1.0}")).success);
+    for (int b = 0; b < 4; ++b)
+        engine->audioDeviceIOCallbackWithContext(nullptr, 0, outPtrs, 2, 128, ctx);
+
+    const float magL_right = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(0, 0, 128);
+    const float magR_right = engine->getOutputManager().getOutput(2)->getBuffer().getMagnitude(1, 0, 128);
+    CHECK(magL_right < 1.0e-5f);
+    CHECK(magR_right > 0.2f);
+
+    std::cout << "[PASS] M2-03 route.pan protocol command steered audio L/R cleanly." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -2230,6 +2273,7 @@ int main()
     testAuthHardeningLockoutAndLog();
     testControlServerBindInterfaceIsolation();
     testEveryV1CommandMapsAndWritesToParamStore();
+    testRoutePanProtocolDrivesAudioOutput();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

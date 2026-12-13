@@ -28,7 +28,11 @@ ducking. Node types are ARCHITECTURE section 5.
 Typical v2 default session (created by the first-run wizard, SPEC_UI_REWORK 7): Matrix 1 "Stream"
 (Master, delay-capable), Matrix 2 "Record" (Master, unlicensed music allowed), Matrix 3 "Monitor"
 (Monitor section), Matrix 4 "Guest return" (mix-minus). Sends are pre or post fader, with level and
-pan (fixes COMPATIBILITY D2). Mute groups: 8, any channel or bus can belong to several.
+pan (fixes COMPATIBILITY D2); mute groups: 8, any channel or bus can belong to several.
+
+Send pan law (`[-1.0, +1.0]`): 0 dB center cosine stereo balance (`gainL = (pan <= 0) ? 1.0 : cos(pan * pi / 2)`,
+`gainR = (pan >= 0) ? 1.0 : cos(-pan * pi / 2)`), linearly ramped across each block on change so centered
+sends remain unity while panned sends steer stereo L/R cleanly without clipping or zipper noise.
 
 ## 3. Loudness
 
