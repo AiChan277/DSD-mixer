@@ -70,7 +70,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 - [x] **M1-06 Source swap without try_lock** (B5). RCU swap of sources, `prepare()` off the audio
   thread, crossfade on change. Accept: 1000 source swaps on one channel produce no silent block on any
   other channel.
-- [ ] **M1-07 Remote authentication hardening** (B3, CTRL SEC-1, SEC-4, SEC-5). Bind to the chosen
+- [x] **M1-07 Remote authentication hardening** (B3, CTRL SEC-1, SEC-4, SEC-5). Bind to the chosen
   interface, reject empty and weak PINs, constant-time compare, lockout, failed-attempt log. Accept:
   `ControlProtocolTests` cases for each rule; existing cases still pass.
 - [ ] **M1-08 Meter integration** (B8, BCAST 4.3 sample peak). Time-based ballistics. Accept: identical

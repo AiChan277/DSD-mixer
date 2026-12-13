@@ -26,10 +26,67 @@ namespace dsd::control
         stateObserver_.removeListener(this);
     }
 
+    bool ControlServer::isPrivateLanIPv4(const juce::IPAddress& ip) noexcept
+    {
+        if (ip.isIPv6)
+            return false;
+
+        const uint8_t b0 = ip.address[0];
+        const uint8_t b1 = ip.address[1];
+        const uint8_t b3 = ip.address[3];
+
+        if (b0 == 0 || b0 == 127 || b0 >= 224 || b3 == 255)
+            return false;
+        if (b0 == 169 && b1 == 254)
+            return false;
+
+        return (b0 == 10)
+            || (b0 == 172 && b1 >= 16 && b1 <= 31)
+            || (b0 == 192 && b1 == 168);
+    }
+
+    std::vector<std::string> ControlServer::getPrivateLanIPv4Addresses()
+    {
+        std::vector<std::string> result;
+        const auto ips = juce::IPAddress::getAllAddresses(false);
+        for (const auto& ip : ips)
+        {
+            if (isPrivateLanIPv4(ip))
+                result.push_back(ip.toString().toStdString());
+        }
+        return result;
+    }
+
+    std::string ControlServer::getDefaultLanBindAddress()
+    {
+        const auto lans = getPrivateLanIPv4Addresses();
+        if (!lans.empty())
+            return lans.front();
+        return "127.0.0.1";
+    }
+
+    std::string ControlServer::sanitizeBindInterface(const std::string& host)
+    {
+        if (host == "0.0.0.0" || host == "127.0.0.1")
+            return host;
+
+        if (!host.empty())
+        {
+            const auto lans = getPrivateLanIPv4Addresses();
+            for (const auto& lan : lans)
+            {
+                if (lan == host)
+                    return host;
+            }
+        }
+        return getDefaultLanBindAddress();
+    }
+
     bool ControlServer::start(int port, const std::string& host)
     {
         port_ = port;
-        if (!webSocketServer_.start(port_, host))
+        const std::string bindHost = host.empty() ? std::string("127.0.0.1") : host;
+        if (!webSocketServer_.start(port_, bindHost))
             return false;
 
         stateObserver_.start();
@@ -53,9 +110,14 @@ namespace dsd::control
         return webSocketServer_.getPort();
     }
 
-    void ControlServer::setPin(const juce::String& pin)
+    std::string ControlServer::getBoundHost() const
     {
-        clientManager_.setPin(pin.toStdString());
+        return webSocketServer_.getHost();
+    }
+
+    bool ControlServer::setPin(const juce::String& pin)
+    {
+        return clientManager_.setPin(pin.toStdString());
     }
 
     juce::String ControlServer::getPin() const
@@ -106,7 +168,7 @@ namespace dsd::control
             switch (frame.type)
             {
                 case MessageType::Hello:
-                    handleHello(connId, webSocket, frame);
+                    handleHello(connId, connectionState->getRemoteIp(), webSocket, frame);
                     break;
                 case MessageType::Subscribe:
                     handleSubscribe(connId, webSocket, frame);
@@ -129,6 +191,7 @@ namespace dsd::control
     }
 
     void ControlServer::handleHello(const std::string& connectionId,
+                                    const std::string& remoteIp,
                                     ix::WebSocket& ws,
                                     const ParseResult& frame)
     {
@@ -165,7 +228,16 @@ namespace dsd::control
                 pin = frame.root["auth"]["pin"].toString().toStdString();
         }
 
-        if (!clientManager_.verifyPin(pin))
+        const auto authResult = clientManager_.authenticateAddress(remoteIp, pin);
+        if (authResult.status == AuthAttemptStatus::LockedOut)
+        {
+            webSocketServer_.sendText(ws,
+                serialiseError(ErrorCode::LockedOut,
+                               "Too many failed authentication attempts; locked out for "
+                               + juce::String(authResult.retryAfterSeconds) + " s").toStdString());
+            return;
+        }
+        if (authResult.status == AuthAttemptStatus::InvalidPin)
         {
             webSocketServer_.sendText(ws,
                 serialiseError(ErrorCode::NotAuthenticated, "Invalid or missing PIN pairing").toStdString());

@@ -17,6 +17,9 @@ namespace dsd
         int getRemoteServerPort() const;
         void setRemoteServerPort(int port);
 
+        juce::String getRemoteServerBindInterface() const;
+        void setRemoteServerBindInterface(const juce::String& bindHost);
+
         bool getMinimizeToTray() const;
         void setMinimizeToTray(bool minimize);
 

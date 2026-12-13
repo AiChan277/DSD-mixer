@@ -346,7 +346,12 @@ namespace dsd::SnapshotGallery
 
         std::unique_ptr<ControlServerDialog> controlDlg;
         if (controlServer != nullptr)
+        {
+            // Keep Remote dialog PIN and security log deterministic in --snapshot (G-UI-2).
+            controlServer->setPin("482915");
+            controlServer->getClientManager().clearFailedAuthLog();
             controlDlg = std::make_unique<ControlServerDialog>(*controlServer);
+        }
 
         auto& lf = juce::LookAndFeel::getDefaultLookAndFeel();
         PopupMenuCanvas toolsMenuCanvas(topBar.buildToolsMenu(), lf);

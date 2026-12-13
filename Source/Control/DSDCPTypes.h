@@ -96,6 +96,7 @@ namespace dsd::control
         PermissionDenied      = 4011,
         VersionMismatch       = 4020,
         RateLimitExceeded     = 4030,
+        LockedOut             = 4290,
 
         // 5xxx — server errors
         InternalError         = 5000,

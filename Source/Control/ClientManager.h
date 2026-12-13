@@ -9,6 +9,9 @@
 //   - Thread-safe tracking of client WebSocket instances
 
 #include <juce_core/juce_core.h>
+#include <chrono>
+#include <deque>
+#include <map>
 #include <string>
 #include <vector>
 #include <set>
@@ -22,6 +25,29 @@ namespace ix
 
 namespace dsd::control
 {
+    struct FailedAuthEntry
+    {
+        std::string address;
+        std::string timestampUtc;
+        std::string reason; // "invalid_pin" or "locked_out"
+        int consecutiveFailures{0};
+        int lockoutSeconds{0};
+    };
+
+    enum class AuthAttemptStatus
+    {
+        Success = 0,
+        InvalidPin,
+        LockedOut
+    };
+
+    struct AuthAttemptResult
+    {
+        AuthAttemptStatus status{AuthAttemptStatus::InvalidPin};
+        int retryAfterSeconds{0};
+        int consecutiveFailures{0};
+    };
+
     struct ClientSession
     {
         std::string connectionId;
@@ -43,13 +69,34 @@ namespace dsd::control
     class ClientManager
     {
     public:
+        using Clock = std::chrono::steady_clock;
+
+        static constexpr size_t kMinPinLength = 6;
+        static constexpr size_t kMaxPinLength = 12;
+        static constexpr int kLockoutThreshold = 5;
+        static constexpr int kMaxLockoutSeconds = 900; // 15 minutes (CTRL SEC-5)
+        static constexpr size_t kMaxFailedLogEntries = 100;
+
         ClientManager();
         ~ClientManager() = default;
 
+        // PIN validation, generation & constant-time compare (CTRL SEC-4)
+        static bool isValidPin(const std::string& pin) noexcept;
+        static bool constantTimeEquals(const std::string& a, const std::string& b) noexcept;
+        static std::string generateRandomPin(size_t length = kMinPinLength);
+
         // PIN pairing
-        void setPin(const std::string& pin);
+        bool setPin(const std::string& pin);
         std::string getPin() const;
         bool verifyPin(const std::string& pin) const;
+
+        // Authenticated handshake check with per-address exponential lockout & audit log (CTRL SEC-5)
+        AuthAttemptResult authenticateAddress(const std::string& remoteAddress,
+                                              const std::string& pin,
+                                              Clock::time_point now = Clock::now());
+        std::vector<FailedAuthEntry> getFailedAuthLog() const;
+        void clearFailedAuthLog();
+        int getLockedOutAddressCount(Clock::time_point now = Clock::now()) const;
 
         // Client registration
         std::shared_ptr<ClientSession> registerClient(const std::string& connectionId,
@@ -78,10 +125,23 @@ namespace dsd::control
         void clear();
 
     private:
+        struct AddressAuthState
+        {
+            int consecutiveFailures{0};
+            Clock::time_point lockedUntil{Clock::time_point::min()};
+        };
+
+        void recordFailedAttemptLocked(const std::string& address,
+                                       const std::string& reason,
+                                       int consecutiveFailures,
+                                       int lockoutSeconds);
+
         mutable std::mutex mutex_;
-        std::string currentPin_ { "123456" };
+        std::string currentPin_;
         uint64_t nextClientId_ { 1 };
         std::vector<std::shared_ptr<ClientSession>> clients_;
+        std::map<std::string, AddressAuthState> addressStates_;
+        std::deque<FailedAuthEntry> failedLog_;
     };
 
 } // namespace dsd::control
