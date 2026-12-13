@@ -67,6 +67,7 @@ namespace dsd::control
     {
         int index { 0 };
         std::string name;
+        std::string deviceName;
         bool mute { false };
         float faderDb { 0.0f };
         bool monitor { false };
@@ -75,6 +76,7 @@ namespace dsd::control
         {
             return index == o.index &&
                    name == o.name &&
+                   deviceName == o.deviceName &&
                    mute == o.mute &&
                    std::abs(faderDb - o.faderDb) < 0.001f &&
                    monitor == o.monitor;

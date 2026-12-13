@@ -4,6 +4,7 @@
 #include "Audio/AudioDeviceManager.h"
 #include "Audio/AudioEngine.h"
 #include "UI/MainView.h"
+#include <functional>
 
 namespace dsd::control
 {
@@ -18,9 +19,11 @@ namespace dsd
         MainWindow(const juce::String& name, AudioDeviceManager& devManager, AudioEngine& audioEngine, control::ControlServer* controlServer = nullptr);
         ~MainWindow() override = default;
 
+        void setMinimizedToTrayCallback(std::function<void()> cb) { onMinimizedToTray_ = std::move(cb); }
         void closeButtonPressed() override;
 
     private:
+        std::function<void()> onMinimizedToTray_;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainWindow)
     };
 } // namespace dsd

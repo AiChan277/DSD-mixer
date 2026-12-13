@@ -1,9 +1,10 @@
 #include "UI/OutputBayPanel.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 
 namespace dsd
 {
-    OutputBayPanel::OutputBayPanel(OutputManager& outManager, juce::AudioDeviceManager& deviceManager)
+    OutputBayPanel::OutputBayPanel(OutputManager& outManager, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore)
         : outputManagerRef(outManager), devMgrRef(deviceManager)
     {
         const int numOutputs = outputManagerRef.getNumOutputs();
@@ -11,7 +12,7 @@ namespace dsd
         {
             if (auto* out = outputManagerRef.getOutput(i))
             {
-                auto strip = std::make_unique<OutputBayStrip>(*out, devMgrRef);
+                auto strip = std::make_unique<OutputBayStrip>(*out, devMgrRef, paramStore);
                 addAndMakeVisible(strip.get());
                 outputStrips.push_back(std::move(strip));
             }
@@ -55,9 +56,9 @@ namespace dsd
     void OutputBayPanel::paint(juce::Graphics& g)
     {
         auto bounds = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xff1C1F26));
+        g.setColour(tokens::colour(tokens::legacy::bay_bg));
         g.fillRoundedRectangle(bounds, 4.0f);
-        g.setColour(juce::Colour(0xff353A45));
+        g.setColour(tokens::colour(tokens::legacy::bay_border));
         g.drawRoundedRectangle(bounds, 4.0f, 1.2f);
     }
 }

@@ -9,10 +9,12 @@
 
 namespace dsd
 {
+    class ParamStore;
+
     class OutputBayStrip : public juce::Component
     {
     public:
-        OutputBayStrip(OutputBus& bus, juce::AudioDeviceManager& deviceManager);
+        OutputBayStrip(OutputBus& bus, juce::AudioDeviceManager& deviceManager, ParamStore* paramStore = nullptr);
         ~OutputBayStrip() override = default;
 
         void updateMeterFromAudio();
@@ -24,6 +26,11 @@ namespace dsd
     private:
         OutputBus& outputBusRef;
         juce::AudioDeviceManager& devMgrRef;
+        ParamStore* paramStoreRef{nullptr};
+
+        void writeFloatParam(const char* suffix, float value) noexcept;
+        void writeBoolParam(const char* suffix, bool value) noexcept;
+        void writeStringParam(const char* suffix, const std::string& value);
 
         DynamicComboBox outputDeviceSelector;
 

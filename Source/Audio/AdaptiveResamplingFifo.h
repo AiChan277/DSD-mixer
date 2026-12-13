@@ -200,6 +200,15 @@ namespace dsd
         // ------------------------------------------------------------ diagnostics (any thread)
         // Buffered audio expressed in milliseconds (fill is counted in producer frames).
         double getAverageFillMs() const noexcept { return getAverageFillFrames() * 1000.0 / producerSampleRate; }
+        double getLatencyFrames() const noexcept
+        {
+            const double fill = fillSnapshot.load(std::memory_order_relaxed);
+            const double target = targetSnapshot.load(std::memory_order_relaxed);
+            const double push = static_cast<double>(maxPushFrames.load(std::memory_order_relaxed));
+            const double raw = (fill > 0.0) ? fill : target;
+            return std::max(0.0, raw - push);
+        }
+        double getLatencyMs() const noexcept { return getLatencyFrames() * 1000.0 / producerSampleRate; }
         double getCorrectionPpm() const noexcept { return correctionPpmSnapshot.load(std::memory_order_relaxed); }
         double getAverageFillFrames() const noexcept { return fillSnapshot.load(std::memory_order_relaxed); }
         double getTargetFillFrames() const noexcept { return targetSnapshot.load(std::memory_order_relaxed); }

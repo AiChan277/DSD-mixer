@@ -92,10 +92,18 @@ namespace dsd
 
         // Editor GUI
         void openPluginEditor(int index);
-        void openPluginEditorById(PluginInstanceID id);
+        void openPluginEditorById(PluginInstanceID id,
+                                  uint64_t ownerWindowHandle = 0,
+                                  const juce::Rectangle<int>& preferredBounds = {});
         void closePluginEditorById(PluginInstanceID id);
+        void closeAllPluginEditors();
+        bool hasOpenPluginEditorById(PluginInstanceID id) const;
+        void* getOpenPluginEditorNativeHandleById(PluginInstanceID id) const;
 
     private:
+        void openPluginEditorByIdLocked(PluginInstanceID id,
+                                        uint64_t ownerWindowHandle,
+                                        const juce::Rectangle<int>& preferredBounds);
         // Immutable list the audio thread walks. A new list is published on every
         // structural change; the previous one is freed only after the audio thread
         // has left any processBlock() pass that may have loaded it.

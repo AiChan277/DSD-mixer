@@ -1,12 +1,256 @@
 #include "Control/CommandDispatcher.h"
+#include "Control/DSDCPSerializer.h"
+#include "Params/EngineParamRegistry.h"
 #include "Channel/ChannelManager.h"
 #include "Output/OutputManager.h"
 #include "Routing/RoutingEngine.h"
 #include "Channel/AudioChannel.h"
 #include "Output/OutputBus.h"
+#include "Graph/MixerBusBank.h"
+#include "Session/PresetManager.h"
+#include "Plugin/PluginRack.h"
+#include "Plugin/BuiltInPlugins.h"
+#include "Audio/AudioInputSource.h"
+#include "Audio/MultiDeviceManager.h"
+#include "Audio/WindowAudioCapture.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <limits>
 
 namespace dsd::control
 {
+    thread_local uint32_t CommandDispatcher::activeClientId_{0};
+    thread_local uint64_t CommandDispatcher::activeSequence_{0};
+    thread_local bool     CommandDispatcher::activeWaitForAudioAck_{true};
+
+    namespace
+    {
+        std::string toLowerTrimmed(const std::string& s)
+        {
+            size_t b = 0;
+            while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b])))
+                ++b;
+            size_t e = s.size();
+            while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+                --e;
+            std::string out;
+            out.reserve(e - b);
+            for (size_t i = b; i < e; ++i)
+                out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
+            return out;
+        }
+
+        bool parseEngineeringFloat(const ParamDescriptor& desc,
+                                   const juce::var& valVar,
+                                   float& outVal,
+                                   ErrorCode& outCode,
+                                   juce::String& outMsg)
+        {
+            if (desc.type == ParamType::Bool)
+            {
+                if (!valVar.isBool())
+                {
+                    outCode = ErrorCode::InvalidParameterType;
+                    outMsg = "Parameter '" + juce::String(desc.id) + "' expects a boolean";
+                    return false;
+                }
+                outVal = static_cast<bool>(valVar) ? 1.0f : 0.0f;
+                return true;
+            }
+
+            if (desc.type == ParamType::Int)
+            {
+                if (!valVar.isInt() && !valVar.isInt64())
+                {
+                    outCode = ErrorCode::InvalidParameterType;
+                    outMsg = "Parameter '" + juce::String(desc.id) + "' expects an integer";
+                    return false;
+                }
+                const float iv = static_cast<float>(static_cast<juce::int64>(valVar));
+                if (iv < desc.minValue || iv > desc.maxValue)
+                {
+                    outCode = ErrorCode::ParameterOutOfRange;
+                    outMsg = "Parameter '" + juce::String(desc.id) + "' out of range";
+                    return false;
+                }
+                outVal = std::round(iv);
+                return true;
+            }
+
+            if (valVar.isString())
+            {
+                const std::string low = toLowerTrimmed(valVar.toString().toStdString());
+                if (desc.taper == ParamTaper::Fader && (low == "-inf" || low == "-inf db"))
+                {
+                    outVal = desc.minValue;
+                    return true;
+                }
+                outCode = ErrorCode::InvalidParameterType;
+                outMsg = "Parameter '" + juce::String(desc.id) + "' expects a number";
+                return false;
+            }
+
+            if (!valVar.isDouble() && !valVar.isInt() && !valVar.isInt64())
+            {
+                outCode = ErrorCode::InvalidParameterType;
+                outMsg = "Parameter '" + juce::String(desc.id) + "' expects a number";
+                return false;
+            }
+
+            const double dv = static_cast<double>(valVar);
+            if (std::isinf(dv) && dv < 0.0 && desc.taper == ParamTaper::Fader)
+            {
+                outVal = desc.minValue;
+                return true;
+            }
+            if (!std::isfinite(dv))
+            {
+                outCode = ErrorCode::ParameterOutOfRange;
+                outMsg = "Parameter '" + juce::String(desc.id) + "' must be finite";
+                return false;
+            }
+
+            const float fv = static_cast<float>(dv);
+            if (fv < desc.minValue || fv > desc.maxValue)
+            {
+                outCode = ErrorCode::ParameterOutOfRange;
+                outMsg = "Parameter '" + juce::String(desc.id) + "' out of range ["
+                       + juce::String(desc.minValue) + ", " + juce::String(desc.maxValue) + "]";
+                return false;
+            }
+            outVal = fv;
+            return true;
+        }
+
+        bool parseOneBasedTargetIndex(const juce::var& v, const char* expectedPrefix, int& out1Based)
+        {
+            if (v.isInt() || v.isInt64())
+            {
+                out1Based = static_cast<int>(v);
+                return true;
+            }
+            if (!v.isString())
+                return false;
+
+            const std::string s = toLowerTrimmed(v.toString().toStdString());
+            const std::string pfx = std::string(expectedPrefix) + ".";
+            if (s.rfind(pfx, 0) != 0 || s.size() <= pfx.size())
+                return false;
+
+            try
+            {
+                size_t consumed = 0;
+                const int parsed = std::stoi(s.substr(pfx.size()), &consumed);
+                if (consumed != s.size() - pfx.size())
+                    return false;
+                out1Based = parsed;
+                return true;
+            }
+            catch (...)
+            {
+                return false;
+            }
+        }
+
+        std::optional<std::string> resolveBusParamPrefix(const AudioEngine& engine,
+                                                         const juce::var& busVar,
+                                                         OutputBus** outOutputBus = nullptr,
+                                                         MixBusNode** outMixBus = nullptr)
+        {
+            if (!busVar.isString() && !busVar.isInt() && !busVar.isInt64())
+                return std::nullopt;
+
+            if (outOutputBus != nullptr) *outOutputBus = nullptr;
+            if (outMixBus != nullptr) *outMixBus = nullptr;
+
+            if (busVar.isInt() || busVar.isInt64())
+            {
+                const int idx1 = static_cast<int>(busVar);
+                auto& outMgr = const_cast<OutputManager&>(engine.getOutputManager());
+                if (idx1 >= 1 && idx1 <= outMgr.getNumOutputs())
+                {
+                    if (outOutputBus != nullptr) *outOutputBus = outMgr.getOutput(idx1 - 1);
+                    return "out." + std::to_string(idx1);
+                }
+                return std::nullopt;
+            }
+
+            const std::string raw = toLowerTrimmed(busVar.toString().toStdString());
+            if (raw == "master" || raw == "master.1")
+            {
+                auto& bank = const_cast<MixerBusBank&>(engine.getBusBank());
+                if (auto* mst = bank.getMaster(0))
+                {
+                    if (outMixBus != nullptr) *outMixBus = mst;
+                    return "master";
+                }
+                return std::nullopt;
+            }
+
+            int outIdx1 = 0;
+            if (parseOneBasedTargetIndex(busVar, "out", outIdx1))
+            {
+                auto& outMgr = const_cast<OutputManager&>(engine.getOutputManager());
+                if (outIdx1 >= 1 && outIdx1 <= outMgr.getNumOutputs())
+                {
+                    if (outOutputBus != nullptr) *outOutputBus = outMgr.getOutput(outIdx1 - 1);
+                    return "out." + std::to_string(outIdx1);
+                }
+                return std::nullopt;
+            }
+
+            int mtxIdx1 = 0;
+            if (parseOneBasedTargetIndex(busVar, "mtx", mtxIdx1))
+            {
+                auto& bank = const_cast<MixerBusBank&>(engine.getBusBank());
+                if (mtxIdx1 >= 1 && mtxIdx1 <= bank.getNumMatrices())
+                {
+                    if (outMixBus != nullptr) *outMixBus = bank.getMatrix(mtxIdx1 - 1);
+                    return "mtx." + std::to_string(mtxIdx1);
+                }
+                return std::nullopt;
+            }
+
+            return std::nullopt;
+        }
+
+        std::string slugifyPresetId(const std::string& name)
+        {
+            std::string slug = "user.";
+            bool prevUnderscore = false;
+            for (const char ch : name)
+            {
+                const unsigned char uc = static_cast<unsigned char>(ch);
+                if (std::isalnum(uc))
+                {
+                    slug.push_back(static_cast<char>(std::tolower(uc)));
+                    prevUnderscore = false;
+                }
+                else if (!prevUnderscore && slug.size() > 5)
+                {
+                    slug.push_back('_');
+                    prevUnderscore = true;
+                }
+            }
+            while (!slug.empty() && slug.back() == '_')
+                slug.pop_back();
+            if (slug == "user.")
+                slug = "user.preset";
+            return slug;
+        }
+
+        juce::var makeScopeVar(const PresetScope& s)
+        {
+            auto obj = std::make_unique<juce::DynamicObject>();
+            obj->setProperty("mix", s.includeMix);
+            obj->setProperty("processing", s.includeProcessing);
+            obj->setProperty("routing", s.includeRouting);
+            obj->setProperty("system", s.includeSystem);
+            return juce::var(obj.release());
+        }
+    } // namespace
+
     CommandDispatcher::CommandDispatcher(AudioEngine& engine) noexcept
         : engine_(engine)
     {
@@ -16,48 +260,88 @@ namespace dsd::control
     // Main dispatch
     // =========================================================================
 
-    DSDCPResponse CommandDispatcher::execute(const DSDCPCommand& command)
+    DSDCPResponse CommandDispatcher::execute(const DSDCPCommand& command,
+                                             uint32_t clientId,
+                                             uint64_t sequence,
+                                             bool waitForAudioAck)
     {
+        activeClientId_ = clientId;
+        activeSequence_ = (sequence != 0)
+                              ? sequence
+                              : (command.seq.has_value() ? static_cast<uint64_t>(*command.seq) : 0ull);
+        activeWaitForAudioAck_ = waitForAudioAck;
+        DSDCPResponse resp = DSDCPResponse::forCommandFail(command, ErrorCode::UnknownMethod, "Unknown command method");
         switch (command.method)
         {
-            // --- Channel ---
-            case CommandMethod::ChannelMute:    return doChannelMute   (command);
-            case CommandMethod::ChannelGain:    return doChannelGain   (command);
-            case CommandMethod::ChannelFader:   return doChannelFader  (command);
-            case CommandMethod::ChannelPan:     return doChannelPan    (command);
-            case CommandMethod::ChannelPfl:     return doChannelPfl    (command);
-            case CommandMethod::ChannelDm:      return doChannelDm     (command);
-            case CommandMethod::ChannelSolo:    return doChannelSolo   (command);
-            case CommandMethod::ChannelOn:      return doChannelOn     (command);
-            case CommandMethod::ChannelPhase:   return doChannelPhase  (command);
-            case CommandMethod::ChannelMono:    return doChannelMono   (command);
-            case CommandMethod::ChannelHpf:     return doChannelHpf    (command);
-            case CommandMethod::ChannelPad:     return doChannelPad    (command);
-            case CommandMethod::ChannelName:    return doChannelName   (command);
+            // --- v1 Channel ---
+            case CommandMethod::ChannelMute:    resp = doChannelMute   (command); break;
+            case CommandMethod::ChannelGain:    resp = doChannelGain   (command); break;
+            case CommandMethod::ChannelFader:   resp = doChannelFader  (command); break;
+            case CommandMethod::ChannelPan:     resp = doChannelPan    (command); break;
+            case CommandMethod::ChannelPfl:     resp = doChannelPfl    (command); break;
+            case CommandMethod::ChannelDm:      resp = doChannelDm     (command); break;
+            case CommandMethod::ChannelSolo:    resp = doChannelSolo   (command); break;
+            case CommandMethod::ChannelOn:      resp = doChannelOn     (command); break;
+            case CommandMethod::ChannelPhase:   resp = doChannelPhase  (command); break;
+            case CommandMethod::ChannelMono:    resp = doChannelMono   (command); break;
+            case CommandMethod::ChannelHpf:     resp = doChannelHpf    (command); break;
+            case CommandMethod::ChannelPad:     resp = doChannelPad    (command); break;
+            case CommandMethod::ChannelName:    resp = doChannelName   (command); break;
 
-            // --- Output ---
-            case CommandMethod::OutputMute:     return doOutputMute    (command);
-            case CommandMethod::OutputFader:    return doOutputFader   (command);
-            case CommandMethod::OutputMonitor:  return doOutputMonitor (command);
-            case CommandMethod::OutputName:     return doOutputName    (command);
+            // --- v1 Output ---
+            case CommandMethod::OutputMute:     resp = doOutputMute    (command); break;
+            case CommandMethod::OutputFader:    resp = doOutputFader   (command); break;
+            case CommandMethod::OutputMonitor:  resp = doOutputMonitor (command); break;
+            case CommandMethod::OutputName:     resp = doOutputName    (command); break;
 
-            // --- Route ---
-            case CommandMethod::RouteEnable:    return doRouteEnable   (command);
-            case CommandMethod::RouteGain:      return doRouteGain     (command);
-            case CommandMethod::RoutePan:       return doRoutePan      (command);
+            // --- v1 Route ---
+            case CommandMethod::RouteEnable:    resp = doRouteEnable   (command); break;
+            case CommandMethod::RouteGain:      resp = doRouteGain     (command); break;
+            case CommandMethod::RoutePan:       resp = doRoutePan      (command); break;
 
             // --- Utility ---
-            case CommandMethod::SyncRequest:    return doSyncRequest   (command);
+            case CommandMethod::SyncRequest:    resp = doSyncRequest   (command); break;
+
+            // --- DSDCP v2 (CTRL 4.4) ---
+            case CommandMethod::ParamSet:       resp = doParamSet      (command); break;
+            case CommandMethod::ParamSetMany:   resp = doParamSetMany  (command); break;
+            case CommandMethod::ParamGet:       resp = doParamGet      (command); break;
+            case CommandMethod::ParamSafe:      resp = doParamSafe     (command); break;
+            case CommandMethod::PresetList:     resp = doPresetList    (command); break;
+            case CommandMethod::PresetRecall:   resp = doPresetRecall  (command); break;
+            case CommandMethod::PresetStore:    resp = doPresetStore   (command); break;
+            case CommandMethod::PresetDelete:   resp = doPresetDelete  (command); break;
+            case CommandMethod::SourceList:     resp = doSourceList    (command); break;
+            case CommandMethod::SourceAssign:   resp = doSourceAssign  (command); break;
+            case CommandMethod::PluginList:     resp = doPluginList    (command); break;
+            case CommandMethod::PluginBypass:   resp = doPluginBypass  (command); break;
+            case CommandMethod::PluginParam:    resp = doPluginParam   (command); break;
+            case CommandMethod::RouteSet:       resp = doRouteSet      (command); break;
+            case CommandMethod::LoudnessReset:  resp = doLoudnessReset (command); break;
+            case CommandMethod::LoudnessTarget: resp = doLoudnessTarget(command); break;
+            case CommandMethod::LimiterSet:     resp = doLimiterSet    (command); break;
+            case CommandMethod::DuckRuleSet:    resp = doDuckRuleSet   (command); break;
+            case CommandMethod::RecStart:       resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::RecStop:        resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::RecMarker:      resp = doNotImplemented(command, "M6-07"); break;
+            case CommandMethod::DelayDump:      resp = doNotImplemented(command, "M6-05"); break;
+            case CommandMethod::DelaySet:       resp = doNotImplemented(command, "M6-05"); break;
+            case CommandMethod::TalkbackSet:    resp = doNotImplemented(command, "M6-04"); break;
+            case CommandMethod::SurfaceLock:    resp = doNotImplemented(command, "M6-08"); break;
+            case CommandMethod::SystemInfo:     resp = doSystemInfo    (command); break;
 
             case CommandMethod::Unknown:
             default:
-                return DSDCPResponse::fail(command.id, ErrorCode::UnknownMethod,
-                                           "Unknown command method");
+                break;
         }
+
+        if (command.protocolVersion >= DSDCP_VERSION_V2 && !resp.hasLatencyMs)
+            return finalizeResponse(command, std::move(resp), 0);
+        return resp;
     }
 
     // =========================================================================
-    // Pointer resolution helpers
+    // Pointer & response helpers
     // =========================================================================
 
     AudioChannel* CommandDispatcher::resolveChannel(int idx,
@@ -86,6 +370,91 @@ namespace dsd::control
         return out;
     }
 
+    bool CommandDispatcher::writeNumericParam(const std::optional<std::string>& paramId,
+                                              float value,
+                                              uint32_t clientId,
+                                              uint64_t sequence,
+                                              float rampMs,
+                                              uint64_t* outAckToken) noexcept
+    {
+        if (!paramId.has_value())
+            return false;
+
+        auto& store = engine_.getParamStore();
+        const auto idxOpt = store.findIndex(*paramId);
+        if (!idxOpt.has_value())
+            return false;
+
+        if (engine_.isAudioCallbackActive())
+            return engine_.getSnapshotEngine().enqueueParamWrite(
+                *idxOpt, value, rampMs, clientId, sequence, ParamWriteSource::Network, outAckToken);
+
+        if (rampMs > 0.0f && store.hasSampleAccurateRamp(*idxOpt))
+        {
+            const bool dbDom = (store.getTaperFast(*idxOpt) == ParamTaper::Fader);
+            return store.setFloatWithRamp(*idxOpt, value, rampMs, dbDom, ParamWriteSource::Network, sequence);
+        }
+        return store.setFloat(*idxOpt, value, ParamWriteSource::Network, sequence);
+    }
+
+    DSDCPResponse CommandDispatcher::enqueueAtomicBatch(const DSDCPCommand& cmd,
+                                                        PresetDefinition& batchDef,
+                                                        juce::var resultData)
+    {
+        auto& store = engine_.getParamStore();
+        auto compiled = engine_.getSnapshotEngine().compile(batchDef, store);
+        if (compiled == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InternalError, "Failed to compile atomic param batch");
+
+        const int64_t tStart = juce::Time::getHighResolutionTicks();
+        uint64_t ackToken = 0;
+        if (!engine_.getSnapshotEngine().enqueueSnapshot(
+                std::move(compiled), activeClientId_, activeSequence_, ParamWriteSource::Network, &ackToken))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InternalError, "CommandRing full");
+
+        if (!engine_.isAudioCallbackActive())
+        {
+            engine_.getSnapshotEngine().applyAtBlockStart(
+                engine_, DEFAULT_BUFFER_SIZE, engine_.getProcessedSampleCount(), tStart);
+            engine_.getSnapshotEngine().drainEventsNonRt();
+        }
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, resultData), ackToken);
+    }
+
+    DSDCPResponse CommandDispatcher::finalizeResponse(const DSDCPCommand& cmd,
+                                                      DSDCPResponse resp,
+                                                      uint64_t ackToken) const
+    {
+        resp.seq = cmd.seq;
+        resp.protocolVersion = cmd.protocolVersion;
+        resp.sourceTag = "network";
+
+        if (cmd.protocolVersion >= DSDCP_VERSION_V2 && resp.success)
+        {
+            EngineAckEvent ack;
+            const int ackTimeoutMs = (activeWaitForAudioAck_ && engine_.isAudioCallbackActive()) ? 25 : 0;
+            if (ackToken != 0 && engine_.getSnapshotEngine().waitForAckNonRt(
+                    ackToken, ackTimeoutMs, ack))
+            {
+                resp.hasAppliedSample = true;
+                resp.appliedAtSample = ack.appliedAtSample;
+                resp.hasLatencyMs = true;
+                resp.latencyMs = ack.latencyMs;
+                if (ack.kind == EngineAckEvent::Kind::SnapshotAck)
+                    resp.budgetExceeded = ack.budgetExceeded;
+            }
+            else
+            {
+                resp.hasAppliedSample = true;
+                resp.appliedAtSample = engine_.getProcessedSampleCount();
+                resp.hasLatencyMs = true;
+                resp.latencyMs = 0.0;
+            }
+        }
+        return resp;
+    }
+
     // =========================================================================
     // Channel command handlers
     // =========================================================================
@@ -101,7 +470,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setMute(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setMute(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -116,7 +486,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setGainDb(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val, activeClientId_, activeSequence_))
+            ch->setGainDb(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -131,7 +502,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setFaderDb(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val, activeClientId_, activeSequence_))
+            ch->setFaderDb(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -146,7 +518,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setPan(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val, activeClientId_, activeSequence_))
+            ch->setPan(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -161,9 +534,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        // setPfl() already clears directMonitor when enabling — mutual exclusivity
-        // is fully handled by the existing AudioChannel setter.
-        ch->setPfl(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setPfl(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -178,8 +550,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        // setDirectMonitor() already clears pfl when enabling.
-        ch->setDirectMonitor(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setDirectMonitor(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -194,7 +566,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setSolo(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setSolo(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -209,8 +582,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        // "on" = true means the channel is active → disableOutput = false.
-        ch->setDisableOutput(!val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setDisableOutput(!val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -225,7 +598,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setPhaseInvert(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setPhaseInvert(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -240,7 +614,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setForceMono(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setForceMono(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -255,7 +630,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setHpfEnabled(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setHpfEnabled(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -270,7 +646,8 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setPadEnabled(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, idx, 0), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            ch->setPadEnabled(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -285,7 +662,10 @@ namespace dsd::control
         auto* ch = resolveChannel(idx, cmd.id, err);
         if (!ch) return err;
 
-        ch->setName(val.toStdString());
+        if (const auto pid = paramIdForV1Command(cmd.method, idx, 0))
+            engine_.getParamStore().setStringById(*pid, val.toStdString(), ParamWriteSource::Network);
+        else
+            ch->setName(val.toStdString());
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -304,7 +684,8 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setMute(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, 0, idx), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            out->setMute(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -319,7 +700,8 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setFaderDb(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, 0, idx), val, activeClientId_, activeSequence_))
+            out->setFaderDb(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -334,7 +716,8 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setMonitor(val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, 0, idx), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            out->setMonitor(val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -349,7 +732,10 @@ namespace dsd::control
         auto* out = resolveOutput(idx, cmd.id, err);
         if (!out) return err;
 
-        out->setName(val.toStdString());
+        if (const auto pid = paramIdForV1Command(cmd.method, 0, idx))
+            engine_.getParamStore().setStringById(*pid, val.toStdString(), ParamWriteSource::Network);
+        else
+            out->setName(val.toStdString());
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -378,7 +764,8 @@ namespace dsd::control
         if (!requireRouteIndices(cmd.params, cmd.id, ch, out, err)) return err;
         if (auto e = requireBoolValue(cmd.params, cmd.id, val))     return *e;
 
-        engine_.getRoutingEngine().setRouteEnabled(ch, out, val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, ch, out), val ? 1.0f : 0.0f, activeClientId_, activeSequence_))
+            engine_.getRoutingEngine().setRouteEnabled(ch, out, val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -390,7 +777,8 @@ namespace dsd::control
         if (!requireRouteIndices(cmd.params, cmd.id, ch, out, err))                       return err;
         if (auto e = requireFloatValue(cmd.params, cmd.id, MIN_GAIN_DB, MAX_GAIN_DB, val)) return *e;
 
-        engine_.getRoutingEngine().setRouteGainDb(ch, out, val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, ch, out), val, activeClientId_, activeSequence_))
+            engine_.getRoutingEngine().setRouteGainDb(ch, out, val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -402,7 +790,8 @@ namespace dsd::control
         if (!requireRouteIndices(cmd.params, cmd.id, ch, out, err))               return err;
         if (auto e = requireFloatValue(cmd.params, cmd.id, -1.0f, 1.0f, val))    return *e;
 
-        engine_.getRoutingEngine().setRoutePan(ch, out, val);
+        if (!writeNumericParam(paramIdForV1Command(cmd.method, ch, out), val, activeClientId_, activeSequence_))
+            engine_.getRoutingEngine().setRoutePan(ch, out, val);
         return DSDCPResponse::ok(cmd.id);
     }
 
@@ -412,11 +801,918 @@ namespace dsd::control
 
     DSDCPResponse CommandDispatcher::doSyncRequest(const DSDCPCommand& cmd)
     {
-        // sync.request has no parameters.
-        // The actual state snapshot is built by StateObserver (Stage B).
-        // At Stage A the response simply acknowledges receipt; the caller
-        // (ControlServer, Stage C) is responsible for pushing the sync payload.
-        return DSDCPResponse::ok(cmd.id);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+    }
+
+    // =========================================================================
+    // DSDCP v2 Command Handlers (CTRL 4.4)
+    // =========================================================================
+
+    DSDCPResponse CommandDispatcher::doParamSet(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("id") || !cmd.params["id"].isString())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required string parameter: id");
+        if (!cmd.params.hasProperty("value"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: value");
+
+        float rampMs = -1.0f;
+        if (cmd.params.hasProperty("rampMs"))
+        {
+            const auto& rVar = cmd.params["rampMs"];
+            if (!rVar.isDouble() && !rVar.isInt() && !rVar.isInt64())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'rampMs' must be numeric");
+            rampMs = static_cast<float>(static_cast<double>(rVar));
+            if (rampMs < 0.0f)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Parameter 'rampMs' must be >= 0");
+        }
+
+        const std::string paramId = cmd.params["id"].toString().toStdString();
+        auto& store = engine_.getParamStore();
+
+        if (const auto idxOpt = store.findIndex(paramId); idxOpt.has_value())
+        {
+            const auto descOpt = store.getDescriptor(*idxOpt);
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Parameter descriptor not found");
+
+            if (descOpt->type == ParamType::String)
+            {
+                const auto& vVar = cmd.params["value"];
+                if (!vVar.isString())
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "String parameter expects a string value");
+                store.setStringById(paramId, vVar.toString().toStdString(), ParamWriteSource::Network, activeSequence_);
+                return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+            }
+
+            float numericVal = 0.0f;
+            ErrorCode errCode = ErrorCode::InvalidParameterType;
+            juce::String errMsg;
+            if (!parseEngineeringFloat(*descOpt, cmd.params["value"], numericVal, errCode, errMsg))
+                return DSDCPResponse::forCommandFail(cmd, errCode, errMsg);
+
+            uint64_t ackToken = 0;
+            writeNumericParam(paramId, numericVal, activeClientId_, activeSequence_, rampMs, &ackToken);
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd), ackToken);
+        }
+
+        if (store.getStringParamExact(paramId).has_value())
+        {
+            const auto& vVar = cmd.params["value"];
+            if (!vVar.isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "String parameter expects a string value");
+            store.setStringById(paramId, vVar.toString().toStdString(), ParamWriteSource::Network, activeSequence_);
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+        }
+
+        return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown parameter id: " + juce::String(paramId));
+    }
+
+    DSDCPResponse CommandDispatcher::doParamSetMany(const DSDCPCommand& cmd)
+    {
+        juce::var itemsVar;
+        if (cmd.params.hasProperty("items"))
+            itemsVar = cmd.params["items"];
+        else if (cmd.params.hasProperty("params"))
+            itemsVar = cmd.params["params"];
+        else
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required array parameter: items");
+
+        if (!itemsVar.isArray() || itemsVar.getArray() == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'items' must be an array");
+
+        float rampMs = -1.0f;
+        if (cmd.params.hasProperty("rampMs"))
+        {
+            const auto& rVar = cmd.params["rampMs"];
+            if (!rVar.isDouble() && !rVar.isInt() && !rVar.isInt64())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'rampMs' must be numeric");
+            rampMs = static_cast<float>(static_cast<double>(rVar));
+            if (rampMs < 0.0f)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Parameter 'rampMs' must be >= 0");
+        }
+
+        auto& store = engine_.getParamStore();
+        PresetDefinition batchDef;
+        batchDef.id = "cmd.setMany";
+        batchDef.name = "cmd.setMany";
+        batchDef.fadeMs = (rampMs >= 0.0f) ? static_cast<double>(rampMs) : 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        std::vector<std::pair<std::string, std::string>> stringUpdates;
+        int totalCount = 0;
+
+        for (const auto& item : *itemsVar.getArray())
+        {
+            if (!item.isObject() || !item.hasProperty("id") || !item.hasProperty("value") || !item["id"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Each item must contain string 'id' and 'value'");
+
+            const std::string id = item["id"].toString().toStdString();
+            if (const auto idxOpt = store.findIndex(id); idxOpt.has_value())
+            {
+                const auto descOpt = store.getDescriptor(*idxOpt);
+                if (!descOpt.has_value())
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Parameter descriptor not found");
+                if (descOpt->type == ParamType::String)
+                {
+                    if (!item["value"].isString())
+                        return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "String parameter expects string 'value'");
+                    stringUpdates.emplace_back(id, item["value"].toString().toStdString());
+                    ++totalCount;
+                    continue;
+                }
+                float val = 0.0f;
+                ErrorCode code = ErrorCode::InvalidParameterType;
+                juce::String msg;
+                if (!parseEngineeringFloat(*descOpt, item["value"], val, code, msg))
+                    return DSDCPResponse::forCommandFail(cmd, code, msg);
+
+                const float itemRamp = (rampMs >= 0.0f) ? rampMs : 0.0f;
+                SnapshotEngine::appendEntryById(batchDef, store, id, val, itemRamp);
+                ++totalCount;
+            }
+            else if (store.getStringParamExact(id).has_value())
+            {
+                if (!item["value"].isString())
+                    return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "String parameter expects string 'value'");
+                stringUpdates.emplace_back(id, item["value"].toString().toStdString());
+                ++totalCount;
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown parameter id: " + juce::String(id));
+            }
+        }
+
+        uint64_t ackToken = 0;
+        DSDCPResponse resp = DSDCPResponse::forCommandOk(cmd);
+        if (!batchDef.entries.empty())
+        {
+            auto resObj = std::make_unique<juce::DynamicObject>();
+            resObj->setProperty("appliedCount", totalCount);
+            resp = enqueueAtomicBatch(cmd, batchDef, juce::var(resObj.release()));
+            if (!resp.success)
+                return resp;
+        }
+        else
+        {
+            auto resObj = std::make_unique<juce::DynamicObject>();
+            resObj->setProperty("appliedCount", totalCount);
+            resp = finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())), ackToken);
+        }
+
+        for (const auto& [sid, sval] : stringUpdates)
+            store.setStringById(sid, sval, ParamWriteSource::Network, activeSequence_);
+
+        return resp;
+    }
+
+    DSDCPResponse CommandDispatcher::doParamGet(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("id") || !cmd.params["id"].isString())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required string parameter: id");
+
+        const std::string pattern = cmd.params["id"].toString().toStdString();
+        const bool isGlob = (pattern.find('*') != std::string::npos || pattern.find('?') != std::string::npos);
+        const auto& store = engine_.getParamStore();
+
+        auto valsObj = std::make_unique<juce::DynamicObject>();
+        int count = 0;
+
+        if (!isGlob)
+        {
+            if (const auto idxOpt = store.findIndex(pattern); idxOpt.has_value())
+            {
+                const auto descOpt = store.getDescriptor(*idxOpt);
+                if (descOpt.has_value() && descOpt->type == ParamType::String)
+                {
+                    valsObj->setProperty(juce::String(pattern), juce::String(store.getStringById(pattern)));
+                }
+                else
+                {
+                    const float fv = store.getFloat(*idxOpt);
+                    if (descOpt.has_value() && descOpt->type == ParamType::Bool)
+                        valsObj->setProperty(juce::String(pattern), fv >= 0.5f);
+                    else if (descOpt.has_value() && descOpt->type == ParamType::Int)
+                        valsObj->setProperty(juce::String(pattern), static_cast<int>(std::llround(fv)));
+                    else
+                        valsObj->setProperty(juce::String(pattern), fv);
+                }
+                count = 1;
+            }
+            else if (const auto strOpt = store.getStringParamExact(pattern); strOpt.has_value())
+            {
+                valsObj->setProperty(juce::String(pattern), juce::String(*strOpt));
+                count = 1;
+            }
+            else
+            {
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown parameter id: " + juce::String(pattern));
+            }
+        }
+        else
+        {
+            for (const auto& d : store.listDescriptorsMatching(pattern))
+            {
+                if (d.type == ParamType::String)
+                    continue;
+                const float fv = store.getFloat(d.index);
+                if (d.type == ParamType::Bool)
+                    valsObj->setProperty(juce::String(d.id), fv >= 0.5f);
+                else if (d.type == ParamType::Int)
+                    valsObj->setProperty(juce::String(d.id), static_cast<int>(std::llround(fv)));
+                else
+                    valsObj->setProperty(juce::String(d.id), fv);
+                ++count;
+            }
+            for (const auto& sid : store.listStringParamIdsMatching(pattern))
+            {
+                valsObj->setProperty(juce::String(sid), juce::String(store.getStringById(sid)));
+                ++count;
+            }
+        }
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("values", juce::var(valsObj.release()));
+        resObj->setProperty("count", count);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doParamSafe(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("id") || !cmd.params["id"].isString())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required string parameter: id");
+        if (!cmd.params.hasProperty("safe") || !cmd.params["safe"].isBool())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Missing or invalid boolean parameter: safe");
+
+        const std::string id = cmd.params["id"].toString().toStdString();
+        const bool safe = static_cast<bool>(cmd.params["safe"]);
+        auto& pm = engine_.getPresetManager();
+
+        int ch1 = 0;
+        if (parseOneBasedTargetIndex(cmd.params["id"], "ch", ch1))
+        {
+            if (ch1 < 1 || ch1 > PresetManager::kMaxRolesChannels)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of recall-safe range");
+            pm.setChannelSafe(ch1, safe);
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+        }
+
+        if (!engine_.getParamStore().hasId(id))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown parameter id for recall-safe: " + juce::String(id));
+
+        pm.setParamSafe(id, safe);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+    }
+
+    DSDCPResponse CommandDispatcher::doPresetList(const DSDCPCommand& cmd)
+    {
+        const auto& pm = engine_.getPresetManager();
+        const std::string activeId = pm.getActivePresetId();
+        const bool activeMod = pm.isActivePresetModified();
+
+        juce::Array<juce::var> arr;
+        for (const auto& p : pm.listPresets())
+        {
+            auto obj = std::make_unique<juce::DynamicObject>();
+            obj->setProperty("id", juce::String(p.id));
+            obj->setProperty("name", juce::String(p.name));
+            obj->setProperty("isBuiltInMode", p.isBuiltInMode);
+            obj->setProperty("globalLibrary", p.globalLibrary);
+            obj->setProperty("fadeMs", p.fadeMs);
+            obj->setProperty("scope", makeScopeVar(p.scope));
+            const bool isAct = (p.id == activeId);
+            obj->setProperty("active", isAct);
+            obj->setProperty("modified", isAct && activeMod);
+            arr.add(juce::var(obj.release()));
+        }
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("presets", arr);
+        resObj->setProperty("activeId", juce::String(activeId));
+        resObj->setProperty("activeName", juce::String(pm.getActivePresetName()));
+        resObj->setProperty("activeModified", activeMod);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doPresetRecall(const DSDCPCommand& cmd)
+    {
+        const bool hasId = cmd.params.hasProperty("id") && cmd.params["id"].isString();
+        const bool hasName = cmd.params.hasProperty("name") && cmd.params["name"].isString();
+        if (!hasId && !hasName)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required preset 'id' or 'name'");
+
+        std::optional<double> transMs;
+        if (cmd.params.hasProperty("transitionMs"))
+        {
+            const auto& tv = cmd.params["transitionMs"];
+            if (!tv.isDouble() && !tv.isInt() && !tv.isInt64())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'transitionMs' must be numeric");
+            const double val = static_cast<double>(tv);
+            if (val < 0.0)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Parameter 'transitionMs' must be >= 0");
+            transMs = val;
+        }
+
+        auto& pm = engine_.getPresetManager();
+        std::optional<PresetRecord> recOpt;
+        if (hasId)
+            recOpt = pm.findPresetById(cmd.params["id"].toString().toStdString());
+        else
+            recOpt = pm.findPresetByName(cmd.params["name"].toString().toStdString());
+
+        if (!recOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Preset not found");
+
+        uint64_t ackToken = 0;
+        if (!pm.recallPresetById(recOpt->id, activeClientId_, activeSequence_, ParamWriteSource::Snapshot, transMs, &ackToken, true))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InternalError, "Failed to enqueue preset recall");
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("id", juce::String(recOpt->id));
+        resObj->setProperty("name", juce::String(recOpt->name));
+        DSDCPResponse resp = finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())), ackToken);
+        resp.hasRecallTiming = true;
+        resp.recallMs = resp.latencyMs;
+        resp.budgetExceeded = resp.budgetExceeded || (resp.recallMs >= 10.0);
+        return resp;
+    }
+
+    DSDCPResponse CommandDispatcher::doPresetStore(const DSDCPCommand& cmd)
+    {
+        const bool hasId = cmd.params.hasProperty("id") && cmd.params["id"].isString();
+        const bool hasName = cmd.params.hasProperty("name") && cmd.params["name"].isString();
+        if (!hasId && !hasName)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required preset 'name' or 'id'");
+
+        std::string name = hasName ? cmd.params["name"].toString().toStdString() : cmd.params["id"].toString().toStdString();
+        std::string id = hasId ? cmd.params["id"].toString().toStdString() : slugifyPresetId(name);
+
+        PresetScope scope;
+        if (cmd.params.hasProperty("scope") && cmd.params["scope"].isObject())
+        {
+            const auto& sc = cmd.params["scope"];
+            if (sc.hasProperty("mix"))        scope.includeMix        = static_cast<bool>(sc["mix"]);
+            if (sc.hasProperty("processing")) scope.includeProcessing = static_cast<bool>(sc["processing"]);
+            if (sc.hasProperty("routing"))    scope.includeRouting    = static_cast<bool>(sc["routing"]);
+            if (sc.hasProperty("system"))     scope.includeSystem     = static_cast<bool>(sc["system"]);
+        }
+
+        double fadeMs = 3.0;
+        if (cmd.params.hasProperty("fadeMs") && (cmd.params["fadeMs"].isDouble() || cmd.params["fadeMs"].isInt()))
+            fadeMs = std::max(0.0, static_cast<double>(cmd.params["fadeMs"]));
+
+        bool globalLib = false;
+        if (cmd.params.hasProperty("globalLibrary") && cmd.params["globalLibrary"].isBool())
+            globalLib = static_cast<bool>(cmd.params["globalLibrary"]);
+
+        if (!engine_.getPresetManager().captureCurrentAsPreset(id, name, scope, fadeMs, globalLib))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InternalError, "Failed to store preset");
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("id", juce::String(id));
+        resObj->setProperty("name", juce::String(name));
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doPresetDelete(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("id") || !cmd.params["id"].isString())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required string parameter: id");
+
+        const std::string id = cmd.params["id"].toString().toStdString();
+        auto& pm = engine_.getPresetManager();
+        if (id == PresetManager::kModeSingingId || id == PresetManager::kModeChatId
+            || id == PresetManager::kModeNarratorId || id == PresetManager::kModeRadioId)
+        {
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::Conflict, "Built-in modes cannot be deleted");
+        }
+
+        if (!pm.deleteUserPreset(id))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Preset not found: " + juce::String(id));
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+    }
+
+    DSDCPResponse CommandDispatcher::doSourceList(const DSDCPCommand& cmd)
+    {
+        const auto& chMgr = engine_.getChannelManager();
+        const int numCh = chMgr.getNumChannels();
+
+        int filterIdx = -1;
+        if (cmd.params.hasProperty("ch"))
+        {
+            int ch1 = 0;
+            if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1))
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'ch' must be a 1-based channel integer or 'ch.N'");
+            if (ch1 < 1 || ch1 > numCh)
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+            filterIdx = ch1 - 1;
+        }
+
+        juce::Array<juce::var> channelsArr;
+        for (int i = 0; i < numCh; ++i)
+        {
+            if (filterIdx >= 0 && i != filterIdx)
+                continue;
+            const auto* ch = chMgr.getChannel(i);
+            if (ch == nullptr)
+                continue;
+
+            auto srcObj = std::make_unique<juce::DynamicObject>();
+            const auto* rawSrc = ch->getInputSource();
+            if (dynamic_cast<const SineGeneratorSource*>(rawSrc) != nullptr)
+                srcObj->setProperty("kind", "generator.sine");
+            else if (dynamic_cast<const NoiseGeneratorSource*>(rawSrc) != nullptr)
+                srcObj->setProperty("kind", "generator.noise");
+            else if (dynamic_cast<const WindowAudioCapture*>(rawSrc) != nullptr || !ch->getPendingAppCaptureExe().empty())
+            {
+                srcObj->setProperty("kind", "app");
+                srcObj->setProperty("exe", juce::String(ch->getPendingAppCaptureExe()));
+            }
+            else if (dynamic_cast<const HardwareInputSource*>(rawSrc) != nullptr)
+            {
+                srcObj->setProperty("kind", "device");
+                srcObj->setProperty("deviceName", juce::String(ch->getInputDeviceName()));
+                srcObj->setProperty("inputChannel", ch->getInputChannelIndex());
+            }
+            else
+            {
+                srcObj->setProperty("kind", "none");
+            }
+
+            auto entryObj = std::make_unique<juce::DynamicObject>();
+            entryObj->setProperty("ch", i + 1);
+            entryObj->setProperty("name", juce::String(ch->getName()));
+            entryObj->setProperty("source", juce::var(srcObj.release()));
+            channelsArr.add(juce::var(entryObj.release()));
+        }
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("channels", channelsArr);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doSourceAssign(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("ch"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: ch");
+        if (!cmd.params.hasProperty("source") || !cmd.params["source"].isObject())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required object parameter: source");
+
+        int ch1 = 0;
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'ch' must be 1-based channel index");
+
+        auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        const auto& src = cmd.params["source"];
+        if (!src.hasProperty("kind") || !src["kind"].isString())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Source descriptor missing string field: kind");
+
+        const std::string kind = toLowerTrimmed(src["kind"].toString().toStdString());
+        if (kind == "player")
+            return doNotImplemented(cmd, "M7-06");
+        if (kind == "virtual")
+            return doNotImplemented(cmd, "M9-01");
+
+        if (kind == "none" || kind == "null")
+        {
+            ch->setPendingAppCaptureExe("");
+            ch->setInputDeviceName("None");
+            ch->setInputChannelIndex(-1);
+            ch->setInputSource(std::make_unique<NullInputSource>());
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+        }
+
+        if (kind == "sine" || kind == "generator" || kind == "generator.sine" || kind == "noise" || kind == "generator.noise")
+        {
+            const std::string sub = (src.hasProperty("type") && src["type"].isString())
+                                        ? toLowerTrimmed(src["type"].toString().toStdString())
+                                        : kind;
+            if (sub == "noise" || sub == "generator.noise")
+            {
+                const float amp = src.hasProperty("amplitude")
+                                      ? std::clamp(static_cast<float>(static_cast<double>(src["amplitude"])), 0.0f, 1.0f)
+                                      : 0.125f;
+                ch->setPendingAppCaptureExe("");
+                ch->setInputDeviceName("Noise Generator");
+                ch->setInputChannelIndex(-1);
+                ch->setInputSource(std::make_unique<NoiseGeneratorSource>(amp));
+                return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+            }
+
+            const float freq = src.hasProperty("frequencyHz")
+                                   ? std::clamp(static_cast<float>(static_cast<double>(src["frequencyHz"])), 20.0f, 20000.0f)
+                                   : 1000.0f;
+            const float amp = src.hasProperty("amplitude")
+                                  ? std::clamp(static_cast<float>(static_cast<double>(src["amplitude"])), 0.0f, 1.0f)
+                                  : 0.25f;
+            auto sine = std::make_unique<SineGeneratorSource>(freq, amp);
+            sine->setEnabled(true);
+            ch->setPendingAppCaptureExe("");
+            ch->setInputDeviceName("Sine Wave (1 kHz)");
+            ch->setInputChannelIndex(-1);
+            ch->setInputSource(std::move(sine));
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+        }
+
+        if (kind == "device" || kind == "hardware")
+        {
+            const bool isSecondaryDevice = !src.hasProperty("left") && src.hasProperty("deviceName") && src["deviceName"].isString();
+            if (isSecondaryDevice)
+            {
+                const juce::String devName = src["deviceName"].toString();
+                const WasapiBackendMode mode = (src.hasProperty("mode") && src["mode"].isString())
+                    ? wasapiBackendModeFromString(src["mode"].toString().toStdString())
+                    : MultiDeviceManager::getInstance().getDefaultSecondaryBackendMode();
+                const int prefBuf = src.hasProperty("bufferSize") ? static_cast<int>(src["bufferSize"]) : 0;
+                const bool allowFallback = src.hasProperty("allowFallback") ? static_cast<bool>(src["allowFallback"]) : true;
+                auto secSrc = MultiDeviceManager::getInstance().createInputSourceFor(devName, mode, prefBuf, allowFallback);
+                ch->setPendingAppCaptureExe("");
+                ch->setInputDeviceName(devName.toStdString());
+                ch->setInputChannelIndex(-1);
+                ch->setInputSource(std::move(secSrc));
+                return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+            }
+
+            const int left = src.hasProperty("left") ? static_cast<int>(src["left"]) : 0;
+            const int right = src.hasProperty("right") ? static_cast<int>(src["right"]) : (left + 1);
+            const std::string devName = (src.hasProperty("deviceName") && src["deviceName"].isString())
+                                            ? src["deviceName"].toString().toStdString()
+                                            : "Device Input";
+            ch->setPendingAppCaptureExe("");
+            ch->setInputDeviceName(devName);
+            ch->setInputChannelIndex(left);
+            ch->setInputSource(std::make_unique<HardwareInputSource>(left, right));
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+        }
+
+        if (kind == "app")
+        {
+            if (!src.hasProperty("exe") || !src["exe"].isString())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "App source missing string field: exe");
+            const juce::String exe = src["exe"].toString();
+            ch->setPendingAppCaptureExe(exe.toStdString());
+            ch->setInputDeviceName(exe.toStdString());
+            const juce::uint32 pid = WindowAudioCapture::findProcessIdByExeName(exe);
+            if (pid != 0)
+                ch->setInputSource(std::make_unique<WindowAudioCapture>(pid, exe));
+            return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+        }
+
+        return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Unknown source kind: " + juce::String(kind));
+    }
+
+    DSDCPResponse CommandDispatcher::doPluginList(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("ch"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: ch");
+        int ch1 = 0;
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'ch' must be 1-based channel index");
+
+        const auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        const auto& rack = ch->getPluginRack();
+        juce::Array<juce::var> slotsArr;
+        const int n = rack.getNumPlugins();
+        for (int i = 0; i < n; ++i)
+        {
+            const auto* slot = rack.getSlot(i);
+            if (slot == nullptr)
+                continue;
+            auto obj = std::make_unique<juce::DynamicObject>();
+            obj->setProperty("slot", i + 1);
+            obj->setProperty("instanceId", static_cast<juce::int64>(slot->instanceId));
+            obj->setProperty("name", slot->name);
+            obj->setProperty("bypassed", slot->bypassed.load(std::memory_order_relaxed));
+            obj->setProperty("latencySamples", slot->latencySamples.load(std::memory_order_relaxed));
+            obj->setProperty("paramCount", slot->instance != nullptr ? slot->instance->getParameters().size() : 0);
+            slotsArr.add(juce::var(obj.release()));
+        }
+
+        auto resObj = std::make_unique<juce::DynamicObject>();
+        resObj->setProperty("ch", ch1);
+        resObj->setProperty("plugins", slotsArr);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(resObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doPluginBypass(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("ch") || !cmd.params.hasProperty("slot"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameters: ch and slot");
+        if (!cmd.params.hasProperty("bypassed") || !cmd.params["bypassed"].isBool())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Missing or invalid boolean: bypassed");
+
+        int ch1 = 0, slot1 = 0;
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1)
+            || !parseOneBasedTargetIndex(cmd.params["slot"], "slot", slot1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameters 'ch' and 'slot' must be integers");
+
+        auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        auto& rack = ch->getPluginRack();
+        if (slot1 < 1 || slot1 > rack.getNumPlugins())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Plugin slot not found");
+
+        rack.setBypass(slot1 - 1, static_cast<bool>(cmd.params["bypassed"]));
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+    }
+
+    DSDCPResponse CommandDispatcher::doPluginParam(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("ch") || !cmd.params.hasProperty("slot")
+            || !cmd.params.hasProperty("index") || !cmd.params.hasProperty("value"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required plugin.param fields");
+
+        int ch1 = 0, slot1 = 0;
+        if (!parseOneBasedTargetIndex(cmd.params["ch"], "ch", ch1)
+            || !parseOneBasedTargetIndex(cmd.params["slot"], "slot", slot1)
+            || (!cmd.params["index"].isInt() && !cmd.params["index"].isInt64()))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Invalid ch/slot/index type");
+
+        const int paramIdx = static_cast<int>(cmd.params["index"]);
+        const auto& valVar = cmd.params["value"];
+        if (!valVar.isDouble() && !valVar.isInt() && !valVar.isInt64())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'value' must be numeric");
+
+        const float val = static_cast<float>(static_cast<double>(valVar));
+        if (val < 0.0f || val > 1.0f)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Plugin parameter 'value' must be in [0.0, 1.0]");
+
+        auto* ch = engine_.getChannelManager().getChannel(ch1 - 1);
+        if (ch == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Channel index out of range");
+
+        auto* slot = ch->getPluginRack().getSlot(slot1 - 1);
+        if (slot == nullptr || slot->instance == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Plugin slot not found");
+
+        const auto& params = slot->instance->getParameters();
+        if (paramIdx < 0 || paramIdx >= params.size() || params[paramIdx] == nullptr)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Plugin parameter index not found");
+
+        params[paramIdx]->setValueNotifyingHost(val);
+        auto& store = engine_.getParamStore();
+        const uint32_t storeIdx = store.ensurePluginParam(ch1, slot1, paramIdx, 0.0f, 1.0f, val);
+        if (storeIdx != UINT32_MAX)
+            store.setFloat(storeIdx, val, ParamWriteSource::Network, activeSequence_);
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+    }
+
+    DSDCPResponse CommandDispatcher::doRouteSet(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("from") || !cmd.params.hasProperty("to"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameters: from and to");
+
+        int ch1 = 0, out1 = 0;
+        if (!parseOneBasedTargetIndex(cmd.params["from"], "ch", ch1)
+            || !parseOneBasedTargetIndex(cmd.params["to"], "out", out1))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Expected 'from' as 'ch.N' and 'to' as 'out.M'");
+
+        const int ch0 = ch1 - 1;
+        const int out0 = out1 - 1;
+        if (ch0 < 0 || ch0 >= engine_.getChannelManager().getNumChannels()
+            || out0 < 0 || out0 >= engine_.getOutputManager().getNumOutputs())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Route source or destination index out of range");
+
+        const std::string base = "out." + std::to_string(out1) + ".send.ch." + std::to_string(ch1) + ".";
+        PresetDefinition batchDef;
+        batchDef.id = "route.set";
+        batchDef.name = "route.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        auto& store = engine_.getParamStore();
+        auto queueField = [&](const char* key, const std::string& suffix, const juce::var& v) -> std::optional<DSDCPResponse>
+        {
+            const std::string pid = base + suffix;
+            const auto idxOpt = store.findIndex(pid);
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Route parameter not registered: " + juce::String(key));
+            float parsed = 0.0f;
+            ErrorCode code = ErrorCode::InvalidParameterType;
+            juce::String msg;
+            if (!parseEngineeringFloat(*descOpt, v, parsed, code, msg))
+                return DSDCPResponse::forCommandFail(cmd, code, msg);
+            SnapshotEngine::appendEntryById(batchDef, store, pid, parsed, 0.0f);
+            return std::nullopt;
+        };
+
+        if (cmd.params.hasProperty("enabled"))
+            if (auto err = queueField("enabled", "enabled", cmd.params["enabled"])) return *err;
+        if (cmd.params.hasProperty("level"))
+            if (auto err = queueField("level", "level", cmd.params["level"])) return *err;
+        if (cmd.params.hasProperty("pre"))
+            if (auto err = queueField("pre", "pre", cmd.params["pre"])) return *err;
+        if (cmd.params.hasProperty("pan"))
+            if (auto err = queueField("pan", "pan", cmd.params["pan"])) return *err;
+
+        if (batchDef.entries.empty())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "At least one of enabled, level, pre, or pan must be provided");
+
+        return enqueueAtomicBatch(cmd, batchDef);
+    }
+
+    DSDCPResponse CommandDispatcher::doLoudnessReset(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("bus"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: bus");
+
+        OutputBus* outBus = nullptr;
+        MixBusNode* mixBus = nullptr;
+        if (!resolveBusParamPrefix(engine_, cmd.params["bus"], &outBus, &mixBus).has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown loudness bus");
+
+        if (outBus != nullptr)
+            outBus->getLoudnessMeter().requestReset();
+        else if (mixBus != nullptr)
+            mixBus->getLoudnessMeter().requestReset();
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd));
+    }
+
+    DSDCPResponse CommandDispatcher::doLoudnessTarget(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("bus") || !cmd.params.hasProperty("target"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameters: bus and target");
+
+        const auto pfxOpt = resolveBusParamPrefix(engine_, cmd.params["bus"]);
+        if (!pfxOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown loudness bus");
+
+        const std::string paramId = *pfxOpt + ".loudness.target";
+        const auto idxOpt = engine_.getParamStore().findIndex(paramId);
+        const auto descOpt = idxOpt.has_value() ? engine_.getParamStore().getDescriptor(*idxOpt) : std::nullopt;
+        if (!descOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Loudness target parameter not registered for bus");
+
+        float targetLufs = 0.0f;
+        ErrorCode errCode = ErrorCode::InvalidParameterType;
+        juce::String errMsg;
+        if (!parseEngineeringFloat(*descOpt, cmd.params["target"], targetLufs, errCode, errMsg))
+            return DSDCPResponse::forCommandFail(cmd, errCode, errMsg);
+
+        uint64_t ackToken = 0;
+        writeNumericParam(paramId, targetLufs, activeClientId_, activeSequence_, -1.0f, &ackToken);
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd), ackToken);
+    }
+
+    DSDCPResponse CommandDispatcher::doLimiterSet(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("bus"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: bus");
+
+        const auto pfxOpt = resolveBusParamPrefix(engine_, cmd.params["bus"]);
+        if (!pfxOpt.has_value())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Unknown limiter bus");
+
+        PresetDefinition batchDef;
+        batchDef.id = "limiter.set";
+        batchDef.name = "limiter.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+
+        auto& store = engine_.getParamStore();
+        auto addLimField = [&](const char* key, const std::string& suffix, const juce::var& v) -> std::optional<DSDCPResponse>
+        {
+            const std::string pid = *pfxOpt + "." + suffix;
+            const auto idxOpt = store.findIndex(pid);
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Limiter parameter not supported for bus: " + juce::String(key));
+            float parsed = 0.0f;
+            ErrorCode code = ErrorCode::InvalidParameterType;
+            juce::String msg;
+            if (!parseEngineeringFloat(*descOpt, v, parsed, code, msg))
+                return DSDCPResponse::forCommandFail(cmd, code, msg);
+            SnapshotEngine::appendEntryById(batchDef, store, pid, parsed, 0.0f);
+            return std::nullopt;
+        };
+
+        if (cmd.params.hasProperty("enabled"))
+            if (auto err = addLimField("enabled", "limiter.enabled", cmd.params["enabled"])) return *err;
+        if (cmd.params.hasProperty("ceiling"))
+            if (auto err = addLimField("ceiling", "limiter.ceiling", cmd.params["ceiling"])) return *err;
+        if (cmd.params.hasProperty("release"))
+            if (auto err = addLimField("release", "limiter.release", cmd.params["release"])) return *err;
+
+        if (batchDef.entries.empty())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Provide at least one of enabled, ceiling, or release");
+
+        return enqueueAtomicBatch(cmd, batchDef);
+    }
+
+    DSDCPResponse CommandDispatcher::doDuckRuleSet(const DSDCPCommand& cmd)
+    {
+        if (!cmd.params.hasProperty("rule"))
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Missing required parameter: rule");
+        if (!cmd.params["rule"].isInt() && !cmd.params["rule"].isInt64())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::InvalidParameterType, "Parameter 'rule' must be an integer [1..4]");
+
+        const int rule1 = static_cast<int>(cmd.params["rule"]);
+        if (rule1 < 1 || rule1 > AutoDucker::kMaxRules)
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::ParameterOutOfRange, "Duck rule out of range [1..4]");
+
+        const std::string pfx = "sys.duck." + std::to_string(rule1) + ".";
+        PresetDefinition batchDef;
+        batchDef.id = "duck.rule.set";
+        batchDef.name = "duck.rule.set";
+        batchDef.fadeMs = 0.0;
+        batchDef.ignoreRecallSafe = true;
+        auto& store = engine_.getParamStore();
+
+        auto addDuckField = [&](const std::string& suffix, const juce::var& v) -> std::optional<DSDCPResponse>
+        {
+            const std::string pid = pfx + suffix;
+            const auto idxOpt = store.findIndex(pid);
+            const auto descOpt = idxOpt.has_value() ? store.getDescriptor(*idxOpt) : std::nullopt;
+            if (!descOpt.has_value())
+                return DSDCPResponse::forCommandFail(cmd, ErrorCode::NotFound, "Missing duck rule param");
+            float parsed = 0.0f;
+            ErrorCode code = ErrorCode::InvalidParameterType;
+            juce::String msg;
+            if (!parseEngineeringFloat(*descOpt, v, parsed, code, msg))
+                return DSDCPResponse::forCommandFail(cmd, code, msg);
+            SnapshotEngine::appendEntryById(batchDef, store, pid, parsed, 0.0f);
+            return std::nullopt;
+        };
+
+        if (cmd.params.hasProperty("enabled"))     if (auto e = addDuckField("enabled", cmd.params["enabled"])) return *e;
+        if (cmd.params.hasProperty("trigger"))     if (auto e = addDuckField("trigger", cmd.params["trigger"])) return *e;
+        if (cmd.params.hasProperty("targetMask"))  if (auto e = addDuckField("target_mask", cmd.params["targetMask"])) return *e;
+        if (cmd.params.hasProperty("targets") && cmd.params["targets"].isArray() && cmd.params["targets"].getArray() != nullptr)
+        {
+            juce::int64 mask = 0;
+            for (const auto& t : *cmd.params["targets"].getArray())
+            {
+                const int c1 = static_cast<int>(t);
+                if (c1 >= 1 && c1 <= 16)
+                    mask |= (1ll << (c1 - 1));
+            }
+            if (auto e = addDuckField("target_mask", juce::var(mask))) return *e;
+        }
+        if (cmd.params.hasProperty("thresholdDb")) if (auto e = addDuckField("threshold", cmd.params["thresholdDb"])) return *e;
+        if (cmd.params.hasProperty("depthDb"))     if (auto e = addDuckField("depth", cmd.params["depthDb"])) return *e;
+        if (cmd.params.hasProperty("attackMs"))    if (auto e = addDuckField("attack", cmd.params["attackMs"])) return *e;
+        if (cmd.params.hasProperty("holdMs"))      if (auto e = addDuckField("hold", cmd.params["holdMs"])) return *e;
+        if (cmd.params.hasProperty("releaseMs"))   if (auto e = addDuckField("release", cmd.params["releaseMs"])) return *e;
+
+        if (batchDef.entries.empty())
+            return DSDCPResponse::forCommandFail(cmd, ErrorCode::MissingParameter, "Provide at least one duck rule field");
+
+        return enqueueAtomicBatch(cmd, batchDef);
+    }
+
+    DSDCPResponse CommandDispatcher::doSystemInfo(const DSDCPCommand& cmd)
+    {
+        engine_.getSnapshotEngine().drainEventsNonRt();
+        const auto& stats = engine_.getPerformanceStats();
+        const auto recallStats = engine_.getSnapshotEngine().getRecallLatencySummary();
+        const auto commandStats = engine_.getSnapshotEngine().getCommandLatencySummary();
+        const double sr = engine_.getCurrentSampleRate();
+        const auto latencySummary = engine_.getConsoleLatencySummary();
+
+        auto busesObj = std::make_unique<juce::DynamicObject>();
+        busesObj->setProperty("channels", engine_.getChannelManager().getNumChannels());
+        busesObj->setProperty("outputs", engine_.getOutputManager().getNumOutputs());
+        busesObj->setProperty("groups", engine_.getBusBank().getNumGroups());
+        busesObj->setProperty("aux", engine_.getBusBank().getNumAux());
+        busesObj->setProperty("vcas", engine_.getBusBank().getNumVcas());
+        busesObj->setProperty("masters", engine_.getBusBank().getNumMasters());
+        busesObj->setProperty("matrices", engine_.getBusBank().getNumMatrices());
+        busesObj->setProperty("monitors", engine_.getBusBank().getNumMonitors());
+
+        auto infoObj = std::make_unique<juce::DynamicObject>();
+        infoObj->setProperty("version", "2.0.0");
+        infoObj->setProperty("sampleRate", sr);
+        infoObj->setProperty("blockSize", engine_.getCurrentBlockSize());
+        infoObj->setProperty("dspLoadPercent", static_cast<double>(stats.currentLoadPercent.load(std::memory_order_relaxed)));
+        infoObj->setProperty("xrunCount", static_cast<juce::int64>(stats.deadlineMissCount.load(std::memory_order_relaxed)));
+        infoObj->setProperty("pdcEnabled", engine_.isPluginDelayCompensationEnabled());
+        infoObj->setProperty("processedSamples", static_cast<juce::int64>(engine_.getProcessedSampleCount()));
+        infoObj->setProperty("latency", serialiseLatencyReportVar(latencySummary));
+        infoObj->setProperty("buses", juce::var(busesObj.release()));
+        infoObj->setProperty("recallHistogram", serialiseLatencyHistogramVar(recallStats));
+        infoObj->setProperty("commandHistogram", serialiseLatencyHistogramVar(commandStats));
+
+        return finalizeResponse(cmd, DSDCPResponse::forCommandOk(cmd, juce::var(infoObj.release())));
+    }
+
+    DSDCPResponse CommandDispatcher::doNotImplemented(const DSDCPCommand& cmd, const char* owningTask)
+    {
+        return DSDCPResponse::forCommandFail(
+            cmd,
+            ErrorCode::NotImplemented,
+            toString(cmd.method) + " is not implemented yet (owning task: " + juce::String(owningTask) + ")");
     }
 
 } // namespace dsd::control

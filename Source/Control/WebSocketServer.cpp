@@ -1,5 +1,6 @@
 #include "Control/WebSocketServer.h"
 #include <ixwebsocket/IXNetSystem.h>
+#include <psa/crypto.h>
 #include <iostream>
 
 namespace dsd::control
@@ -7,6 +8,7 @@ namespace dsd::control
     WebSocketServer::WebSocketServer()
     {
         ix::initNetSystem();
+        psa_crypto_init();
     }
 
     WebSocketServer::~WebSocketServer()
@@ -15,13 +17,44 @@ namespace dsd::control
         ix::uninitNetSystem();
     }
 
+    void WebSocketServer::setTlsConfig(bool enabled, const std::string& certPath, const std::string& keyPath)
+    {
+        tlsEnabled_.store(enabled);
+        certPath_ = certPath;
+        keyPath_ = keyPath;
+    }
+
     bool WebSocketServer::start(int port, const std::string& host)
     {
         stop();
 
         port_ = port;
-        server_ = std::make_unique<ix::WebSocketServer>(port, host);
+        host_ = host.empty() ? "127.0.0.1" : host;
+        server_ = std::make_unique<ix::WebSocketServer>(
+            port_,
+            host_,
+            ix::SocketServer::kDefaultTcpBacklog,
+            ix::SocketServer::kDefaultMaxConnections,
+            ix::WebSocketServer::kDefaultHandShakeTimeoutSecs,
+            AF_INET,
+            5); // Keepalive ping prevents indefinite WSA_INFINITE blocking on orphaned peer closes
         server_->disablePerMessageDeflate();
+
+        if (tlsEnabled_.load())
+        {
+            ix::SocketTLSOptions tlsOpts;
+            tlsOpts.tls = true;
+            tlsOpts.certFile = certPath_;
+            tlsOpts.keyFile = keyPath_;
+            tlsOpts.caFile = "NONE";
+            if (!tlsOpts.isValid())
+            {
+                server_.reset();
+                isRunning_.store(false);
+                return false;
+            }
+            server_->setTLSOptions(tlsOpts);
+        }
 
         if (messageCallback_)
         {
@@ -45,6 +78,11 @@ namespace dsd::control
     {
         if (server_)
         {
+            for (const auto& c : server_->getClients())
+            {
+                if (c)
+                    c->close(1001, "Server shutting down");
+            }
             server_->stop();
             server_.reset();
         }

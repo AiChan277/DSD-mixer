@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <string>
 #include <algorithm>
@@ -20,8 +21,18 @@ namespace dsd
     constexpr int NUM_OUTPUT_BUSES_LEVEL1 = 4;
     constexpr int NUM_SUBMIX_BUSES = 4;
 
-    constexpr float MIN_GAIN_DB = -60.0f;
-    constexpr float MAX_GAIN_DB = 24.0f;
+    // Default v2 Signal Graph Bus Sizes (ARCH 5.1, BCAST 2, owner D-4)
+    constexpr int DEFAULT_CHANNELS_V2 = 32;
+    constexpr int DEFAULT_GROUPS_V2   = 4;
+    constexpr int DEFAULT_AUX_V2      = 8;
+    constexpr int DEFAULT_VCAS_V2     = 4;
+    constexpr int DEFAULT_MASTERS_V2  = 1;
+    constexpr int DEFAULT_MATRICES_V2 = 8;
+    constexpr int DEFAULT_MONITORS_V2 = 1;
+    constexpr int DEFAULT_OUTPUTS_V2  = 8;
+
+    constexpr float MIN_GAIN_DB = -20.0f;
+    constexpr float MAX_GAIN_DB = 20.0f;
     constexpr float MIN_FADER_DB = -60.0f;
     constexpr float MAX_FADER_DB = 12.0f;
 
@@ -101,5 +112,66 @@ namespace dsd
         }
     };
 
+    namespace detail
+    {
+        inline thread_local int tlsAudioThreadDepth = 0;
+    }
+
+    struct ScopedAudioThreadFlag
+    {
+        ScopedAudioThreadFlag() noexcept { ++detail::tlsAudioThreadDepth; }
+        ~ScopedAudioThreadFlag() noexcept { --detail::tlsAudioThreadDepth; }
+        ScopedAudioThreadFlag(const ScopedAudioThreadFlag&) = delete;
+        ScopedAudioThreadFlag& operator=(const ScopedAudioThreadFlag&) = delete;
+    };
+
+    inline bool isAudioProcessingThread() noexcept
+    {
+        return detail::tlsAudioThreadDepth > 0;
+    }
+
+    enum class WasapiBackendMode : uint8_t
+    {
+        Shared = 0,
+        LowLatency = 1, // WASAPI shared low-latency IAudioClient3 periods
+        Exclusive = 2   // WASAPI event-driven exclusive mode
+    };
+
+    inline const char* wasapiBackendModeToJuceTypeName(WasapiBackendMode mode) noexcept
+    {
+        switch (mode)
+        {
+            case WasapiBackendMode::LowLatency: return "Windows Audio (Low Latency Mode)";
+            case WasapiBackendMode::Exclusive:  return "Windows Audio (Exclusive Mode)";
+            case WasapiBackendMode::Shared:
+            default:                            return "Windows Audio";
+        }
+    }
+
+    inline const char* wasapiBackendModeToString(WasapiBackendMode mode) noexcept
+    {
+        switch (mode)
+        {
+            case WasapiBackendMode::LowLatency: return "low_latency";
+            case WasapiBackendMode::Exclusive:  return "exclusive";
+            case WasapiBackendMode::Shared:
+            default:                            return "shared";
+        }
+    }
+
+    inline WasapiBackendMode wasapiBackendModeFromString(const std::string& raw) noexcept
+    {
+        std::string s;
+        s.reserve(raw.size());
+        for (char c : raw)
+            s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+
+        if (s == "exclusive" || s == "wasapi_exclusive" || s == "windows audio (exclusive mode)")
+            return WasapiBackendMode::Exclusive;
+        if (s == "low_latency" || s == "lowlatency" || s == "iaclient3" || s == "iaudioclient3"
+            || s == "windows audio (low latency mode)")
+            return WasapiBackendMode::LowLatency;
+        return WasapiBackendMode::Shared;
+    }
 
 } // namespace dsd

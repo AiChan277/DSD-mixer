@@ -1,6 +1,8 @@
 #include "UI/PluginRackDialog.h"
 #include "Plugin/BuiltInPlugins.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
+#include "UI/WindowBounds.h"
 #include "Plugin/PluginManager.h"
 #include <map>
 
@@ -25,7 +27,7 @@ namespace dsd
         slotNumberBadge.setText(juce::String::formatted("%02d", displaySlotNumber), juce::dontSendNotification);
         slotNumberBadge.setFont(juce::FontOptions(11.0f, juce::Font::bold));
         slotNumberBadge.setJustificationType(juce::Justification::centred);
-        slotNumberBadge.setColour(juce::Label::backgroundColourId, juce::Colour(0xff1A2433));
+        slotNumberBadge.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::slot_badge_bg));
         slotNumberBadge.setColour(juce::Label::outlineColourId, DSDLookAndFeel::getAccentBlue());
         slotNumberBadge.setColour(juce::Label::textColourId, DSDLookAndFeel::getTextOnOled());
         addAndMakeVisible(slotNumberBadge);
@@ -43,10 +45,10 @@ namespace dsd
 
         // 5. Bypass Button (Independent per plugin instance)
         bypassBtn.setClickingTogglesState(true);
-        bypassBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2A2D35));
+        bypassBtn.setColour(juce::TextButton::buttonColourId, tokens::colour(tokens::legacy::rack_btn_bg));
         bypassBtn.setColour(juce::TextButton::buttonOnColourId, DSDLookAndFeel::getAccentRed());
-        bypassBtn.setColour(juce::TextButton::textColourOffId, juce::Colour(0xffB0B4BC));
-        bypassBtn.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+        bypassBtn.setColour(juce::TextButton::textColourOffId, tokens::colour(tokens::legacy::rack_btn_text));
+        bypassBtn.setColour(juce::TextButton::textColourOnId, tokens::colour(tokens::legacy::white));
         bypassBtn.setTooltip("Bypass this plugin instance");
         bypassBtn.onClick = [this]()
         {
@@ -58,7 +60,7 @@ namespace dsd
         addAndMakeVisible(bypassBtn);
 
         // 6. GUI Button (Opens plugin native editor)
-        openGuiBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1E3A2F));
+        openGuiBtn.setColour(juce::TextButton::buttonColourId, tokens::colour(tokens::legacy::rack_open_bg));
         openGuiBtn.setColour(juce::TextButton::textColourOffId, DSDLookAndFeel::getMeterGreen().brighter(0.2f));
         openGuiBtn.setTooltip("Open plugin graphic editor window");
         openGuiBtn.onClick = [this]()
@@ -68,8 +70,8 @@ namespace dsd
         addAndMakeVisible(openGuiBtn);
 
         // 7. Remove Button (✕)
-        removeBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff4A1D24));
-        removeBtn.setColour(juce::TextButton::textColourOffId, juce::Colour(0xffFFA0A0));
+        removeBtn.setColour(juce::TextButton::buttonColourId, tokens::colour(tokens::legacy::rack_remove_bg));
+        removeBtn.setColour(juce::TextButton::textColourOffId, tokens::colour(tokens::legacy::rack_remove_text));
         removeBtn.setTooltip("Remove plugin from rack");
         removeBtn.onClick = [this]()
         {
@@ -175,17 +177,17 @@ namespace dsd
 
         // Dark chassis cassette slot background
         if (isBypassed)
-            g.setColour(juce::Colour(0xff16171B));
+            g.setColour(tokens::colour(tokens::legacy::rack_card_bg));
         else
-            g.setColour(juce::Colour(0xff1E222A));
+            g.setColour(tokens::colour(tokens::legacy::rack_card_hover));
 
         g.fillRoundedRectangle(bounds, 3.5f);
 
         // Bevel border
         if (isBypassed)
-            g.setColour(juce::Colour(0xff2E3138));
+            g.setColour(tokens::colour(tokens::legacy::rack_card_border));
         else
-            g.setColour(juce::Colour(0xff3B414E));
+            g.setColour(tokens::colour(tokens::legacy::rack_card_border_hi));
 
         g.drawRoundedRectangle(bounds, 3.5f, 1.0f);
     }
@@ -272,7 +274,7 @@ namespace dsd
         channelBadge.setText(juce::String::formatted("CH %02d", channelRef.getChannelID()), juce::dontSendNotification);
         channelBadge.setJustificationType(juce::Justification::centred);
         channelBadge.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-        channelBadge.setColour(juce::Label::backgroundColourId, juce::Colour(0xff15263F));
+        channelBadge.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::rack_ch_badge));
         channelBadge.setColour(juce::Label::outlineColourId, DSDLookAndFeel::getAccentBlue());
         channelBadge.setColour(juce::Label::textColourId, DSDLookAndFeel::getTextOnOled());
         addAndMakeVisible(channelBadge);
@@ -284,11 +286,11 @@ namespace dsd
 
         // 2. Buttons: Add & Rescan
         addPluginBtn.setColour(juce::TextButton::buttonColourId, DSDLookAndFeel::getAccentBlue());
-        addPluginBtn.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+        addPluginBtn.setColour(juce::TextButton::textColourOffId, tokens::colour(tokens::legacy::white));
         addPluginBtn.onClick = [this]() { onAddPluginClicked(); };
         addAndMakeVisible(addPluginBtn);
 
-        scanFolderBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff333742));
+        scanFolderBtn.setColour(juce::TextButton::buttonColourId, tokens::colour(tokens::legacy::rack_scan_bg));
         scanFolderBtn.setColour(juce::TextButton::textColourOffId, DSDLookAndFeel::getTextOnOled());
         scanFolderBtn.onClick = [this]() { onScanFolderClicked(); };
         addAndMakeVisible(scanFolderBtn);
@@ -302,8 +304,8 @@ namespace dsd
         // 3. OLED Latency Banner Card
         latencyCard.setJustificationType(juce::Justification::centredLeft);
         latencyCard.setFont(juce::FontOptions(11.5f, juce::Font::bold));
-        latencyCard.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0D0F12));
-        latencyCard.setColour(juce::Label::outlineColourId, juce::Colour(0xff2A2D35));
+        latencyCard.setColour(juce::Label::backgroundColourId, tokens::colour(tokens::legacy::rack_latency_bg));
+        latencyCard.setColour(juce::Label::outlineColourId, tokens::colour(tokens::legacy::rack_btn_bg));
         latencyCard.setColour(juce::Label::textColourId, DSDLookAndFeel::getAccentAmber());
         addAndMakeVisible(latencyCard);
 
@@ -575,23 +577,24 @@ namespace dsd
     void PluginRackDialog::paint(juce::Graphics& g)
     {
         // Dark metallic console chassis
-        g.fillAll(juce::Colour(0xff121418));
-        g.setColour(juce::Colour(0xff2A2D35));
+        g.fillAll(tokens::colour(tokens::legacy::rack_bg));
+        g.setColour(tokens::colour(tokens::legacy::rack_btn_bg));
         g.drawRect(getLocalBounds(), 1);
     }
 
     // =========================================================================
     // PluginRackWindow Implementation
     // =========================================================================
-    PluginRackWindow::PluginRackWindow(const juce::String& title, AudioChannel& channel)
-        : DocumentWindow(title, juce::Colour(0xff121418), DocumentWindow::closeButton, true)
+    PluginRackWindow::PluginRackWindow(const juce::String& title, AudioChannel& channel, juce::Component* anchor)
+        : DocumentWindow(title, tokens::colour(tokens::legacy::rack_bg), DocumentWindow::closeButton, true)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new PluginRackDialog(channel), true);
         setResizable(true, false);
-        centreWithSize(580, 480);
+        setSize(580, 480);
         toFront(true);
         setVisible(true);
+        WindowBounds::clampWindowToAnchorMonitor(*this, anchor, 580, 480);
     }
 
     void PluginRackWindow::closeButtonPressed()

@@ -5,6 +5,7 @@
 #include "Audio/AudioTypes.h"
 #include "Audio/AudioInputSource.h"
 #include "Audio/AdaptiveResamplingFifo.h"
+#include "Output/OutputSink.h"
 
 #include <memory>
 #include <string>
@@ -36,6 +37,13 @@ namespace dsd
 
         const AdaptiveResamplingFifo& getFifo() const noexcept { return fifo; }
         uint64_t getReconnectCount() const noexcept { return reconnects.load(std::memory_order_relaxed); }
+        WasapiBackendMode getRequestedMode() const noexcept { return requestedMode; }
+        WasapiBackendMode getActualMode() const noexcept { return actualMode.load(std::memory_order_relaxed); }
+        int getDeviceBufferSizeSamples() const noexcept { return deviceBufferSizeSamples.load(std::memory_order_relaxed); }
+        int getDeviceLatencySamples() const noexcept { return deviceLatencySamples.load(std::memory_order_relaxed); }
+        double getBridgeDeviceSampleRate() const noexcept { return deviceSampleRateAtomic.load(std::memory_order_relaxed); }
+        bool didFallbackToShared() const noexcept { return fallbackOccurred.load(std::memory_order_relaxed); }
+        int getPreferredBufferSize() const noexcept { return preferredBufferSize; }
 
     protected:
         // Engine-side guard: returns false if the stream is down (caller outputs silence).
@@ -63,6 +71,15 @@ namespace dsd
         uint64_t lastSeenCallbacks{0};            // control thread: stall detection
         std::atomic<bool> engineSideActive{false};
         std::atomic<uint64_t> reconnects{0};
+
+        WasapiBackendMode requestedMode{WasapiBackendMode::Shared};
+        int preferredBufferSize{0};
+        bool allowFallbackToShared{true};
+        std::atomic<WasapiBackendMode> actualMode{WasapiBackendMode::Shared};
+        std::atomic<int> deviceBufferSizeSamples{0};
+        std::atomic<int> deviceLatencySamples{0};
+        std::atomic<double> deviceSampleRateAtomic{DEFAULT_SAMPLE_RATE};
+        std::atomic<bool> fallbackOccurred{false};
     };
 
     // Dedicated input source capturing from a specific Windows audio device
@@ -71,7 +88,12 @@ namespace dsd
                                      public DeviceBridgeBase
     {
     public:
-        WindowsDeviceInputSource(const juce::String& deviceName, juce::AudioIODeviceType* deviceType);
+        WindowsDeviceInputSource(const juce::String& deviceName,
+                                 juce::AudioIODeviceType* deviceType,
+                                 WasapiBackendMode mode = WasapiBackendMode::Shared,
+                                 int preferredBufSize = 0,
+                                 juce::AudioIODeviceType* fallbackSharedType = nullptr,
+                                 bool allowFallback = true);
         ~WindowsDeviceInputSource() override;
 
         void prepare(double sampleRate, int maxBlockSize) override;
@@ -101,6 +123,7 @@ namespace dsd
     private:
         juce::String devName;
         juce::AudioIODeviceType* devType{nullptr};
+        juce::AudioIODeviceType* fallbackDevType{nullptr};
         std::unique_ptr<juce::AudioIODevice> device;
         std::mutex deviceMutex; // control-thread open/close only
 
@@ -112,16 +135,22 @@ namespace dsd
     };
 
     // Dedicated output sink rendering to a specific Windows audio device
-    class WindowsDeviceOutputSink : public juce::AudioIODeviceCallback,
+    class WindowsDeviceOutputSink : public OutputSink,
+                                    public juce::AudioIODeviceCallback,
                                     public DeviceBridgeBase
     {
     public:
-        WindowsDeviceOutputSink(const juce::String& deviceName, juce::AudioIODeviceType* deviceType);
+        WindowsDeviceOutputSink(const juce::String& deviceName,
+                                juce::AudioIODeviceType* deviceType,
+                                WasapiBackendMode mode = WasapiBackendMode::Shared,
+                                int preferredBufSize = 0,
+                                juce::AudioIODeviceType* fallbackSharedType = nullptr,
+                                bool allowFallback = true);
         ~WindowsDeviceOutputSink() override;
 
-        void prepare(double sampleRate, int maxBlockSize);
-        void releaseResources();
-        void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples);
+        void prepare(double sampleRate, int maxBlockSize) override;
+        void releaseResources() override;
+        void writeBlock(const juce::AudioBuffer<float>& buffer, int numSamples) override;
 
         void audioDeviceAboutToStart(juce::AudioIODevice* device) override;
         void audioDeviceStopped() override;
@@ -144,6 +173,7 @@ namespace dsd
     private:
         juce::String devName;
         juce::AudioIODeviceType* devType{nullptr};
+        juce::AudioIODeviceType* fallbackDevType{nullptr};
         std::unique_ptr<juce::AudioIODevice> device;
         std::mutex deviceMutex; // control-thread open/close only
 
@@ -160,6 +190,10 @@ namespace dsd
         juce::String deviceName;
         bool isInput{true};
         bool streaming{false};
+        WasapiBackendMode backendMode{WasapiBackendMode::Shared};
+        double deviceSampleRate{DEFAULT_SAMPLE_RATE};
+        int deviceBufferSizeSamples{0};
+        int deviceLatencySamples{0};
         double driftPpm{0.0};
         double bufferedMs{0.0};
         uint64_t underruns{0};
@@ -178,19 +212,46 @@ namespace dsd
         void initialize(juce::AudioDeviceManager& hostManager);
         void shutdown();
 
-        juce::StringArray getAvailableInputDevices();
-        juce::StringArray getAvailableOutputDevices();
+        juce::StringArray getAvailableInputDevices(WasapiBackendMode mode = WasapiBackendMode::Shared);
+        juce::StringArray getAvailableOutputDevices(WasapiBackendMode mode = WasapiBackendMode::Shared);
 
         juce::String getPrimaryInputDeviceName() const;
         juce::String getPrimaryOutputDeviceName() const;
 
-        juce::AudioIODeviceType* getWasapiDeviceType();
+        juce::AudioIODeviceType* getWasapiDeviceType(WasapiBackendMode mode = WasapiBackendMode::Shared);
+
+        void setDefaultSecondaryBackendMode(WasapiBackendMode mode) noexcept
+        {
+            defaultSecondaryMode.store(mode, std::memory_order_relaxed);
+        }
+        WasapiBackendMode getDefaultSecondaryBackendMode() const noexcept
+        {
+            return defaultSecondaryMode.load(std::memory_order_relaxed);
+        }
+
+        static void parseDeviceSelection(const juce::String& rawSelection,
+                                         WasapiBackendMode defaultMode,
+                                         juce::String& outDeviceName,
+                                         WasapiBackendMode& outMode);
+
+        /// Canonicalizes and deduplicates physical audio device names so each physical
+        /// endpoint appears at most once in device selectors (UI 4.3 / H12).
+        static juce::StringArray deduplicateDeviceNames(const juce::StringArray& rawNames,
+                                                        const juce::String& primaryDeviceName = {});
 
         // Factory to create an input source for a channel
         std::unique_ptr<AudioInputSource> createInputSourceFor(const juce::String& selectionName);
+        std::unique_ptr<AudioInputSource> createInputSourceFor(const juce::String& selectionName,
+                                                               WasapiBackendMode mode,
+                                                               int preferredBufferSize = 0,
+                                                               bool allowFallback = true);
 
         // Factory to create or get an output sink for an output bus
         std::unique_ptr<WindowsDeviceOutputSink> createOutputSinkFor(const juce::String& deviceName);
+        std::unique_ptr<WindowsDeviceOutputSink> createOutputSinkFor(const juce::String& deviceName,
+                                                                     WasapiBackendMode mode,
+                                                                     int preferredBufferSize = 0,
+                                                                     bool allowFallback = true);
 
         // Bridges register themselves for recovery and diagnostics.
         void registerBridge(DeviceBridgeBase* bridge);
@@ -235,5 +296,9 @@ namespace dsd
         juce::String preferredTypeName;
         bool restoringPrimary{false};
         std::atomic<uint64_t> primaryRecoveries{0};
+        std::atomic<WasapiBackendMode> defaultSecondaryMode{WasapiBackendMode::Shared};
+        std::unique_ptr<juce::AudioIODeviceType> ownedWasapiShared;
+        std::unique_ptr<juce::AudioIODeviceType> ownedWasapiLowLatency;
+        std::unique_ptr<juce::AudioIODeviceType> ownedWasapiExclusive;
     };
 } // namespace dsd

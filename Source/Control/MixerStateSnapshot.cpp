@@ -48,10 +48,11 @@ namespace dsd::control
             const auto* out = outMgr.getOutput(i);
             if (out != nullptr)
             {
-                outSnap.name    = out->getName();
-                outSnap.mute    = out->getMute();
-                outSnap.faderDb = out->getFaderDb();
-                outSnap.monitor = out->getMonitor();
+                outSnap.name       = out->getName();
+                outSnap.deviceName = out->getOutputDeviceName();
+                outSnap.mute       = out->getMute();
+                outSnap.faderDb    = out->getFaderDb();
+                outSnap.monitor    = out->getMonitor();
             }
         }
 
@@ -102,10 +103,11 @@ namespace dsd::control
     juce::String makeOutputStateEventJson(const OutputSnapshot& out)
     {
         auto stateObj = std::make_unique<juce::DynamicObject>();
-        stateObj->setProperty("mute",    out.mute);
-        stateObj->setProperty("fader",   out.faderDb);
-        stateObj->setProperty("monitor", out.monitor);
-        stateObj->setProperty("name",    juce::String(out.name));
+        stateObj->setProperty("mute",       out.mute);
+        stateObj->setProperty("fader",      out.faderDb);
+        stateObj->setProperty("monitor",    out.monitor);
+        stateObj->setProperty("name",       juce::String(out.name));
+        stateObj->setProperty("deviceName", juce::String(out.deviceName));
 
         auto root = std::make_unique<juce::DynamicObject>();
         root->setProperty("type",   "event");
@@ -206,11 +208,12 @@ namespace dsd::control
         {
             const auto& out = snapshot.outputs[i];
             auto outObj = std::make_unique<juce::DynamicObject>();
-            outObj->setProperty("index",   out.index);
-            outObj->setProperty("name",    juce::String(out.name));
-            outObj->setProperty("mute",    out.mute);
-            outObj->setProperty("fader",   out.faderDb);
-            outObj->setProperty("monitor", out.monitor);
+            outObj->setProperty("index",      out.index);
+            outObj->setProperty("name",       juce::String(out.name));
+            outObj->setProperty("deviceName", juce::String(out.deviceName));
+            outObj->setProperty("mute",       out.mute);
+            outObj->setProperty("fader",      out.faderDb);
+            outObj->setProperty("monitor",    out.monitor);
             outArray.add(juce::var(outObj.release()));
         }
         root->setProperty("outputs", outArray);

@@ -254,6 +254,23 @@ namespace dsd
         activeWorkerCount.store(targetWorkers, std::memory_order_relaxed);
     }
 
+    namespace
+    {
+        struct ChannelBatchContext
+        {
+            ChannelManager* manager{nullptr};
+            const juce::AudioBuffer<float>* inputBuffer{nullptr};
+            int numSamples{0};
+        };
+
+        void runChannelBatchTask(void* rawCtx, int index) noexcept
+        {
+            const auto* ctx = static_cast<const ChannelBatchContext*>(rawCtx);
+            if (auto* ch = ctx->manager->getChannel(index))
+                ch->processBlock(*ctx->inputBuffer, ctx->numSamples);
+        }
+    } // namespace
+
     int DSPScheduler::runTasks(uint32_t generation, std::atomic<int>* perWorkerCounter) noexcept
     {
         int done = 0;
@@ -269,20 +286,20 @@ namespace dsd
             if (index >= taskCount)
                 break;
 
-            // Claim exactly one channel. On failure `word` is refreshed and we retry.
+            // Claim exactly one task. On failure `word` is refreshed and we retry.
             if (!claimWord.compare_exchange_weak(word, word + 1,
                                                  std::memory_order_acq_rel,
                                                  std::memory_order_acquire))
                 continue;
 
-            if (auto* ch = currentChannelManager->getChannel(static_cast<int>(index)))
-                ch->processBlock(*currentInputBuffer, currentNumSamples.load(std::memory_order_relaxed));
+            if (currentTaskFn != nullptr)
+                currentTaskFn(currentTaskContext, static_cast<int>(index));
 
             ++done;
             if (perWorkerCounter != nullptr)
                 perWorkerCounter->store(done, std::memory_order_relaxed);
 
-            // Release: publishes this channel's buffers to the audio thread.
+            // Release: publishes this task's output buffers to the audio thread.
             tasksRemaining.fetch_sub(1, std::memory_order_acq_rel);
             word = claimWord.load(std::memory_order_acquire);
         }
@@ -290,12 +307,13 @@ namespace dsd
         return done;
     }
 
-    void DSPScheduler::processChannelsParallel(ChannelManager& channelManager,
-                                              const juce::AudioBuffer<float>& deviceInputBuffer,
-                                              int numSamples)
+    void DSPScheduler::dispatchStageParallel(int taskCount,
+                                             int numSamples,
+                                             StageTaskFn taskFn,
+                                             void* userContext) noexcept
     {
-        const int totalChannels = std::min(channelManager.getNumChannels(), 0xFFFF);
-        if (totalChannels <= 0)
+        const int totalTasks = std::min(taskCount, 0xFFFF);
+        if (totalTasks <= 0 || taskFn == nullptr)
             return;
 
         if (++blockGeneration == 0)
@@ -305,8 +323,9 @@ namespace dsd
         // Fallback to single-thread serial if parallel disabled or workers empty
         if (!parallelEnabled.load(std::memory_order_relaxed) || workers.empty())
         {
-            channelManager.processChannels(deviceInputBuffer, numSamples);
-            callerTasksLastBlock.store(totalChannels, std::memory_order_relaxed);
+            for (int i = 0; i < totalTasks; ++i)
+                taskFn(userContext, i);
+            callerTasksLastBlock.store(totalTasks, std::memory_order_relaxed);
             lastCompletedGeneration.store(generation, std::memory_order_release);
             return;
         }
@@ -314,13 +333,13 @@ namespace dsd
         const int numAvailableWorkers = static_cast<int>(workers.size());
         const int numActive = std::clamp(activeWorkerCount.load(std::memory_order_relaxed), 1, numAvailableWorkers);
 
-        currentChannelManager = &channelManager;
-        currentInputBuffer = &deviceInputBuffer;
+        currentTaskFn = taskFn;
+        currentTaskContext = userContext;
         currentNumSamples.store(numSamples, std::memory_order_relaxed);
 
-        tasksRemaining.store(totalChannels, std::memory_order_relaxed);
-        // Release: block parameters above become visible to whoever claims a task.
-        claimWord.store(packClaim(generation, static_cast<uint32_t>(totalChannels), 0), std::memory_order_release);
+        tasksRemaining.store(totalTasks, std::memory_order_relaxed);
+        // Release: stage parameters above become visible to whoever claims a task.
+        claimWord.store(packClaim(generation, static_cast<uint32_t>(totalTasks), 0), std::memory_order_release);
 
         // Mark active workers and parked workers
         for (int i = 0; i < numActive; ++i)
@@ -348,10 +367,10 @@ namespace dsd
            #endif
         }
 
-        // The audio thread works too, so the block finishes even if workers are late.
+        // The audio thread works too, so the stage finishes even if workers are late.
         callerTasksLastBlock.store(runTasks(generation, nullptr), std::memory_order_relaxed);
 
-        // Every channel is claimed; wait only for ones still running on workers.
+        // Every task is claimed; wait only for ones still running on workers.
         int spins = 0;
         while (tasksRemaining.load(std::memory_order_acquire) > 0)
         {
@@ -362,6 +381,14 @@ namespace dsd
         }
 
         lastCompletedGeneration.store(generation, std::memory_order_release);
+    }
+
+    void DSPScheduler::processChannelsParallel(ChannelManager& channelManager,
+                                              const juce::AudioBuffer<float>& deviceInputBuffer,
+                                              int numSamples)
+    {
+        ChannelBatchContext ctx{ &channelManager, &deviceInputBuffer, numSamples };
+        dispatchStageParallel(channelManager.getNumChannels(), numSamples, &runChannelBatchTask, &ctx);
     }
 
     void DSPScheduler::workerLoop(int workerId)

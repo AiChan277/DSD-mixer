@@ -1,6 +1,8 @@
 #include "UI/RoutingMatrixDialog.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
 #include "DSP/GainProcessor.h"
+#include "Params/ParamStore.h"
 #include <cmath>
 
 namespace dsd
@@ -10,15 +12,22 @@ namespace dsd
     // ==============================================================================
     namespace
     {
-        const juce::Colour colAppBg     (0xffF5F6F7); // 1. Main window background
-        const juce::Colour colHeaderBg  (0xffECEEF0); // 2. Header & Column header background
-        const juce::Colour colRowEven   (0xffFFFFFF); // 3a. Row even background
-        const juce::Colour colRowOdd    (0xffF8F8F8); // 3b. Row odd background
-        const juce::Colour colRowSelect (0xffEAECEE); // 4. Selected row background
-        const juce::Colour colSeparator (0xffD9DDE1); // 5. Separator line (crisp 1px)
-        const juce::Colour colAccent    (0xffFF6D00); // Authentic Studio Amber/Orange accent
-        const juce::Colour colTextPri   (0xff20242A); // Primary dark text
-        const juce::Colour colTextSec   (0xff7A828C); // Secondary muted text
+        std::string routeParamId(int ch, int out, const char* suffix)
+        {
+            return "out." + std::to_string(out + 1)
+                 + ".send.ch." + std::to_string(ch + 1)
+                 + "." + suffix;
+        }
+
+        const juce::Colour colAppBg     (tokens::legacy::matrix_app_bg);          // 1. Main window background
+        const juce::Colour colHeaderBg  (tokens::legacy::matrix_header_bg_light); // 2. Header & Column header background
+        const juce::Colour colRowEven   (tokens::legacy::white);                  // 3a. Row even background
+        const juce::Colour colRowOdd    (tokens::legacy::matrix_row_odd);         // 3b. Row odd background
+        const juce::Colour colRowSelect (tokens::legacy::popup_highlight_bg);     // 4. Selected row background
+        const juce::Colour colSeparator (tokens::legacy::matrix_separator);       // 5. Separator line (crisp 1px)
+        const juce::Colour colAccent    (tokens::legacy::matrix_accent);          // Authentic Studio Amber/Orange accent
+        const juce::Colour colTextPri   (tokens::legacy::matrix_text_pri);        // Primary dark text
+        const juce::Colour colTextSec   (tokens::legacy::matrix_text_sec);        // Secondary muted text
     }
 
     // ==============================================================================
@@ -30,9 +39,9 @@ namespace dsd
         setColour(juce::ComboBox::textColourId, colTextPri);
         setColour(juce::ComboBox::outlineColourId, colSeparator);
         setColour(juce::ComboBox::arrowColourId, colTextPri);
-        setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xffFFFFFF));
+        setColour(juce::PopupMenu::backgroundColourId, tokens::colour(tokens::legacy::white));
         setColour(juce::PopupMenu::textColourId, colTextPri);
-        setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xffEAECEE));
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, tokens::colour(tokens::legacy::popup_highlight_bg));
         setColour(juce::PopupMenu::highlightedTextColourId, colTextPri);
     }
 
@@ -58,13 +67,13 @@ namespace dsd
         if (button.getButtonText().equalsIgnoreCase("Clear All") || button.getButtonText().equalsIgnoreCase("Delete"))
         {
             if (shouldDrawButtonAsHighlighted)
-                borderCol = juce::Colour(0xffDC2626);
+                borderCol = tokens::colour(tokens::legacy::matrix_border_active);
             else
                 borderCol = colSeparator;
         }
         else if (shouldDrawButtonAsHighlighted)
         {
-            borderCol = juce::Colour(0xff9CA3AF);
+            borderCol = tokens::colour(tokens::legacy::matrix_border_idle);
         }
 
         g.setColour(borderCol);
@@ -128,14 +137,14 @@ namespace dsd
         const float trackWidth = std::abs(maxPos - minPos);
 
         // 1. Recessed dark track slot on console chassis
-        g.setColour(juce::Colour(0xff14161A));
+        g.setColour(tokens::colour(tokens::legacy::matrix_header_bg));
         g.fillRect(trackLeft - 1.0f, trackY - 0.5f, trackWidth + 2.0f, trackHeight + 1.0f);
 
-        g.setColour(juce::Colour(0xff22252C));
+        g.setColour(tokens::colour(tokens::legacy::matrix_cell_bg));
         g.fillRect(trackLeft, trackY, trackWidth, trackHeight);
 
         // Center silver hairline guide
-        g.setColour(juce::Colour(0xff555963));
+        g.setColour(tokens::colour(tokens::legacy::matrix_cell_border));
         g.drawHorizontalLine(static_cast<int>(trackCenterY), trackLeft + 1.0f, trackLeft + trackWidth - 1.0f);
 
         // Unity Gain (0.0 dB) amber tick mark on track
@@ -152,7 +161,7 @@ namespace dsd
         const float capY = trackCenterY - capHeight * 0.5f;
 
         // Drop shadow under cap
-        g.setColour(juce::Colours::black.withAlpha(0.35f));
+        g.setColour(tokens::colour(tokens::legacy::black).withAlpha(0.35f));
         g.fillRect(capX + 1.5f, capY + 2.5f, capWidth, capHeight);
 
         // 3-stage horizontal chamfer profile
@@ -160,46 +169,46 @@ namespace dsd
 
         // Left chamfer (specular slope from left)
         auto leftChamfer = juce::Rectangle<float>(capX, capY, chamferW, capHeight);
-        juce::ColourGradient leftGrad(juce::Colour(0xff3C4048), capX, capY,
-                                      juce::Colour(0xff22252B), capX + chamferW, capY, false);
+        juce::ColourGradient leftGrad(tokens::colour(tokens::legacy::matrix_cap_left_a), capX, capY,
+                                      tokens::colour(tokens::legacy::matrix_cap_left_b), capX + chamferW, capY, false);
         g.setGradientFill(leftGrad);
         g.fillRect(leftChamfer);
 
         // Right chamfer (shadow slope towards right)
         auto rightChamfer = juce::Rectangle<float>(capX + capWidth - chamferW, capY, chamferW, capHeight);
-        juce::ColourGradient rightGrad(juce::Colour(0xff181A1E), capX + capWidth - chamferW, capY,
-                                       juce::Colour(0xff0D0E10), capX + capWidth, capY, false);
+        juce::ColourGradient rightGrad(tokens::colour(tokens::legacy::matrix_cap_right_a), capX + capWidth - chamferW, capY,
+                                       tokens::colour(tokens::legacy::matrix_cap_right_b), capX + capWidth, capY, false);
         g.setGradientFill(rightGrad);
         g.fillRect(rightChamfer);
 
         // Center main block: matte dark broadcast charcoal
         auto centerBlock = juce::Rectangle<float>(capX + chamferW, capY, capWidth - 2.0f * chamferW, capHeight);
-        juce::ColourGradient midGrad(juce::Colour(0xff24272E), centerBlock.getX(), capY,
-                                     juce::Colour(0xff181A1E), centerBlock.getRight(), capY, false);
+        juce::ColourGradient midGrad(tokens::colour(tokens::legacy::matrix_cap_mid_a), centerBlock.getX(), capY,
+                                     tokens::colour(tokens::legacy::matrix_cap_right_a), centerBlock.getRight(), capY, false);
         g.setGradientFill(midGrad);
         g.fillRect(centerBlock);
 
         // Tactile finger-grip ridges (vertical grooves)
         const float midX = capX + capWidth * 0.5f;
-        g.setColour(juce::Colour(0xff121316));
+        g.setColour(tokens::colour(tokens::legacy::matrix_cap_bg));
         g.drawVerticalLine(static_cast<int>(midX - 5.0f), capY + 3.0f, capY + capHeight - 3.0f);
         g.drawVerticalLine(static_cast<int>(midX + 5.0f), capY + 3.0f, capY + capHeight - 3.0f);
-        g.setColour(juce::Colour(0xff30343D));
+        g.setColour(tokens::colour(tokens::legacy::matrix_cap_outline));
         g.drawVerticalLine(static_cast<int>(midX - 4.0f), capY + 3.0f, capY + capHeight - 3.0f);
         g.drawVerticalLine(static_cast<int>(midX + 6.0f), capY + 3.0f, capY + capHeight - 3.0f);
 
         // Outer border
-        g.setColour(juce::Colour(0xff40444D));
+        g.setColour(tokens::colour(tokens::legacy::matrix_cap_bevel));
         g.drawRect(capX, capY, capWidth, capHeight, 1.0f);
 
         // Top edge highlight hairline
-        g.setColour(juce::Colour(0xff5E6472));
+        g.setColour(tokens::colour(tokens::legacy::matrix_cap_text));
         g.drawHorizontalLine(static_cast<int>(capY), capX + 1.0f, capX + capWidth - 1.0f);
 
         // 3. Center White Position Indicator Line (Crisp 2.0px Pure White)
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.setColour(tokens::colour(tokens::legacy::black).withAlpha(0.6f));
         g.fillRect(midX, capY + 1.0f, 2.0f, capHeight - 2.0f);
-        g.setColour(juce::Colours::white);
+        g.setColour(tokens::colour(tokens::legacy::white));
         g.fillRect(midX - 0.5f, capY + 1.0f, 2.0f, capHeight - 2.0f);
     }
 
@@ -207,8 +216,9 @@ namespace dsd
     // MatrixCanvas Implementation - DHD Broadcast Console Topology
     // ==============================================================================
     RoutingMatrixDialog::MatrixCanvas::MatrixCanvas(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr,
-                                                   std::function<void(int ch, int out)> onCellSelected)
-        : routerRef(router), chMgrRef(chMgr), outMgrRef(outMgr), cellSelectedCallback(std::move(onCellSelected))
+                                                   std::function<void(int ch, int out)> onCellSelected,
+                                                   ParamStore* paramStore)
+        : routerRef(router), chMgrRef(chMgr), outMgrRef(outMgr), paramStoreRef(paramStore), cellSelectedCallback(std::move(onCellSelected))
     {
         setOpaque(true);
     }
@@ -378,7 +388,7 @@ namespace dsd
                         g.setColour(colTextPri); // Matte broadcast charcoal #20242A
 
                     g.fillRect(boxRect);
-                    drawCheckmark(g, boxRect, juce::Colours::white);
+                    drawCheckmark(g, boxRect, tokens::colour(tokens::legacy::white));
 
                     if (routerRef.isRoutePreFader(ch, out))
                     {
@@ -458,7 +468,10 @@ namespace dsd
 
                 // Click cell -> toggle route connection (Topology)
                 const bool cur = routerRef.isRouteEnabled(row, col);
-                routerRef.setRouteEnabled(row, col, !cur);
+                if (paramStoreRef != nullptr)
+                    paramStoreRef->setBoolById(routeParamId(row, col, "enabled"), !cur, ParamWriteSource::UI);
+                else
+                    routerRef.setRouteEnabled(row, col, !cur);
 
                 if (cellSelectedCallback)
                     cellSelectedCallback(selectedRow, selectedCol);
@@ -499,7 +512,10 @@ namespace dsd
                     float curGain = routerRef.getRouteGainDb(row, col);
                     float newGain = std::clamp(curGain + step, -60.0f, 12.0f);
                     newGain = std::round(newGain * 10.0f) / 10.0f;
-                    routerRef.setRouteGainDb(row, col, newGain);
+                    if (paramStoreRef != nullptr)
+                        paramStoreRef->setFloatById(routeParamId(row, col, "level"), newGain, ParamWriteSource::UI);
+                    else
+                        routerRef.setRouteGainDb(row, col, newGain);
 
                     if (cellSelectedCallback)
                         cellSelectedCallback(selectedRow, selectedCol);
@@ -513,8 +529,8 @@ namespace dsd
     // ==============================================================================
     // RoutingMatrixDialog Implementation
     // ==============================================================================
-    RoutingMatrixDialog::RoutingMatrixDialog(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr)
-        : routingEngineRef(router), channelManagerRef(chMgr), outputManagerRef(outMgr)
+    RoutingMatrixDialog::RoutingMatrixDialog(RoutingEngine& router, ChannelManager& chMgr, OutputManager& outMgr, ParamStore* paramStore)
+        : routingEngineRef(router), channelManagerRef(chMgr), outputManagerRef(outMgr), paramStoreRef(paramStore)
     {
         // Apply pure sharp box LookAndFeel (0px radius on all buttons and boxes)
         setLookAndFeel(&matrixLookAndFeel);
@@ -539,8 +555,8 @@ namespace dsd
             btn.setColour(juce::TextButton::buttonOnColourId, colSeparator);
             if (isDestructive)
             {
-                btn.setColour(juce::TextButton::textColourOffId, juce::Colour(0xffDC2626));
-                btn.setColour(juce::TextButton::textColourOnId, juce::Colour(0xffB91C1C));
+                btn.setColour(juce::TextButton::textColourOffId, tokens::colour(tokens::legacy::matrix_border_active));
+                btn.setColour(juce::TextButton::textColourOnId, tokens::colour(tokens::legacy::matrix_border_active_hi));
             }
             else
             {
@@ -598,7 +614,8 @@ namespace dsd
             [this](int ch, int out)
             {
                 updateInspector(ch, out);
-            });
+            },
+            paramStoreRef);
 
         viewport.setViewedComponent(canvas.get(), false);
         viewport.setScrollBarsShown(true, true);
@@ -614,7 +631,7 @@ namespace dsd
             int ch, out;
             canvas->getSelectedCell(ch, out);
             const bool cur = routingEngineRef.isRouteEnabled(ch, out);
-            routingEngineRef.setRouteEnabled(ch, out, !cur);
+            writeRouteBool(ch, out, "enabled", !cur);
             canvas->repaint();
             updateInspector(ch, out);
         };
@@ -627,7 +644,7 @@ namespace dsd
         {
             int ch, out;
             canvas->getSelectedCell(ch, out);
-            routingEngineRef.setRoutePreFader(ch, out, !routingEngineRef.isRoutePreFader(ch, out));
+            writeRouteBool(ch, out, "pre", !routingEngineRef.isRoutePreFader(ch, out));
             canvas->repaint();
             updateInspector(ch, out);
         };
@@ -648,7 +665,7 @@ namespace dsd
             int ch, out;
             canvas->getSelectedCell(ch, out);
             const float val = static_cast<float>(inspectorGainSlider.getValue());
-            routingEngineRef.setRouteGainDb(ch, out, val);
+            writeRouteFloat(ch, out, "level", val);
             if (val <= -59.5f)
                 inspectorGainReadout.setText("-inf dB", juce::dontSendNotification);
             else
@@ -1007,10 +1024,10 @@ namespace dsd
                     int out = static_cast<int>(item["outputIdx"]);
                     if (ch >= 0 && ch < NUM_CHANNELS_LEVEL1 && out >= 0 && out < NUM_OUTPUT_BUSES_LEVEL1)
                     {
-                        routingEngineRef.setRouteEnabled(ch, out, static_cast<bool>(item["enabled"]));
-                        routingEngineRef.setRouteGainDb(ch, out, static_cast<float>(item["sendGainDb"]));
-                        routingEngineRef.setRoutePan(ch, out, static_cast<float>(item["sendPan"]));
-                        routingEngineRef.setRoutePreFader(ch, out, item.hasProperty("preFader") && static_cast<bool>(item["preFader"]));
+                        writeRouteBool(ch, out, "enabled", static_cast<bool>(item["enabled"]));
+                        writeRouteFloat(ch, out, "level", static_cast<float>(item["sendGainDb"]));
+                        writeRouteFloat(ch, out, "pan", static_cast<float>(item["sendPan"]));
+                        writeRouteBool(ch, out, "pre", item.hasProperty("preFader") && static_cast<bool>(item["preFader"]));
                     }
                 }
                 if (canvas != nullptr)
@@ -1061,6 +1078,30 @@ namespace dsd
             inspectorGainReadout.setText(juce::String(gainDb, 1) + " dB", juce::dontSendNotification);
     }
 
+    void RoutingMatrixDialog::writeRouteBool(int ch, int out, const char* suffix, bool value) noexcept
+    {
+        if (paramStoreRef != nullptr
+            && paramStoreRef->setBoolById(routeParamId(ch, out, suffix), value, ParamWriteSource::UI))
+            return;
+
+        if (std::string(suffix) == "enabled")
+            routingEngineRef.setRouteEnabled(ch, out, value);
+        else if (std::string(suffix) == "pre")
+            routingEngineRef.setRoutePreFader(ch, out, value);
+    }
+
+    void RoutingMatrixDialog::writeRouteFloat(int ch, int out, const char* suffix, float value) noexcept
+    {
+        if (paramStoreRef != nullptr
+            && paramStoreRef->setFloatById(routeParamId(ch, out, suffix), value, ParamWriteSource::UI))
+            return;
+
+        if (std::string(suffix) == "level")
+            routingEngineRef.setRouteGainDb(ch, out, value);
+        else if (std::string(suffix) == "pan")
+            routingEngineRef.setRoutePan(ch, out, value);
+    }
+
     void RoutingMatrixDialog::applyDefaultRouting()
     {
         const int numCh = NUM_CHANNELS_LEVEL1;
@@ -1070,8 +1111,8 @@ namespace dsd
         {
             for (int out = 0; out < numOut; ++out)
             {
-                routingEngineRef.setRouteEnabled(ch, out, (out == 0));
-                routingEngineRef.setRouteGainDb(ch, out, 0.0f);
+                writeRouteBool(ch, out, "enabled", (out == 0));
+                writeRouteFloat(ch, out, "level", 0.0f);
             }
         }
         canvas->repaint();
@@ -1085,8 +1126,8 @@ namespace dsd
         const int numCh = NUM_CHANNELS_LEVEL1;
         for (int ch = 0; ch < numCh; ++ch)
         {
-            routingEngineRef.setRouteEnabled(ch, 0, true);
-            routingEngineRef.setRouteGainDb(ch, 0, 0.0f);
+            writeRouteBool(ch, 0, "enabled", true);
+            writeRouteFloat(ch, 0, "level", 0.0f);
         }
         canvas->repaint();
         int ch, out;
@@ -1103,7 +1144,7 @@ namespace dsd
         {
             for (int out = 0; out < numOut; ++out)
             {
-                routingEngineRef.setRouteEnabled(ch, out, false);
+                writeRouteBool(ch, out, "enabled", false);
             }
         }
         canvas->repaint();

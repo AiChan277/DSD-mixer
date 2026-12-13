@@ -1,5 +1,8 @@
 #include "UI/PerformanceMonitorDialog.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDTokens.h"
+#include "Audio/AudioInputSource.h"
+#include "Audio/WindowAudioCapture.h"
 
 namespace dsd
 {
@@ -150,7 +153,7 @@ namespace dsd
         // ====================================================================
         captureSectionLabel.setText("SIGNAL PATH & LATENCY DIAGNOSTICS", juce::dontSendNotification);
         captureSectionLabel.setFont(juce::FontOptions(12.0f, juce::Font::bold));
-        captureSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xff9A3412));
+        captureSectionLabel.setColour(juce::Label::textColourId, tokens::colour(tokens::legacy::warn_rust));
         addAndMakeVisible(captureSectionLabel);
 
         latencyProfileLabel.setText("Capture Cushion Profile:", juce::dontSendNotification);
@@ -176,7 +179,7 @@ namespace dsd
         profileHelpLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getTextSecondary());
         addAndMakeVisible(profileHelpLabel);
 
-        sourceInfoLabel.setText("Capture Path: Direct Hardware / Sine (Synchronous Host Audio Clock)", juce::dontSendNotification);
+        sourceInfoLabel.setText("Capture Path: None (No active input sources assigned)", juce::dontSendNotification);
         sourceInfoLabel.setFont(juce::FontOptions(11.0f));
         sourceInfoLabel.setColour(juce::Label::textColourId, DSDLookAndFeel::getTextPrimary());
         addAndMakeVisible(sourceInfoLabel);
@@ -419,6 +422,11 @@ namespace dsd
         }
 
         // 6. Latency Profile & Signal Path Diagnostics
+        refreshCapturePathDiagnostics();
+    }
+
+    void PerformanceMonitorDialog::refreshCapturePathDiagnostics()
+    {
         const auto activeMode = audioEngineRef.getCaptureLatencyMode();
         auto updateBtnStyle = [activeMode](juce::TextButton& btn, CaptureLatencyMode mode)
         {
@@ -432,47 +440,193 @@ namespace dsd
         auto diags = audioEngineRef.getActiveCaptureDiagnostics();
         const double dspExecMs = audioEngineRef.getDspExecutionTimeMs();
         const int outBlockFrames = audioEngineRef.getCurrentBlockSize();
-        const double outBufferMs = audioEngineRef.getEstimatedOutputLatencyMs();
+        const double outBlockMs = audioEngineRef.getDspBlockMs();
+        const auto latSummary = audioEngineRef.getConsoleLatencySummary();
+        const auto& hp = latSummary.headlinePath;
+
+        struct ActiveSourceEntry
+        {
+            juce::String shortDesc;
+            juce::String fullDesc;
+        };
+
+        std::vector<ActiveSourceEntry> activeSources;
+        bool hasDeviceBridge = false;
+        double firstDeviceFifoMs = 0.0;
+        double firstDeviceDriftPpm = 0.0;
+        bool hasHardwareSource = false;
+
+        const auto& chMgr = audioEngineRef.getChannelManager();
+        const int numCh = chMgr.getNumChannels();
+        for (int i = 0; i < numCh; ++i)
+        {
+            const auto* ch = chMgr.getChannel(i);
+            if (ch == nullptr)
+                continue;
+
+            const juce::String chTag = juce::String::formatted("CH %02d", i + 1);
+            const juce::String devName = juce::String(ch->getInputDeviceName()).trim();
+
+            ch->withInputSource([&](const AudioInputSource* src)
+            {
+                if (src == nullptr || dynamic_cast<const NullInputSource*>(src) != nullptr)
+                    return;
+
+                if (const auto* wac = dynamic_cast<const WindowAudioCapture*>(src))
+                {
+                    const auto d = wac->getDiagnostics();
+                    const juce::String appName = d.appName.isNotEmpty() ? d.appName : devName;
+                    activeSources.push_back({
+                        chTag + " Loopback (" + appName.substring(0, 18) + ")",
+                        "Capture Path: " + chTag + " Windows Process Loopback (" + appName
+                            + ", PID: " + juce::String(d.processId) + ") | "
+                            + juce::String(d.captureSampleRate, 0) + " Hz, "
+                            + (d.isFloat ? "Float " : "PCM ") + juce::String(d.bitsPerSample) + "-bit "
+                            + (d.captureChannels >= 2 ? "Stereo" : "Mono")
+                    });
+                }
+                else if (const auto* wdi = dynamic_cast<const WindowsDeviceInputSource*>(src))
+                {
+                    if (!hasDeviceBridge)
+                    {
+                        hasDeviceBridge = true;
+                        firstDeviceFifoMs = wdi->getFifo().getLatencyMs();
+                        firstDeviceDriftPpm = wdi->getFifo().getCorrectionPpm();
+                    }
+
+                    const juce::String bridgeName = wdi->getDeviceName().isNotEmpty() ? wdi->getDeviceName() : devName;
+                    activeSources.push_back({
+                        chTag + " Device (" + bridgeName.substring(0, 18) + ")",
+                        "Capture Path: " + chTag + " Windows Device Input (" + bridgeName + ") | "
+                            + juce::String(wdi->isStreaming() ? "Streaming (Async WASAPI FIFO)" : "Reconnecting (Async WASAPI FIFO)")
+                    });
+                }
+                else if (dynamic_cast<const HardwareInputSource*>(src) != nullptr)
+                {
+                    hasHardwareSource = true;
+                    const juce::String hwName = devName.isNotEmpty() ? devName : juce::String("Primary Device");
+                    activeSources.push_back({
+                        chTag + " HW (" + hwName.substring(0, 20) + ")",
+                        "Capture Path: " + chTag + " Direct Hardware Input (" + hwName + ", Synchronous ADC / Host Clock)"
+                    });
+                }
+                else if (dynamic_cast<const SineGeneratorSource*>(src) != nullptr)
+                {
+                    activeSources.push_back({
+                        chTag + " Sine 1 kHz",
+                        "Capture Path: " + chTag + " Sine Wave (1 kHz) Test Generator (Internal Host Clock)"
+                    });
+                }
+                else if (dynamic_cast<const NoiseGeneratorSource*>(src) != nullptr)
+                {
+                    activeSources.push_back({
+                        chTag + " Pink Noise",
+                        "Capture Path: " + chTag + " Pink Noise Test Generator (Internal Host Clock)"
+                    });
+                }
+                else
+                {
+                    const juce::String label = devName.isNotEmpty() ? devName : juce::String("Custom Input");
+                    activeSources.push_back({
+                        chTag + " " + label.substring(0, 18),
+                        "Capture Path: " + chTag + " " + label
+                    });
+                }
+            });
+        }
+
+        if (activeSources.empty())
+        {
+            sourceInfoLabel.setText("Capture Path: None (No active input sources assigned)", juce::dontSendNotification);
+        }
+        else if (activeSources.size() == 1)
+        {
+            sourceInfoLabel.setText(activeSources.front().fullDesc, juce::dontSendNotification);
+        }
+        else
+        {
+            juce::StringArray parts;
+            const size_t maxShown = 3;
+            for (size_t k = 0; k < juce::jmin(activeSources.size(), maxShown); ++k)
+                parts.add(activeSources[k].shortDesc);
+
+            juce::String summary = "Capture Paths (" + juce::String(static_cast<int>(activeSources.size()))
+                                 + " active): " + parts.joinIntoString(", ");
+            if (activeSources.size() > maxShown)
+                summary += " (+" + juce::String(static_cast<int>(activeSources.size() - maxShown)) + " more)";
+            sourceInfoLabel.setText(summary, juce::dontSendNotification);
+        }
+
+        const juce::String chainLine = juce::String::formatted(
+            "DSP: %.2f ms  |  Block: %d smp (%.2f ms)  |  VST/PDC: %d/%d smp  |  Lim: %d smp  |  OutFIFO/Dev: %d/%d smp",
+            dspExecMs, outBlockFrames, outBlockMs,
+            hp.pluginLatencySamples, hp.pdcLatencySamples,
+            hp.limiterLookAheadSamples, hp.outputFifoSamples, hp.deviceOutputLatencySamples);
 
         if (!diags.empty())
         {
             const auto& d = diags.front();
-            juce::String srcText = "Capture Path: Windows Process Loopback (" + d.appName
-                                 + ", PID: " + juce::String(d.processId) + ") | "
-                                 + juce::String(d.captureSampleRate, 0) + " Hz, "
-                                 + (d.isFloat ? "Float " : "PCM ") + juce::String(d.bitsPerSample) + "-bit "
-                                 + (d.captureChannels >= 2 ? "Stereo" : "Mono");
-            sourceInfoLabel.setText(srcText, juce::dontSendNotification);
-
             const double hwAgeMs = (d.hardwarePacketAgeMs > 0.1) ? d.hardwarePacketAgeMs : d.wasapiBufferMs;
 
-            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: %.1f ms [MEASURED: WASAPI QPC Packet Age]  |  FIFO Cushion: %.1f ms (%d / %d fr) [MEASURED]",
+            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: %.1f ms [WASAPI QPC Age]  |  FIFO Cushion: %.1f ms (%d / %d fr)",
                                                                 hwAgeMs, d.ringBufferOccupancyMs, d.ringBufferOccupancy, d.targetOccupancy),
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
+
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Drift: %+.1f PPM",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs(), d.clockDriftPpm),
+                                      juce::dontSendNotification);
+        }
+        else if (hasDeviceBridge)
+        {
+            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: Async WASAPI (%d smp / %.2f ms)  |  FIFO Cushion: %.1f ms",
+                                                                hp.deviceInputLatencySamples, hp.deviceInputLatencyMs(), firstDeviceFifoMs),
                                         juce::dontSendNotification);
 
-            const double totalMeasured = hwAgeMs + d.ringBufferOccupancyMs + dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency: ~%.1f ms [ESTIMATED: Measured Delivery + Configured Output]  |  Drift: %+.1f PPM [MEASURED]",
-                                                              totalMeasured, d.clockDriftPpm),
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
+
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Drift: %+.1f PPM",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs(), firstDeviceDriftPpm),
+                                      juce::dontSendNotification);
+        }
+        else if (hasHardwareSource)
+        {
+            pathBreakdownLabel1.setText(juce::String::formatted("Capture Delivery: Direct Hardware (%d smp / %.2f ms)  |  FIFO Cushion: 0 smp",
+                                                                hp.deviceInputLatencySamples, hp.deviceInputLatencyMs()),
+                                        juce::dontSendNotification);
+
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
+
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Sync: Host Clock",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs()),
+                                      juce::dontSendNotification);
+        }
+        else if (!activeSources.empty())
+        {
+            pathBreakdownLabel1.setText("Capture Delivery: Internal Generator (0 smp)  |  FIFO Cushion: 0 smp (Direct)",
+                                        juce::dontSendNotification);
+
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
+
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Sync: Host Clock",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs()),
                                       juce::dontSendNotification);
         }
         else
         {
-            sourceInfoLabel.setText("Capture Path: Direct Hardware / Sine Generator (Synchronous ADC / Host Clock)", juce::dontSendNotification);
-
-            pathBreakdownLabel1.setText("Capture Delivery: N/A (Direct Hardware)  |  FIFO Cushion: 0 ms (Direct Pass-through)",
+            pathBreakdownLabel1.setText("Capture Delivery: N/A (Idle)  |  FIFO Cushion: 0 smp (No active capture)",
                                         juce::dontSendNotification);
 
-            pathBreakdownLabel2.setText(juce::String::formatted("DSP Processing: %.2f ms [MEASURED: CPU Execution]  |  Output Buffer: %d frames / %.2f ms [CONFIGURED: AudioDeviceManager]",
-                                                                dspExecMs, outBlockFrames, outBufferMs),
-                                        juce::dontSendNotification);
+            pathBreakdownLabel2.setText(chainLine, juce::dontSendNotification);
 
-            const double totalEst = dspExecMs + outBufferMs;
-            totalLatencyLabel.setText(juce::String::formatted("Estimated Path Latency: ~%.2f ms [ESTIMATED: DSP Processing + Output Buffer]  |  Drift: Not measured",
-                                                              totalEst),
+            totalLatencyLabel.setText(juce::String::formatted("Total Path Latency (CH %d -> OUT %d): %d smp / %.2f ms  |  Drift: Not measured",
+                                                              hp.channelIndex + 1, hp.outputIndex + 1,
+                                                              hp.totalSamples(), hp.totalMs()),
                                       juce::dontSendNotification);
         }
     }

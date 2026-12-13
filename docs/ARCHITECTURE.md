@@ -39,7 +39,7 @@ The known defects of v1.2 are owned by [`COMPATIBILITY.md`](COMPATIBILITY.md).
 |---|---|
 | RT-1 | Audio-thread and DSP-worker code never allocates, frees, locks a mutex, waits on a condition, does I/O, logs, or calls into the message thread. |
 | RT-2 | Shared structures are published by pointer swap (RCU): the writer builds a new immutable object off the audio thread, swaps an atomic pointer, and frees the old object only after the audio thread has passed an epoch boundary (`EpochReclaimer`, section 4). |
-| RT-3 | Every value change that is audible is ramped: gains linear over the parameter's ramp time; switches (PAD, polarity, mono, HPF on/off, ON/OFF, mute, source change, route on/off) crossfade over 2 to 5 ms. No hard per-sample switching. |
+| RT-3 | Every value change that is audible is ramped: gains linear over the parameter's ramp time; switches (PAD, polarity, mono, HPF on/off, ON/OFF, mute, source change, route on/off) crossfade over 3 ms (2 to 5 ms permitted; 3 ms default for switches). No hard per-sample switching. Click metric: on a 1 kHz -6 dBFS sine at 48 kHz, the maximum absolute sample-to-sample difference across any transition must remain strictly below 1.5x the steady-state maximum. |
 | RT-4 | No block-size dependence in results: meters, ramps, delays and ballistics are defined in seconds and produce the same values at 64, 128, 256 and 512 samples (test required). |
 | RT-5 | Silence is still written: a muted or empty output keeps feeding its device sink so FIFOs and drift tracking stay stable. |
 | RT-6 | Queues into the audio thread are bounded SPSC or MPSC rings with a fixed capacity; overflow is counted and reported, never blocks. |
@@ -140,13 +140,14 @@ Policy (what a preset contains, recall-safe, built-in modes) is owned by
 
 | Backend | v2 | Notes |
 |---|---|---|
-| WASAPI shared | yes | default; IAudioClient3 low-latency period where the driver supports it |
-| WASAPI exclusive | yes, primary and secondary | per device choice |
+| WASAPI shared | yes | default; `IAudioClient3` low-latency period (`Windows Audio (Low Latency Mode)`) supported for primary and secondary bridges where driver supports it |
+| WASAPI exclusive | yes, primary and secondary | per device choice (`Windows Audio (Exclusive Mode)`); secondary bridges negotiate matching sample rate + preferred buffer period with optional Shared fallback |
 | ASIO | yes, primary only | ADR-0004: Steinberg ASIO SDK under its proprietary licence, never the GPL option |
 | DSD Virtual Device | yes | SPEC_VIRTUAL_DEVICE; clocked by the engine |
 
 The primary device clocks the engine. Secondary devices and app captures go through
-`AdaptiveResamplingFifo`. The engine reports its full latency per path (section 9.2).
+`AdaptiveResamplingFifo` (unchanged across shared, `IAudioClient3` low-latency, and exclusive modes).
+The engine reports its full latency per path (section 9.2).
 
 ## 9. Latency and performance
 
@@ -178,9 +179,14 @@ bar and sent to remote clients (SPEC_CONTROL_PROTOCOLS section 4.6).
 | DSP load, 32 channels with built-in vocal chain on 4, 8 aux, at 128 samples | < 35 % of block time on the DSP workers |
 | Xruns in a 60-minute soak at 128 samples | 0 |
 | Default block size | 128 samples (v1.2 inherits the Windows default of 480) |
-| Monitoring round trip, ASIO or exclusive, 64 samples | < 6 ms measured with loopback |
+| Monitoring round trip, ASIO or exclusive, 64 samples | < 6 ms measured with loopback (`LoopbackLatencyMeasurer`, CLI `--measure-loopback`) |
 | UI frame time on the main view | < 16 ms at 60 Hz |
 | Cold start to audio | < 2 s without plugin scan |
+
+Round-trip verification (`--measure-loopback` / `LoopbackLatencyMeasurer`) sweeps WASAPI Shared,
+WASAPI Low Latency (`IAudioClient3`), WASAPI Exclusive, and ASIO (when compiled with Steinberg ASIO
+SDK) at 64, 128, and 256 samples, routing a short zero-mean PRBS correlation burst through full-duplex
+callback or bridged virtual-cable loopback (`M4-04`).
 
 ## 10. Persistence
 
@@ -189,6 +195,7 @@ bar and sent to remote clients (SPEC_CONTROL_PROTOCOLS section 4.6).
 | Session `.dsd` | JSON, `"schema": 2`, graph + parameter values + presets | v1.2 sessions load through `SessionMigrator` (COMPATIBILITY section 5) |
 | `%APPDATA%\DSDMixer\scenes.json` | becomes presets inside the session plus a global preset library | migrated on first start; the original kept as `scenes.v1.json` |
 | `%APPDATA%\DSDMixer\RoutingPresets\*.dsdroute` | imported as routing-only presets | kept read-only |
+| `%APPDATA%\DSDMixer\DSDMixer.settings` | JUCE XML properties (`startRemoteServerAuto`, `remoteServerPort`, `minimizeToTray`, `captureLatencyMode`, explicit `audioDeviceSetup` XML) | read as-is (COMPATIBILITY section 5); explicit `audioDeviceSetup` is persisted when changed in Audio Device Setup or on clean exit; when `audioDeviceSetup` is absent (fresh install or v1.2 settings without it), device setup is not locked in settings and defaults to 128 samples if supported else the smallest supported size >= 128 (section 9.3) |
 | Autosave | `%APPDATA%\DSDMixer\autosave\` every 30 s and on exit | restore offered after a crash |
 
 ## 11. Test strategy
@@ -247,11 +254,18 @@ The engine is fully usable without the UI: the web client and every remote proto
   remote-only mode.
 - Remote-only mode: tray icon shows the state, tray menu offers "Open UI" and the web client address;
   the event log records why. Audio, presets and all remote protocols continue unchanged.
-- `DSD Mixer.exe --remote-only` starts directly in that mode; `--ui=juce` keeps the legacy JUCE window
-  until M5 removes it.
+- `DSD Mixer.exe --remote-only` starts directly in that mode: starts the engine, DSDCP server, OSC
+  server (loopback by default per CTRL CP-4), and system tray without creating the main window; the
+  tray "Open UI" action opens the window lazily on demand. Automation / test launches may combine
+  `--remote-only` with `--port=<N>`, `--osc-port=<N>`, `--bind=<ip>`, `--pin=<pin>`,
+  `--local-pipe=<name>`, `--telemetry-shm=<name>`, `--ui-exe=<path>`, and `--ui-args=<args>`.
+  `--ui=juce` keeps the legacy JUCE window until M5 removes it; while `dsd-mixer-ui.exe` is not yet
+  bundled beside `DSD Mixer.exe` in a dev build, normal launches fall back to the legacy JUCE window
+  and `UiSupervisor` enters standby until `dsd-mixer-ui.exe` is present or `--ui-exe` is set.
 - A UI of a different protocol major version is refused; the tray says "UI version mismatch".
 - Hot UI restart: replacing `dsd-mixer-ui.exe` and choosing "Restart UI" in the tray reloads it without
-  touching audio.
+  touching audio. `dsd-mixer-ui.exe` accepts `--pipe=<name>` (else canonical SID pipe), `--bad-version=<N>`,
+  and `--headless-link` (IPC + shared-memory connection without opening a window, used by G-UI-8 tests).
 
 ### 12.5 Plugin editor windows
 
