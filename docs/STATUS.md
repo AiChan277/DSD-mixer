@@ -40,7 +40,7 @@ The agent continues with the default until the owner answers, except where the i
 | D-4 | Default sizes 32 channels, 4 groups, 8 aux, 4 VCA, 8 matrix/outputs? | yes | nothing |
 | D-5 | Which of M8 (VBAN, automix, NDI, AES67/NMOS, IS-12/AES70/Ember+)? | VBAN and automix first, the rest deferred | M8 |
 | D-6 | VM or test machine and WDK for driver work; EV certificate and Partner Center account for release | none | M9 |
-| D-7 | Approve M0-01 cleanup list in `docs/phases/M0-cleanup-list.md` (114 root untracked/ignored entries): Option A move 3 reference PNGs to `tools/snapshots/legacy/`, delete 106 scratch/log/obj/duplicate files + `docs.zip`, remove `.claude/` worktree and `.github`/`.opencode`/`opencode.jsonc`; Option B keep local agent/IDE folders; Option C custom | Option A (recommended) | M0-01 only |
+| D-7 | Approve M0-01 cleanup list in `docs/phases/M0-cleanup-list.md` | Approved 2026-12-13 (Option A modified: move 3 reference PNGs to `tools/snapshots/legacy/`, delete 106 files + `docs.zip` + `.github/modernize/`, remove `.claude` worktree and `claude/mixer-console-analysis-541c9b` branch, keep `.claude/` + `.opencode/` + `opencode.jsonc` in `.gitignore`) | resolved |
 | D-8 | Small markers on the channel strip (recall-safe, modified) via a new ADR? | no; shown in panels | nothing |
 | D-9 | Documentation language | English for normative docs; Indonesian summaries for the owner | nothing |
 | D-10 | UI framework after the M5-02 spike: vizia or the egui fallback | vizia (owner: "vizia boleh dicoba", 2026-12-12) unless the spike misses its criteria | M5-03 onward |

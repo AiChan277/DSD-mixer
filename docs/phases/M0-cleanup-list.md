@@ -4,7 +4,7 @@
 |---|---|
 | Task | M0-01 (COMPAT D10) |
 | Date | 2026-12-13 |
-| Status | Awaiting owner approval (STATUS D-7) |
+| Status | Approved and executed 2026-12-13 (STATUS D-7) |
 | Basis | `git status --ignored --porcelain` on `v2/M0` (branched from `main` at `5785e12`) |
 
 No files have been deleted or moved yet. Every untracked or ignored item at the repository root

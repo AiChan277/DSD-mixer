@@ -13,11 +13,12 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
 
 ## M0 Housekeeping and quick fixes
 
-- [ ] **M0-01 Repository hygiene** (COMPAT D10). List every untracked or ignored file in the repository
+- [x] **M0-01 Repository hygiene** (COMPAT D10). List every untracked or ignored file in the repository
   root (PNG crops, `hs_err_pid*.log`, `replay_pid*.log`, `*.obj`, `debug_log.txt`) in
   `docs/phases/M0-cleanup-list.md`. Ask the owner; on approval move images worth keeping to
   `tools/snapshots/legacy/` and delete the rest. Do not delete anything without the approval.
-  Accept: owner approval quoted in the commit; `git status --ignored` at the root shows only build output.
+  Accept: owner approval quoted in the commit; `git status --ignored` at the root shows only `build/`
+  plus the local tool folders listed in `.gitignore` (`.claude/`, `.opencode/`, `opencode.jsonc`).
 - [x] **M0-02 CI script** (AGENTS R-03). `tools/ci.ps1` with switches `-Quick` and `-UpdateBaselines`:
   enters the MSVC environment, configures and builds Release (`all`), runs `AudioEngineTests` and
   `ControlProtocolTests`, runs `DSD Mixer.exe --quit-after=6`, runs the snapshot gallery of M0-03 and
