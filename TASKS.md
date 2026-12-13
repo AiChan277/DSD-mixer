@@ -103,7 +103,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   5 frequencies.
 - [x] **M2-06 Session schema 2 and migration** (ARCH 10, COMPAT 5). Accept: v1.2 `.dsd`, `scenes.json`,
   `.dsdroute` fixtures load; schema-2 save and load round-trip.
-- [ ] **M2-07 Per-channel delay** (CREATOR 7). Accept: sample-exact delay at 0, 1, 480, 24000 samples;
+- [x] **M2-07 Per-channel delay** (CREATOR 7). Accept: sample-exact delay at 0, 1, 480, 24000 samples;
   ramped change without clicks (M1-03 metric).
 - [ ] **M2-08 Autosave and crash restore** (ARCH 10). Accept: kill the process during a run; next start
   offers the autosave and restores it.

@@ -81,6 +81,12 @@ namespace dsd
         void setHpfSlopeDbPerOct(int slopeDbPerOct) noexcept;
         int getHpfSlopeDbPerOct() const noexcept { return hpfSlopeDbPerOct.load(std::memory_order_relaxed); }
 
+        // Per-channel lip-sync delay (0..500 ms, CREATOR section 7)
+        void setDelayMs(float delayMs) noexcept;
+        float getDelayMs() const noexcept { return userDelayMs.load(std::memory_order_relaxed); }
+        void setDelaySamples(int samples) noexcept;
+        int getDelaySamples() const noexcept { return userDelaySamples.load(std::memory_order_relaxed); }
+
         void setPadEnabled(bool enable) noexcept { padEnabled.store(enable, std::memory_order_relaxed); }
         bool getPadEnabled() const noexcept { return padEnabled.load(std::memory_order_relaxed); }
 
@@ -234,7 +240,11 @@ namespace dsd
 
         PluginRack pluginRack;
         CompensationDelay compensationDelay;
+        CompensationDelay channelDelay;
         std::atomic<int> compensationTarget{0};
+        std::atomic<float> userDelayMs{0.0f};
+        std::atomic<int> userDelaySamples{0};
+        std::atomic<bool> userDelaySampleLocked{false};
 
         std::atomic<AudioInputSource*> activeSource{nullptr};
         mutable EpochReclaimer sourceReclaimer;

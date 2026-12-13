@@ -137,6 +137,8 @@ namespace dsd
                         preset.numericParams.emplace_back(pfx + "hpf.freq", static_cast<float>(ch["hpfFreqHz"]));
                     if (ch.hasProperty("hpfSlopeDbPerOct"))
                         preset.numericParams.emplace_back(pfx + "hpf.slope", static_cast<float>(ch["hpfSlopeDbPerOct"]));
+                    if (ch.hasProperty("delayMs"))
+                        preset.numericParams.emplace_back(pfx + "delay", static_cast<float>(ch["delayMs"]));
                     if (ch.hasProperty("pad"))
                         preset.numericParams.emplace_back(pfx + "pad", static_cast<bool>(ch["pad"]) ? 1.0f : 0.0f);
                     if (ch.hasProperty("phaseInvert"))

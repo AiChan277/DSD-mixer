@@ -5042,6 +5042,126 @@ void testSessionSchema2AndV12Migration()
     std::cout << "[PASS] M2-06 Session schema 2 round-trip and v1.2 (.dsd, scenes.json, .dsdroute) migration verified." << std::endl;
 }
 
+void testPerChannelDelaySampleExactAndClickFree()
+{
+    std::cout << "[TEST] M2-07 Per-channel delay sample-exact (0, 1, 480, 24000 samples) and click-free ramp..." << std::endl;
+
+    struct SingleImpulseSource : public dsd::AudioInputSource
+    {
+        std::atomic<bool> fire{false};
+        void prepare(double, int) override {}
+        void releaseResources() override {}
+        void readBlock(juce::AudioBuffer<float>& dst, const juce::AudioBuffer<float>&, int numSamples) override
+        {
+            dst.clear();
+            if (fire.exchange(false, std::memory_order_acq_rel) && numSamples > 0)
+            {
+                dst.setSample(0, 0, 1.0f);
+                dst.setSample(1, 0, 1.0f);
+            }
+        }
+    };
+
+    const std::array<int, 4> expectedDelays { 0, 1, 480, 24000 };
+    juce::AudioBuffer<float> devIn(2, 128);
+    devIn.clear();
+
+    for (int delaySamples : expectedDelays)
+    {
+        dsd::AudioChannel ch(0, "DelayTest");
+        ch.prepare(48000.0, 128);
+        auto* rawImp = new SingleImpulseSource();
+        ch.setInputSource(std::unique_ptr<dsd::AudioInputSource>(rawImp));
+        ch.setInputDeviceName("Impulse");
+        ch.setDelaySamples(delaySamples);
+        CHECK(ch.getDelaySamples() == delaySamples);
+
+        // Settle delay transition on silence before firing impulse
+        for (int b = 0; b < 10; ++b)
+            ch.processBlock(devIn, 128);
+
+        rawImp->fire.store(true, std::memory_order_release);
+
+        int detectedSample = -1;
+        int pflDetectedSample = -1;
+        const int totalBlocks = (delaySamples / 128) + 4;
+        for (int b = 0; b < totalBlocks; ++b)
+        {
+            ch.processBlock(devIn, 128);
+            const float* outL = ch.getOutputBuffer().getReadPointer(0);
+            const float* pflL = ch.getPflBuffer().getReadPointer(0);
+            for (int s = 0; s < 128; ++s)
+            {
+                const int absIdx = b * 128 + s;
+                if (std::abs(outL[s]) > 0.5f && detectedSample < 0)
+                    detectedSample = absIdx;
+                if (std::abs(pflL[s]) > 0.5f && pflDetectedSample < 0)
+                    pflDetectedSample = absIdx;
+            }
+        }
+        CHECK(detectedSample == delaySamples);
+        CHECK(pflDetectedSample == 0); // PFL stays live without delayed monitoring
+    }
+
+    // Verify millisecond-to-sample exactness at 48 kHz
+    dsd::AudioEngine engine;
+    auto& params = engine.getParamStore();
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    ch0->setDelayMs(10.0f);
+    CHECK(ch0->getDelaySamples() == 480);
+    ch0->setDelayMs(500.0f);
+    CHECK(ch0->getDelaySamples() == 24000);
+    ch0->setDelayMs(0.0f);
+    CHECK(ch0->getDelaySamples() == 0);
+
+    // Click-free delay transition test (M1-03 metric: step diff < 1.5x steadyMax)
+    auto sine = std::make_unique<dsd::SineGeneratorSource>(1000.0f, 0.5f);
+    sine->setEnabled(true);
+    ch0->setInputSource(std::move(sine));
+
+    for (int b = 0; b < 10; ++b)
+        engine.getChannelManager().processChannels(devIn, 128);
+
+    const float* steadyBuf = ch0->getOutputBuffer().getReadPointer(0);
+    float steadyMaxDiff = 0.0f;
+    for (int s = 1; s < 128; ++s)
+        steadyMaxDiff = std::max(steadyMaxDiff, std::abs(steadyBuf[s] - steadyBuf[s - 1]));
+    CHECK(steadyMaxDiff > 0.01f);
+
+    float worstRatio = 0.0f;
+    const std::array<float, 4> delaySteps { 50.0f, 0.0f, 200.0f, 10.0f };
+    for (size_t stepIdx = 0; stepIdx < delaySteps.size(); ++stepIdx)
+    {
+        CHECK(params.setFloatById("ch.1.delay", delaySteps[stepIdx], dsd::ParamWriteSource::Network));
+        float prevLast = ch0->getOutputBuffer().getSample(0, 127);
+        for (int b = 0; b < 8; ++b)
+        {
+            engine.getChannelManager().processChannels(devIn, 128);
+            const float* outL = ch0->getOutputBuffer().getReadPointer(0);
+            worstRatio = std::max(worstRatio, std::abs(outL[0] - prevLast) / steadyMaxDiff);
+            for (int s = 1; s < 128; ++s)
+                worstRatio = std::max(worstRatio, std::abs(outL[s] - outL[s - 1]) / steadyMaxDiff);
+            prevLast = outL[127];
+        }
+    }
+    CHECK(worstRatio < 1.5f);
+
+    // Session schema 2 round-trip for ch.1.delay
+    CHECK(params.setFloatById("ch.1.delay", 125.0f, dsd::ParamWriteSource::UI));
+    dsd::AudioDeviceManager devMgr;
+    const auto tmpFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("dsd_m207_delay_test.dsd");
+    CHECK(dsd::SessionManager::saveSessionToFile(tmpFile, engine, devMgr));
+    dsd::AudioEngine loaded;
+    CHECK(dsd::SessionManager::loadSessionFromFile(tmpFile, loaded, devMgr));
+    CHECK(std::abs(loaded.getChannelManager().getChannel(0)->getDelayMs() - 125.0f) < 1.0e-4f);
+    CHECK(loaded.getChannelManager().getChannel(0)->getDelaySamples() == 6000);
+    tmpFile.deleteFile();
+
+    std::cout << "[PASS] M2-07 Per-channel delay verified at 0/1/480/24000 samples (worst transition step ratio="
+              << worstRatio << "x < 1.5x)." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -5105,6 +5225,7 @@ int main()
     testV2ExtendedBusNodesGroupVcaAuxMasterMatrixMonitor();
     testVariableHpfButterworth4Slopes5Freqs();
     testSessionSchema2AndV12Migration();
+    testPerChannelDelaySampleExactAndClickFree();
 
     dsd::MultiDeviceManager::getInstance().shutdown();
 

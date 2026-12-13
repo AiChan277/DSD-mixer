@@ -101,6 +101,7 @@ namespace dsd
             chObj->setProperty("hpfEnabled", ch->getHpfEnabled());
             chObj->setProperty("hpfFreqHz", ch->getHpfFrequencyHz());
             chObj->setProperty("hpfSlopeDbPerOct", ch->getHpfSlopeDbPerOct());
+            chObj->setProperty("delayMs", ch->getDelayMs());
             chObj->setProperty("padEnabled", ch->getPadEnabled());
             chObj->setProperty("pfl", ch->getPfl());
             chObj->setProperty("inputDeviceName", juce::String(ch->getInputDeviceName()));
@@ -427,6 +428,7 @@ namespace dsd
                     ch->setHpfEnabled(static_cast<bool>(item.getProperty("hpfEnabled", false)));
                     ch->setHpfFrequencyHz(static_cast<float>(item.getProperty("hpfFreqHz", 80.0f)));
                     ch->setHpfSlopeDbPerOct(static_cast<int>(item.getProperty("hpfSlopeDbPerOct", 12)));
+                    ch->setDelayMs(static_cast<float>(item.getProperty("delayMs", 0.0)));
                     ch->setPadEnabled(static_cast<bool>(item.getProperty("padEnabled", false)));
                     if (static_cast<bool>(item.getProperty("pfl", false)))
                         ch->setPfl(true);

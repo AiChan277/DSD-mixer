@@ -80,6 +80,16 @@ namespace dsd
 
         pluginRack.prepare(safeRate, safeBlock);
         compensationDelay.prepare(safeRate);
+        const int maxLipSyncSamples = std::max(32768, static_cast<int>(std::ceil(safeRate * 0.55)));
+        channelDelay.prepare(safeRate, maxLipSyncSamples);
+        if (!userDelaySampleLocked.load(std::memory_order_relaxed))
+        {
+            const float ms = std::clamp(userDelayMs.load(std::memory_order_relaxed), 0.0f, 500.0f);
+            const int smp = std::clamp(static_cast<int>(std::llround(static_cast<double>(ms) * 0.001 * safeRate)),
+                                       0,
+                                       channelDelay.getMaxDelaySamples());
+            userDelaySamples.store(smp, std::memory_order_relaxed);
+        }
 
         std::lock_guard<std::mutex> lock(sourceControlMutex);
         if (auto* src = activeSource.load(std::memory_order_acquire))
@@ -167,6 +177,32 @@ namespace dsd
     void AudioChannel::setHpfSlopeDbPerOct(int slope) noexcept
     {
         hpfSlopeDbPerOct.store(BiquadFilter::snapSlopeDbPerOct(slope), std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setDelayMs(float delayMs) noexcept
+    {
+        const float clampedMs = std::clamp(delayMs, 0.0f, 500.0f);
+        userDelaySampleLocked.store(false, std::memory_order_relaxed);
+        userDelayMs.store(clampedMs, std::memory_order_relaxed);
+        const double sr = currentSampleRate.load(std::memory_order_relaxed);
+        const double safeRate = (sr > 0.0) ? sr : DEFAULT_SAMPLE_RATE;
+        const int smp = std::clamp(static_cast<int>(std::llround(static_cast<double>(clampedMs) * 0.001 * safeRate)),
+                                   0,
+                                   channelDelay.getMaxDelaySamples());
+        userDelaySamples.store(smp, std::memory_order_relaxed);
+    }
+
+    void AudioChannel::setDelaySamples(int samples) noexcept
+    {
+        const double sr = currentSampleRate.load(std::memory_order_relaxed);
+        const double safeRate = (sr > 0.0) ? sr : DEFAULT_SAMPLE_RATE;
+        const int maxSmp = std::min(channelDelay.getMaxDelaySamples(),
+                                    static_cast<int>(std::llround(0.5 * safeRate)));
+        const int clampedSmp = std::clamp(samples, 0, std::max(0, maxSmp));
+        userDelaySampleLocked.store(true, std::memory_order_relaxed);
+        userDelaySamples.store(clampedSmp, std::memory_order_relaxed);
+        userDelayMs.store(static_cast<float>(static_cast<double>(clampedSmp) * 1000.0 / safeRate),
+                          std::memory_order_relaxed);
     }
 
     void AudioChannel::setInputSource(std::unique_ptr<AudioInputSource> source)
@@ -416,11 +452,17 @@ namespace dsd
                                       numSamples,
                                       meterPostVSTValues);
 
-        // 8. PFL signal tap: captured POST-VST / PRE-FADER
+        // 8. PFL signal tap: captured POST-VST / PRE-FADER (before user lip-sync delay)
         if (pflBuffer.getNumSamples() < numSamples)
             pflBuffer.setSize(2, std::max(preparedBlockCap, numSamples), false, true, true);
         pflBuffer.copyFrom(0, 0, channelBuffer.getReadPointer(0), numSamples);
         pflBuffer.copyFrom(1, 0, channelBuffer.getReadPointer(1), numSamples);
+
+        // 8b. Per-channel lip-sync delay (0..500 ms, sample-accurate + 3 ms click-free transition)
+        channelDelay.process(channelBuffer.getWritePointer(0),
+                             channelBuffer.getWritePointer(1),
+                             numSamples,
+                             userDelaySamples.load(std::memory_order_relaxed));
 
         // 9. Constant-power Pan Processing
         panProcessor.setPan(pan.load(std::memory_order_relaxed));
