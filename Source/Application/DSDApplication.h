@@ -10,7 +10,8 @@
 
 namespace dsd
 {
-    class DSDApplication : public juce::JUCEApplication
+    class DSDApplication : public juce::JUCEApplication,
+                           private juce::ChangeListener
     {
     public:
         DSDApplication() = default;
@@ -27,6 +28,9 @@ namespace dsd
         void anotherInstanceStarted(const juce::String& commandLine) override;
 
     private:
+        void changeListenerCallback(juce::ChangeBroadcaster* source) override;
+
+        bool snapshotModeActive{false};
         std::unique_ptr<AudioEngine> audioEngine;
         std::unique_ptr<AudioDeviceManager> deviceManager;
         std::unique_ptr<control::ControlServer> controlServer;

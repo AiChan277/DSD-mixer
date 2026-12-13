@@ -23,6 +23,10 @@ namespace dsd
         int getCaptureLatencyMode() const;
         void setCaptureLatencyMode(int mode);
 
+        std::unique_ptr<juce::XmlElement> getAudioDeviceSetupXml() const;
+        void setAudioDeviceSetupXml(const juce::XmlElement& xml);
+        void clearAudioDeviceSetupXml();
+
         void saveIfNeeded();
 
         // Saves and releases the settings file. Must be called from

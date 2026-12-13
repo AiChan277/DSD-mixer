@@ -311,6 +311,62 @@ static void testPerformanceMonitorCaptureLabelRefresh()
     std::cout << "[PASS] M0-07 Performance Monitor capture-path labels track Sine -> Pink Noise -> device input -> None." << std::endl;
 }
 
+static void testDefaultBlockSizeOnWasapiAndSettingsPersistence()
+{
+    std::cout << "[TEST] M0-08 WASAPI default block size (128 or smallest >= 128) & AppSettings persistence..." << std::endl;
+
+    auto& settings = dsd::AppSettings::getInstance();
+    const auto priorSavedXml = settings.getAudioDeviceSetupXml();
+    settings.clearAudioDeviceSetupXml();
+
+    // 1. Fresh install on WASAPI GUI runtime
+    dsd::AudioDeviceManager freshMgr;
+    CHECK(freshMgr.initialize(2, 2, nullptr));
+    auto* cur = freshMgr.getJuceManager().getCurrentAudioDevice();
+    CHECK(cur != nullptr);
+    const auto avail = cur->getAvailableBufferSizes();
+    const int expectedFresh = dsd::AudioDeviceManager::selectPreferredDefaultBufferSize(avail, dsd::DEFAULT_BUFFER_SIZE);
+    CHECK(freshMgr.getCurrentBufferSize() == expectedFresh);
+    CHECK(expectedFresh >= 128 || !avail.contains(128));
+    std::cout << "  WASAPI default device: " << cur->getName().toStdString()
+              << ", bufferSize=" << expectedFresh << " smp" << std::endl;
+
+    // 2. Existing settings in AppSettings are kept verbatim
+    int altSize = expectedFresh;
+    for (int sz : avail)
+    {
+        if (sz != expectedFresh && sz >= 256)
+        {
+            altSize = sz;
+            break;
+        }
+    }
+    if (altSize != expectedFresh)
+    {
+        auto customSetup = freshMgr.getJuceManager().getAudioDeviceSetup();
+        customSetup.bufferSize = altSize;
+        CHECK(freshMgr.getJuceManager().setAudioDeviceSetup(customSetup, true).isEmpty());
+        auto stateXml = freshMgr.createStateXml();
+        CHECK(stateXml != nullptr);
+
+        settings.setAudioDeviceSetupXml(*stateXml);
+        auto loadedXml = settings.getAudioDeviceSetupXml();
+        CHECK(loadedXml != nullptr);
+
+        dsd::AudioDeviceManager existingMgr;
+        CHECK(existingMgr.initialize(2, 2, loadedXml.get()));
+        CHECK(existingMgr.getCurrentBufferSize() == altSize);
+        std::cout << "  Preserved existing saved bufferSize=" << existingMgr.getCurrentBufferSize() << " smp" << std::endl;
+    }
+
+    if (priorSavedXml != nullptr)
+        settings.setAudioDeviceSetupXml(*priorSavedXml);
+    else
+        settings.clearAudioDeviceSetupXml();
+
+    std::cout << "[PASS] M0-08 WASAPI default block size and AppSettings persistence passed." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -323,6 +379,7 @@ int main()
     testMouseWheelHandling();
     testDialogWorkAreaClamping();
     testPerformanceMonitorCaptureLabelRefresh();
+    testDefaultBlockSizeOnWasapiAndSettingsPersistence();
 
     dsd::AppSettings::getInstance().shutdown();
 

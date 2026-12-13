@@ -14,6 +14,7 @@ namespace dsd
     {
         juce::File snapshotOutDir;
         const bool isSnapshotMode = SnapshotGallery::parseOutputDirectory(getCommandLineParameterArray(), snapshotOutDir);
+        snapshotModeActive = isSnapshotMode;
 
         // 0. Crash reports go to %APPDATA%\DSDMixer\crashes
         installCrashReporter();
@@ -30,7 +31,11 @@ namespace dsd
 
         // 3. Create and initialise Audio Device Manager (WASAPI default)
         deviceManager = std::make_unique<AudioDeviceManager>();
-        deviceManager->initialize(2, 2);
+        const auto savedDeviceXml = isSnapshotMode ? std::unique_ptr<juce::XmlElement>()
+                                                   : settings.getAudioDeviceSetupXml();
+        deviceManager->initialize(2, 2, savedDeviceXml.get());
+        if (!isSnapshotMode)
+            deviceManager->getJuceManager().addChangeListener(this);
 
         // 4. Initialize Multi-Device Manager for Windows Audio streams
         MultiDeviceManager::getInstance().initialize(deviceManager->getJuceManager());
@@ -114,9 +119,16 @@ namespace dsd
 
         MultiDeviceManager::getInstance().shutdown();
 
-        if (deviceManager != nullptr && audioEngine != nullptr)
+        if (deviceManager != nullptr)
         {
-            deviceManager->removeAudioCallback(audioEngine.get());
+            deviceManager->getJuceManager().removeChangeListener(this);
+            if (!snapshotModeActive)
+            {
+                if (auto deviceXml = deviceManager->createStateXml())
+                    AppSettings::getInstance().setAudioDeviceSetupXml(*deviceXml);
+            }
+            if (audioEngine != nullptr)
+                deviceManager->removeAudioCallback(audioEngine.get());
         }
 
         mainWindow.reset();
@@ -125,6 +137,15 @@ namespace dsd
 
         // Release JUCE objects held by static singletons while JUCE is still alive.
         AppSettings::getInstance().shutdown();
+    }
+
+    void DSDApplication::changeListenerCallback(juce::ChangeBroadcaster* source)
+    {
+        if (!snapshotModeActive && deviceManager != nullptr && source == &deviceManager->getJuceManager())
+        {
+            if (auto deviceXml = deviceManager->createStateXml())
+                AppSettings::getInstance().setAudioDeviceSetupXml(*deviceXml);
+        }
     }
 
     void DSDApplication::systemRequestedQuit()

@@ -13,8 +13,16 @@ namespace dsd
         AudioDeviceManager();
         ~AudioDeviceManager();
 
-        bool initialize(int numInputChannels = 2, int numOutputChannels = 2);
+        bool initialize(int numInputChannels = 2,
+                        int numOutputChannels = 2,
+                        const juce::XmlElement* savedStateXml = nullptr);
         void shutdown();
+
+        /** Picks targetSize when supported, else the smallest supported size >= targetSize. */
+        static int selectPreferredDefaultBufferSize(const juce::Array<int>& availableSizes,
+                                                    int targetSize = DEFAULT_BUFFER_SIZE) noexcept;
+
+        std::unique_ptr<juce::XmlElement> createStateXml() const;
 
         void addAudioCallback(juce::AudioIODeviceCallback* callback);
         void removeAudioCallback(juce::AudioIODeviceCallback* callback);

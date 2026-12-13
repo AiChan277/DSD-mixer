@@ -99,6 +99,31 @@ namespace dsd
         }
     }
 
+    std::unique_ptr<juce::XmlElement> AppSettings::getAudioDeviceSetupXml() const
+    {
+        if (auto* props = appProperties.getUserSettings())
+            return props->getXmlValue("audioDeviceSetup");
+        return {};
+    }
+
+    void AppSettings::setAudioDeviceSetupXml(const juce::XmlElement& xml)
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->setValue("audioDeviceSetup", &xml);
+            saveIfNeeded();
+        }
+    }
+
+    void AppSettings::clearAudioDeviceSetupXml()
+    {
+        if (auto* props = appProperties.getUserSettings())
+        {
+            props->removeValue("audioDeviceSetup");
+            saveIfNeeded();
+        }
+    }
+
     void AppSettings::saveIfNeeded()
     {
         appProperties.saveIfNeeded();

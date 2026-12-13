@@ -42,7 +42,7 @@ VDEV = docs/SPEC_VIRTUAL_DEVICE.md.
   1.0 and 2.0 scale; title bars fully visible in the gallery.
 - [x] **M0-07 Stale capture label** (COMPAT H6). Performance Monitor refreshes capture-path labels on
   every source change. Accept: test switching Sine -> Pink Noise -> device input updates the label.
-- [ ] **M0-08 Default block size** (ARCH 9.3, UI 7). New installs default to 128 samples where the
+- [x] **M0-08 Default block size** (ARCH 9.3, UI 7). New installs default to 128 samples where the
   device supports it, else the smallest supported size >= 128; existing settings are kept.
   Accept: fresh `%APPDATA%` (backed up and restored, AGENTS R-16) starts at 128 on the owner's device.
 
