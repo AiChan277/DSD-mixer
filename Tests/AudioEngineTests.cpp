@@ -2476,6 +2476,98 @@ void testPhaseAndMono()
     std::cout << "[PASS] Phase Invert and Force Mono tests passed." << std::endl;
 }
 
+static void testMultiDeviceSineFrequency()
+{
+    std::cout << "[TEST] M0-04 MultiDeviceManager::createInputSourceFor(\"Sine Wave (1 kHz)\") frequency & level..." << std::endl;
+
+    auto& mdm = dsd::MultiDeviceManager::getInstance();
+    auto src = mdm.createInputSourceFor("Sine Wave (1 kHz)");
+    CHECK(src != nullptr);
+
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 128;
+    constexpr int numBlocks = 375; // 48000 samples = 1.0 s
+    src->prepare(sampleRate, blockSize);
+
+    juce::AudioBuffer<float> buf(2, blockSize);
+    juce::AudioBuffer<float> dummyIn(2, blockSize);
+    dummyIn.clear();
+
+    int posCrossings = 0;
+    float prevSample = 0.0f;
+    float maxPeak = 0.0f;
+
+    for (int b = 0; b < numBlocks; ++b)
+    {
+        buf.clear();
+        src->readBlock(buf, dummyIn, blockSize);
+        const float* data = buf.getReadPointer(0);
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const float s = data[i];
+            maxPeak = std::max(maxPeak, std::abs(s));
+            if (prevSample <= 0.0f && s > 0.0f)
+                ++posCrossings;
+            prevSample = s;
+        }
+    }
+
+    const float db = dsd::GainProcessor::linearToDb(maxPeak);
+    std::cout << "  Measured peak=" << db << " dBFS, zero-crossings/sec=" << posCrossings << " Hz" << std::endl;
+    CHECK(maxPeak > 0.2f);
+    CHECK(std::abs(db - (-12.04f)) <= 0.15f);
+    CHECK(posCrossings >= 998 && posCrossings <= 1002);
+
+    src->releaseResources();
+    std::cout << "[PASS] MultiDeviceManager \"Sine Wave (1 kHz)\" produces 1000 Hz at -12 dBFS." << std::endl;
+}
+
+static void testDefaultBlockSizeSelection()
+{
+    std::cout << "[TEST] M0-08 Default block size selection and saved-setting preservation..." << std::endl;
+
+    // 1. Supported-size selection rules
+    CHECK(dsd::AudioDeviceManager::selectPreferredDefaultBufferSize({ 64, 96, 128, 160, 256, 512 }) == 128);
+    CHECK(dsd::AudioDeviceManager::selectPreferredDefaultBufferSize({ 144, 160, 192, 224, 480 }) == 144);
+    CHECK(dsd::AudioDeviceManager::selectPreferredDefaultBufferSize({ 480, 256, 192 }) == 192);
+    CHECK(dsd::AudioDeviceManager::selectPreferredDefaultBufferSize({ 64, 96 }) == 96);
+    CHECK(dsd::AudioDeviceManager::selectPreferredDefaultBufferSize({}) == 128);
+
+    // 2. Fresh init picks 128 when supported, else smallest supported >= 128
+    dsd::AudioDeviceManager freshMgr;
+    CHECK(freshMgr.initialize(2, 2, nullptr));
+    auto* dev = freshMgr.getJuceManager().getCurrentAudioDevice();
+    CHECK(dev != nullptr);
+
+    const auto avail = dev->getAvailableBufferSizes();
+    const int expectedFresh = dsd::AudioDeviceManager::selectPreferredDefaultBufferSize(avail, dsd::DEFAULT_BUFFER_SIZE);
+    CHECK(freshMgr.getCurrentBufferSize() == expectedFresh);
+    CHECK(freshMgr.createStateXml() == nullptr); // no override written until explicitly chosen
+
+    // 3. Existing saved settings are preserved verbatim
+    int altSize = expectedFresh;
+    for (int sz : avail)
+    {
+        if (sz != expectedFresh && sz >= 256)
+            altSize = sz;
+    }
+    if (altSize != expectedFresh)
+    {
+        auto explicitSetup = freshMgr.getJuceManager().getAudioDeviceSetup();
+        explicitSetup.bufferSize = altSize;
+        CHECK(freshMgr.getJuceManager().setAudioDeviceSetup(explicitSetup, true).isEmpty());
+        auto savedXml = freshMgr.createStateXml();
+        CHECK(savedXml != nullptr);
+
+        dsd::AudioDeviceManager restoredMgr;
+        CHECK(restoredMgr.initialize(2, 2, savedXml.get()));
+        CHECK(restoredMgr.getCurrentBufferSize() == altSize);
+    }
+
+    std::cout << "  Fresh block size: " << expectedFresh << " smp, restored saved size: " << altSize << " smp" << std::endl;
+    std::cout << "[PASS] M0-08 Default block size selection and saved-setting preservation passed." << std::endl;
+}
+
 int main()
 {
     std::cout << "=================================================" << std::endl;
@@ -2517,6 +2609,8 @@ int main()
     testPadDsp();
     testDirectMonitorAndPflRouting();
     testPhaseAndMono();
+    testMultiDeviceSineFrequency();
+    testDefaultBlockSizeSelection();
 
     std::cout << "=================================================" << std::endl;
     std::cout << " All Level 1 Engine Tests Successfully Passed!   " << std::endl;

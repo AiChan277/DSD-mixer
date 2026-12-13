@@ -4,6 +4,14 @@
 
 namespace dsd
 {
+    void FaderComponent::CtrlWheelSlider::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+    {
+        if (e.mods.isCtrlDown())
+            juce::Slider::mouseWheelMove(e, wheel);
+        else
+            juce::Component::mouseWheelMove(e, wheel);
+    }
+
     FaderComponent::FaderComponent(const juce::String& name)
     {
         slider.setName(name);

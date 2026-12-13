@@ -4,11 +4,7 @@
 #include "Plugin/PluginManager.h"
 #include "Session/AppSettings.h"
 #include "UI/MainView.h"
-#include "UI/ChannelStrip.h"
-#include "UI/ControlServerDialog.h"
-#include "UI/PerformanceMonitorDialog.h"
-#include "UI/RoutingMatrixDialog.h"
-#include "UI/ToolsDialogs.h"
+#include "UI/SnapshotGallery.h"
 #include "Session/SceneManager.h"
 #include <BinaryData.h>
 
@@ -16,6 +12,10 @@ namespace dsd
 {
     void DSDApplication::initialise(const juce::String& commandLine)
     {
+        juce::File snapshotOutDir;
+        const bool isSnapshotMode = SnapshotGallery::parseOutputDirectory(getCommandLineParameterArray(), snapshotOutDir);
+        snapshotModeActive = isSnapshotMode;
+
         // 0. Crash reports go to %APPDATA%\DSDMixer\crashes
         installCrashReporter();
 
@@ -25,21 +25,33 @@ namespace dsd
         // 2. Create Audio Engine
         audioEngine = std::make_unique<AudioEngine>();
 
-        // 2b. Restore scene memory saved by the previous run
-        SceneManager::getInstance().loadFromFile(SceneManager::getDefaultFile());
+        // 2b. Restore scene memory saved by the previous run (skipped in snapshot mode for determinism)
+        if (!isSnapshotMode)
+            SceneManager::getInstance().loadFromFile(SceneManager::getDefaultFile());
 
-        // 3. Create and initialise Audio Device Manager (WASAPI default)
+        // 3. Create and initialise Audio Device Manager (deterministic reference device in snapshot mode)
         deviceManager = std::make_unique<AudioDeviceManager>();
-        deviceManager->initialize(2, 2);
+        if (isSnapshotMode)
+        {
+            deviceManager->initializeForSnapshot();
+        }
+        else
+        {
+            const auto savedDeviceXml = settings.getAudioDeviceSetupXml();
+            deviceManager->initialize(2, 2, savedDeviceXml.get());
+            deviceManager->getJuceManager().addChangeListener(this);
 
-        // 4. Initialize Multi-Device Manager for Windows Audio streams
-        MultiDeviceManager::getInstance().initialize(deviceManager->getJuceManager());
+            // 4. Initialize Multi-Device Manager for Windows Audio streams
+            MultiDeviceManager::getInstance().initialize(deviceManager->getJuceManager());
+        }
 
-        // 5. Auto-scan VST3 plugins in the background
-        PluginManager::getInstance().startBackgroundAutoScan();
+        // 5. Auto-scan VST3 plugins in the background (skipped in snapshot mode to avoid scan status races)
+        if (!isSnapshotMode)
+            PluginManager::getInstance().startBackgroundAutoScan();
 
         // 6. Register audio engine as the real-time device callback
-        deviceManager->addAudioCallback(audioEngine.get());
+        if (!isSnapshotMode)
+            deviceManager->addAudioCallback(audioEngine.get());
 
         // 7. Create and start DSD Control Server for remote control surfaces (Samsung A9)
         const int serverPort = settings.getRemoteServerPort();
@@ -72,66 +84,28 @@ namespace dsd
             });
         }
 
-        // Developer snapshot mode: `--snapshot=<folder>` renders the main view and
-        // the tool dialogs to PNG files in <folder> (default: working directory)
-        // and quits. Normal launches write nothing.
-        if (commandLine.contains("--snapshot"))
+        // Developer snapshot mode: `--snapshot=<folder>` renders the full UI gallery
+        // (relative or absolute path) and quits. Normal launches write nothing.
+        if (isSnapshotMode)
         {
-            juce::File outDir = juce::File::getCurrentWorkingDirectory();
-            const auto arg = commandLine.fromFirstOccurrenceOf("--snapshot=", false, false).upToFirstOccurrenceOf(" ", false, false).unquoted();
-            if (arg.isNotEmpty())
-                outDir = juce::File::getCurrentWorkingDirectory().getChildFile(arg);
-            outDir.createDirectory();
-
-            auto writePng = [&outDir](const juce::Image& img, const juce::String& name)
-            {
-                auto file = outDir.getChildFile(name);
-                file.deleteFile();
-                juce::FileOutputStream stream(file);
-                if (stream.openedOk())
-                {
-                    juce::PNGImageFormat png;
-                    png.writeImageToStream(img, stream);
-                }
-            };
-
-            if (mainWindow != nullptr)
+            bool ok = false;
+            if (mainWindow != nullptr && systemTray != nullptr)
             {
                 if (auto* mainView = dynamic_cast<MainView*>(mainWindow->getContentComponent()))
                 {
-                    mainView->updateAllUI();
-                    if (auto* firstStrip = mainView->getFirstChannelStrip())
-                        writePng(firstStrip->createComponentSnapshot(firstStrip->getLocalBounds()), "channel_strip_snapshot.png");
-                    writePng(mainView->createComponentSnapshot(mainView->getLocalBounds()), "dsd_mixer_snapshot.png");
+                    ok = SnapshotGallery::renderAll(
+                        snapshotOutDir,
+                        *mainView,
+                        mainView->getTopBar(),
+                        *systemTray,
+                        *deviceManager,
+                        *audioEngine,
+                        controlServer.get());
                 }
             }
 
-            if (controlServer != nullptr)
-            {
-                ControlServerDialog serverDlg(*controlServer);
-                writePng(serverDlg.createComponentSnapshot(serverDlg.getLocalBounds()), "control_server_snapshot.png");
-            }
-
-            {
-                PerformanceMonitorDialog dlg(*audioEngine);
-                writePng(dlg.createComponentSnapshot(dlg.getLocalBounds()), "performance_monitor_snapshot.png");
-            }
-            {
-                RoutingMatrixDialog dlg(audioEngine->getRoutingEngine(), audioEngine->getChannelManager(), audioEngine->getOutputManager());
-                writePng(dlg.createComponentSnapshot(dlg.getLocalBounds()), "routing_matrix_snapshot.png");
-            }
-            {
-                ScenesDialog dlg(*audioEngine);
-                writePng(dlg.createComponentSnapshot(dlg.getLocalBounds()), "scenes_snapshot.png");
-            }
-            {
-                AutoDuckDialog dlg(*audioEngine);
-                writePng(dlg.createComponentSnapshot(dlg.getLocalBounds()), "auto_duck_snapshot.png");
-            }
-            {
-                LoudnessDialog dlg(*audioEngine);
-                writePng(dlg.createComponentSnapshot(dlg.getLocalBounds()), "loudness_snapshot.png");
-            }
+            if (!ok)
+                setApplicationReturnValue(1);
 
             juce::JUCEApplication::getInstance()->systemRequestedQuit();
             return;
@@ -150,9 +124,16 @@ namespace dsd
 
         MultiDeviceManager::getInstance().shutdown();
 
-        if (deviceManager != nullptr && audioEngine != nullptr)
+        if (deviceManager != nullptr)
         {
-            deviceManager->removeAudioCallback(audioEngine.get());
+            deviceManager->getJuceManager().removeChangeListener(this);
+            if (!snapshotModeActive)
+            {
+                if (auto deviceXml = deviceManager->createStateXml())
+                    AppSettings::getInstance().setAudioDeviceSetupXml(*deviceXml);
+            }
+            if (audioEngine != nullptr)
+                deviceManager->removeAudioCallback(audioEngine.get());
         }
 
         mainWindow.reset();
@@ -161,6 +142,15 @@ namespace dsd
 
         // Release JUCE objects held by static singletons while JUCE is still alive.
         AppSettings::getInstance().shutdown();
+    }
+
+    void DSDApplication::changeListenerCallback(juce::ChangeBroadcaster* source)
+    {
+        if (!snapshotModeActive && deviceManager != nullptr && source == &deviceManager->getJuceManager())
+        {
+            if (auto deviceXml = deviceManager->createStateXml())
+                AppSettings::getInstance().setAudioDeviceSetupXml(*deviceXml);
+        }
     }
 
     void DSDApplication::systemRequestedQuit()

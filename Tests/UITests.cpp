@@ -1,0 +1,409 @@
+#include "TestCheck.h"
+#include "Audio/AudioDeviceManager.h"
+#include "Audio/AudioEngine.h"
+#include "Channel/AudioChannel.h"
+#include "DSP/GainProcessor.h"
+#include "Session/AppSettings.h"
+#include "UI/ChannelStrip.h"
+#include "UI/DSDKnob.h"
+#include "UI/FaderComponent.h"
+#include "UI/MainView.h"
+#include "UI/MainWindow.h"
+#include "UI/PerformanceMonitorDialog.h"
+#include "UI/WindowBounds.h"
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <cmath>
+#include <iostream>
+
+static juce::MouseEvent makeWheelMouseEvent(juce::Component& target, juce::ModifierKeys mods)
+{
+    static juce::int64 nextTimeMs = 10000;
+    const juce::Time t(++nextTimeMs);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const juce::Point<float> pt(10.0f, 10.0f);
+    return juce::MouseEvent(source, pt, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            &target, &target, t, pt, t, 0, false);
+}
+
+static void testMouseWheelHandling()
+{
+    std::cout << "[TEST] M0-05 Fader/knob wheel requires Ctrl; channel viewport scrolls on Shift or scrollbar..." << std::endl;
+
+    juce::MouseWheelDetails wheelUp{};
+    wheelUp.deltaY = 0.5f;
+    juce::MouseWheelDetails wheelDown{};
+    wheelDown.deltaY = -0.5f;
+
+    // 1. Standalone FaderComponent & DSDKnob ignore wheel without Ctrl, respond with Ctrl
+    {
+        dsd::FaderComponent fader("TestFader");
+        fader.setSize(40, 200);
+        fader.setValue(0.0f, juce::dontSendNotification);
+
+        fader.getSlider().mouseWheelMove(makeWheelMouseEvent(fader.getSlider(), juce::ModifierKeys()), wheelUp);
+        CHECK(std::abs(fader.getValue() - 0.0f) < 0.001f);
+
+        fader.getSlider().mouseWheelMove(makeWheelMouseEvent(fader.getSlider(), juce::ModifierKeys::ctrlModifier), wheelUp);
+        CHECK(fader.getValue() > 0.05f);
+
+        dsd::DSDKnob gain("GAIN", dsd::KnobStyle::GainKnob, -60.0, 24.0, 0.0);
+        gain.setSize(60, 60);
+        gain.mouseWheelMove(makeWheelMouseEvent(gain, juce::ModifierKeys()), wheelUp);
+        CHECK(std::abs(gain.getValue() - 0.0) < 0.001);
+
+        gain.mouseWheelMove(makeWheelMouseEvent(gain, juce::ModifierKeys::ctrlModifier), wheelUp);
+        CHECK(gain.getValue() > 0.1);
+    }
+
+    // 2. MainView channel area: plain wheel over strip does nothing; Shift+wheel or wheel over scrollbar scrolls horizontally
+    {
+        dsd::AudioDeviceManager devMgr;
+        dsd::AudioEngine engine;
+        dsd::MainView mainView(devMgr, engine, nullptr);
+        mainView.setSize(1280, 720);
+
+        auto* strip0 = mainView.getFirstChannelStrip();
+        CHECK(strip0 != nullptr);
+        if (strip0 != nullptr)
+        {
+            auto& viewport = mainView.getChannelsViewport();
+            auto& fader = strip0->getFader();
+            auto& faderSlider = fader.getSlider();
+            auto& gainKnob = strip0->getGainKnob();
+
+            CHECK(viewport.getHorizontalScrollBar().isVisible());
+            CHECK(viewport.getViewPositionX() == 0);
+
+            // Plain wheel over fader and knob: neither moves value nor scrolls viewport
+            faderSlider.mouseWheelMove(makeWheelMouseEvent(faderSlider, juce::ModifierKeys()), wheelDown);
+            CHECK(std::abs(fader.getValue() - 0.0f) < 0.001f);
+            CHECK(viewport.getViewPositionX() == 0);
+
+            gainKnob.mouseWheelMove(makeWheelMouseEvent(gainKnob, juce::ModifierKeys()), wheelDown);
+            CHECK(std::abs(gainKnob.getValue() - 0.0) < 0.001);
+            CHECK(viewport.getViewPositionX() == 0);
+
+            // Shift + wheel over fader: fader stays unchanged, viewport scrolls right
+            faderSlider.mouseWheelMove(makeWheelMouseEvent(faderSlider, juce::ModifierKeys::shiftModifier), wheelDown);
+            CHECK(std::abs(fader.getValue() - 0.0f) < 0.001f);
+            CHECK(viewport.getViewPositionX() > 0);
+
+            // Wheel directly over horizontal scrollbar (no modifiers): scrolls horizontally
+            viewport.setViewPosition(0, 0);
+            CHECK(viewport.getViewPositionX() == 0);
+            auto& hbar = viewport.getHorizontalScrollBar();
+            hbar.mouseWheelMove(makeWheelMouseEvent(hbar, juce::ModifierKeys()), wheelDown);
+            CHECK(hbar.getCurrentRangeStart() > 0.0);
+            CHECK(viewport.getViewPositionX() > 0);
+
+            // Ctrl + wheel over fader: adjusts fader without scrolling viewport
+            const int viewXBeforeCtrl = viewport.getViewPositionX();
+            faderSlider.mouseWheelMove(makeWheelMouseEvent(faderSlider, juce::ModifierKeys::ctrlModifier), wheelUp);
+            CHECK(fader.getValue() > 0.05f);
+            CHECK(viewport.getViewPositionX() == viewXBeforeCtrl);
+        }
+    }
+
+    std::cout << "[PASS] M0-05 Slider/knob wheel and viewport horizontal scroll handling passed." << std::endl;
+}
+
+static void testDialogWorkAreaClamping()
+{
+    std::cout << "[TEST] M0-06 Dialog bounds clamping for maximized main window at 1.0 and 2.0 scale..." << std::endl;
+
+    struct ScaleCase
+    {
+        float scale;
+        juce::Rectangle<int> workArea;
+    };
+
+    const ScaleCase cases[] = {
+        { 1.0f, juce::Rectangle<int>(0, 0, 1920, 1032) },      // 1920x1080 @ 1.0 minus taskbar
+        { 2.0f, juce::Rectangle<int>(0, 0, 960, 516) },        // 1920x1080 @ 2.0 minus taskbar
+        { 2.0f, juce::Rectangle<int>(1920, 0, 640, 376) },     // Secondary 200% monitor work area
+    };
+
+    const juce::Point<int> dialogSizes[] = {
+        { 520, 440 }, // Audio Device
+        { 820, 620 }, // Routing Matrix
+        { 780, 480 }, // Stage Meters
+        { 580, 620 }, // Remote Control Server
+        { 580, 480 }, // Plugin Rack
+    };
+
+    const juce::BorderSize<int> nativeFrame(32, 8, 8, 8);
+
+    for (const auto& sc : cases)
+    {
+        // Simulated TopBar anchor at very top of maximized MainWindow (what used to push title bars above workArea)
+        const auto mainMaximized = sc.workArea;
+        for (const auto& dlgSize : dialogSizes)
+        {
+            const auto res = dsd::WindowBounds::computeClampedBounds(mainMaximized, sc.workArea, dlgSize, nativeFrame);
+            CHECK(res.outerBounds.getX() >= sc.workArea.getX());
+            CHECK(res.outerBounds.getY() >= sc.workArea.getY());
+            CHECK(res.outerBounds.getRight() <= sc.workArea.getRight());
+            CHECK(res.outerBounds.getBottom() <= sc.workArea.getBottom());
+            // Title bar region [outer.y .. client.y) must be fully inside workArea
+            CHECK(res.clientBounds.getY() - nativeFrame.getTop() >= sc.workArea.getY());
+            CHECK(res.clientBounds.getWidth() >= 1 && res.clientBounds.getHeight() >= 1);
+        }
+    }
+
+    // Live Win32 DialogWindow + maximized MainWindow verification on this host
+    {
+        dsd::AudioDeviceManager devMgr;
+        dsd::AudioEngine engine;
+        dsd::MainWindow mainWin("DSD Mixer Test", devMgr, engine, nullptr);
+        mainWin.setFullScreen(false);
+        const auto* disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        CHECK(disp != nullptr);
+        if (disp != nullptr)
+        {
+            const auto workArea = disp->userArea;
+            mainWin.setBounds(workArea);
+
+            auto content = std::make_unique<juce::Component>();
+            content->setSize(580, 620);
+
+            juce::DialogWindow::LaunchOptions opts;
+            opts.content.setOwned(content.release());
+            opts.dialogTitle = "Test Clamped Dialog";
+            opts.componentToCentreAround = &mainWin;
+            opts.dialogBackgroundColour = juce::Colours::black;
+            opts.escapeKeyTriggersCloseButton = true;
+            opts.useNativeTitleBar = true;
+            opts.resizable = false;
+
+            std::unique_ptr<juce::DialogWindow> dlg(dsd::WindowBounds::launchClampedDialog(opts, &mainWin));
+            CHECK(dlg != nullptr);
+            if (dlg != nullptr)
+            {
+                juce::BorderSize<int> frame(32, 8, 8, 8);
+                if (auto* peer = dlg->getPeer())
+                    frame = peer->getFrameSize();
+                const auto outer = frame.addedTo(dlg->getScreenBounds());
+                CHECK(outer.getY() >= workArea.getY());
+                CHECK(outer.getX() >= workArea.getX());
+                CHECK(outer.getRight() <= workArea.getRight());
+                CHECK(outer.getBottom() <= workArea.getBottom());
+                dlg->exitModalState(0);
+                dlg->setVisible(false);
+            }
+        }
+    }
+
+    std::cout << "[PASS] M0-06 Dialog work-area clamping verified at 1.0 and 2.0 scale." << std::endl;
+}
+
+static void testSineSourceFromStripMenu()
+{
+    std::cout << "[TEST] M0-04 Sine Wave (1 kHz) generator from ChannelStrip menu..." << std::endl;
+
+    dsd::AudioChannel channel(1, "CH 01");
+    channel.prepare(48000.0, 128);
+
+    juce::AudioDeviceManager devMgr;
+    dsd::ChannelStrip strip(channel, devMgr);
+    strip.selectInputSourceById(50); // "Sine Wave (1 kHz)"
+
+    juce::AudioBuffer<float> silentDeviceInput(2, 128);
+    silentDeviceInput.clear();
+
+    for (int block = 0; block < 4; ++block)
+        channel.processBlock(silentDeviceInput, 128);
+
+    const float peakL = channel.getMeterInput().peakL.load(std::memory_order_relaxed);
+    const float peakR = channel.getMeterInput().peakR.load(std::memory_order_relaxed);
+    const float dbL = dsd::GainProcessor::linearToDb(peakL);
+    const float dbR = dsd::GainProcessor::linearToDb(peakR);
+
+    CHECK(peakL > 0.0f);
+    CHECK(std::abs(dbL - (-12.0f)) <= 0.1f);
+    CHECK(std::abs(dbR - (-12.0f)) <= 0.1f);
+
+    std::cout << "  Pre-gain meter: L=" << dbL << " dBFS, R=" << dbR << " dBFS" << std::endl;
+    std::cout << "[PASS] M0-04 Sine Wave generator enabled and measured at -12 dBFS +/- 0.1 dB." << std::endl;
+}
+
+static void testPerformanceMonitorCaptureLabelRefresh()
+{
+    std::cout << "[TEST] M0-07 Performance Monitor capture-path label refreshes on every source change..." << std::endl;
+
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128, 2);
+
+    dsd::AudioDeviceManager devMgr;
+    auto* ch0 = engine.getChannelManager().getChannel(0);
+    auto* ch1 = engine.getChannelManager().getChannel(1);
+    CHECK(ch0 != nullptr);
+    CHECK(ch1 != nullptr);
+
+    dsd::ChannelStrip strip0(*ch0, devMgr.getJuceManager());
+    strip0.setSize(120, 620);
+
+    dsd::PerformanceMonitorDialog perfDlg(engine);
+    perfDlg.setSize(640, 900);
+
+    auto pumpTimers = [&perfDlg]()
+    {
+        perfDlg.timerCallback();
+    };
+
+    // 0. Clean state (None)
+    const juce::String noneText = perfDlg.getSourceInfoText();
+    CHECK(noneText.contains("None"));
+    CHECK(!noneText.contains("Sine"));
+    CHECK(!noneText.contains("Pink Noise"));
+    CHECK(!noneText.contains("Direct Hardware"));
+
+    // 1. Switch to Sine Wave (1 kHz)
+    strip0.selectInputSourceById(50);
+    pumpTimers();
+    const juce::String sineText = perfDlg.getSourceInfoText();
+    CHECK(sineText != noneText);
+    CHECK(sineText.contains("CH 01"));
+    CHECK(sineText.contains("Sine"));
+    CHECK(sineText.contains("1 kHz"));
+    CHECK(!sineText.contains("Pink Noise"));
+    CHECK(perfDlg.getPathBreakdown1Text().contains("Internal Generator"));
+
+    // 2. Switch to Pink Noise
+    strip0.selectInputSourceById(51);
+    pumpTimers();
+    const juce::String noiseText = perfDlg.getSourceInfoText();
+    CHECK(noiseText != sineText);
+    CHECK(noiseText.contains("CH 01"));
+    CHECK(noiseText.contains("Pink Noise"));
+    CHECK(!noiseText.contains("Sine"));
+    CHECK(perfDlg.getPathBreakdown1Text().contains("Internal Generator"));
+
+    // 3. Switch to direct hardware device input
+    strip0.selectInputSourceById(10);
+    pumpTimers();
+    const juce::String hwText = perfDlg.getSourceInfoText();
+    CHECK(hwText != noiseText);
+    CHECK(hwText.contains("CH 01"));
+    CHECK(hwText.contains("Direct Hardware"));
+    CHECK(hwText.contains("Primary In 1"));
+    CHECK(!hwText.contains("Pink Noise"));
+    CHECK(perfDlg.getPathBreakdown1Text().contains("Direct Hardware"));
+
+    // 4. Switch to secondary channel summary and back to None
+    ch1->setInputDeviceName("Pink Noise");
+    ch1->setInputSource(std::make_unique<dsd::NoiseInputSource>());
+    pumpTimers();
+    const juce::String multiText = perfDlg.getSourceInfoText();
+    CHECK(multiText.contains("2 active"));
+    CHECK(multiText.contains("CH 01"));
+    CHECK(multiText.contains("CH 02"));
+    CHECK(multiText.contains("Pink Noise"));
+
+    ch1->setInputDeviceName("None");
+    ch1->setInputSource(std::make_unique<dsd::NullInputSource>());
+    strip0.selectInputSourceById(1);
+    pumpTimers();
+    const juce::String resetText = perfDlg.getSourceInfoText();
+    CHECK(resetText.contains("None"));
+    CHECK(!resetText.contains("Direct Hardware"));
+
+    std::cout << "[PASS] M0-07 Performance Monitor capture-path labels track Sine -> Pink Noise -> device input -> None." << std::endl;
+}
+
+static void testDefaultBlockSizeOnWasapiAndSettingsPersistence()
+{
+    std::cout << "[TEST] M0-08 WASAPI default block size (128 or smallest >= 128) & AppSettings persistence..." << std::endl;
+
+    auto& settings = dsd::AppSettings::getInstance();
+    const auto priorSavedXml = settings.getAudioDeviceSetupXml();
+    settings.clearAudioDeviceSetupXml();
+
+    // 1. Fresh install on WASAPI GUI runtime
+    dsd::AudioDeviceManager freshMgr;
+    CHECK(freshMgr.initialize(2, 2, nullptr));
+    auto* cur = freshMgr.getJuceManager().getCurrentAudioDevice();
+    CHECK(cur != nullptr);
+    const auto avail = cur->getAvailableBufferSizes();
+    const int expectedFresh = dsd::AudioDeviceManager::selectPreferredDefaultBufferSize(avail, dsd::DEFAULT_BUFFER_SIZE);
+    CHECK(freshMgr.getCurrentBufferSize() == expectedFresh);
+    CHECK(expectedFresh >= 128 || !avail.contains(128));
+    std::cout << "  WASAPI default device: " << cur->getName().toStdString()
+              << ", bufferSize=" << expectedFresh << " smp" << std::endl;
+
+    // 2. Existing settings in AppSettings are kept verbatim
+    int altSize = expectedFresh;
+    for (int sz : avail)
+    {
+        if (sz != expectedFresh && sz >= 256)
+        {
+            altSize = sz;
+            break;
+        }
+    }
+    if (altSize != expectedFresh)
+    {
+        auto customSetup = freshMgr.getJuceManager().getAudioDeviceSetup();
+        customSetup.bufferSize = altSize;
+        CHECK(freshMgr.getJuceManager().setAudioDeviceSetup(customSetup, true).isEmpty());
+        auto stateXml = freshMgr.createStateXml();
+        CHECK(stateXml != nullptr);
+
+        settings.setAudioDeviceSetupXml(*stateXml);
+        auto loadedXml = settings.getAudioDeviceSetupXml();
+        CHECK(loadedXml != nullptr);
+
+        dsd::AudioDeviceManager existingMgr;
+        CHECK(existingMgr.initialize(2, 2, loadedXml.get()));
+        CHECK(existingMgr.getCurrentBufferSize() == altSize);
+        std::cout << "  Preserved existing saved bufferSize=" << existingMgr.getCurrentBufferSize() << " smp" << std::endl;
+    }
+
+    if (priorSavedXml != nullptr)
+        settings.setAudioDeviceSetupXml(*priorSavedXml);
+    else
+        settings.clearAudioDeviceSetupXml();
+
+    std::cout << "[PASS] M0-08 WASAPI default block size and AppSettings persistence passed." << std::endl;
+}
+
+static void testDeterministicSnapshotDeviceState()
+{
+    std::cout << "[TEST] M0-03 Deterministic snapshot device state independent of Windows audio hardware..." << std::endl;
+
+    dsd::AudioDeviceManager snapMgr;
+    CHECK(snapMgr.initializeForSnapshot());
+    auto* dev = snapMgr.getJuceManager().getCurrentAudioDevice();
+    CHECK(dev != nullptr);
+    CHECK(dev->getTypeName() == "Reference Audio");
+    CHECK(dev->getName() == "Reference Output (Ch 1-2)");
+    CHECK(snapMgr.getCurrentSampleRate() == 48000.0);
+    CHECK(snapMgr.getCurrentBufferSize() == 128);
+    CHECK(snapMgr.getJuceManager().getAvailableDeviceTypes().size() == 1);
+
+    std::cout << "[PASS] M0-03 Snapshot device state fixed at Reference Audio, 48000 Hz, 128 smp." << std::endl;
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juceGui;
+
+    std::cout << "=================================================" << std::endl;
+    std::cout << " DSD Mixer - UI Component & Interaction Tests    " << std::endl;
+    std::cout << "=================================================" << std::endl;
+
+    testSineSourceFromStripMenu();
+    testMouseWheelHandling();
+    testDialogWorkAreaClamping();
+    testPerformanceMonitorCaptureLabelRefresh();
+    testDefaultBlockSizeOnWasapiAndSettingsPersistence();
+    testDeterministicSnapshotDeviceState();
+
+    dsd::AppSettings::getInstance().shutdown();
+
+    std::cout << "=================================================" << std::endl;
+    std::cout << " UI Tests Finished                               " << std::endl;
+    std::cout << "=================================================" << std::endl;
+
+    return dsd_test::exitCode();
+}

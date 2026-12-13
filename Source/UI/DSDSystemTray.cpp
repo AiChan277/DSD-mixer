@@ -30,7 +30,7 @@ namespace dsd
         }
     }
 
-    void DSDSystemTray::showContextMenu()
+    juce::PopupMenu DSDSystemTray::buildContextMenu() const
     {
         juce::PopupMenu menu;
 
@@ -69,6 +69,12 @@ namespace dsd
         menu.addSeparator();
         menu.addItem(99, "Exit DSD Mixer");
 
+        return menu;
+    }
+
+    void DSDSystemTray::showContextMenu()
+    {
+        auto menu = buildContextMenu();
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
             [this](int result)
             {

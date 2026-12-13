@@ -30,8 +30,20 @@ namespace dsd
         void paint(juce::Graphics& g) override;
 
         ChannelStrip* getFirstChannelStrip() { return channelStrips.empty() ? nullptr : channelStrips[0].get(); }
+        TopBar& getTopBar() noexcept { return topBar; }
+        juce::Viewport& getChannelsViewport() noexcept { return channelsViewport; }
 
     private:
+        class ChannelViewport final : public juce::Viewport
+        {
+        public:
+            ChannelViewport();
+            void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+        protected:
+            juce::ScrollBar* createScrollBarComponent(bool isVertical) override;
+        };
+
         AudioDeviceManager& deviceManagerRef;
         AudioEngine& audioEngineRef;
         control::ControlServer* controlServerRef { nullptr };
@@ -42,7 +54,7 @@ namespace dsd
         std::vector<std::unique_ptr<ChannelStrip>> channelStrips;
         OutputBayPanel outputBayPanel;
 
-        juce::Viewport channelsViewport;
+        ChannelViewport channelsViewport;
         juce::Component channelsContainer;
     };
 } // namespace dsd

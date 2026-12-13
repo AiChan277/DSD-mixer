@@ -20,6 +20,7 @@ namespace dsd
 
         void mouseDoubleClick(const juce::MouseEvent& e) override;
         void mouseDown(const juce::MouseEvent& e) override;
+        juce::PopupMenu buildContextMenu() const;
 
     private:
         void showContextMenu();

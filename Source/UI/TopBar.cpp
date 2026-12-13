@@ -1,5 +1,6 @@
 #include "UI/TopBar.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/WindowBounds.h"
 #include "UI/RoutingMatrixDialog.h"
 #include "UI/PerformanceMonitorDialog.h"
 #include "UI/StageInspectorDialog.h"
@@ -111,7 +112,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = false;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openRoutingMatrixDialog()
@@ -129,7 +130,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = true;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openPerformanceDialog()
@@ -145,15 +146,21 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = true;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
-    void TopBar::showToolsMenu()
+    juce::PopupMenu TopBar::buildToolsMenu() const
     {
         juce::PopupMenu menu;
         menu.addItem(1, "Scenes...");
         menu.addItem(2, "Auto-Ducking...");
         menu.addItem(3, "Output Loudness & Limiters...");
+        return menu;
+    }
+
+    void TopBar::showToolsMenu()
+    {
+        auto menu = buildToolsMenu();
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&toolsBtn),
             [this](int result)
             {
@@ -176,7 +183,7 @@ namespace dsd
         opts.escapeKeyTriggersCloseButton = true;
         opts.useNativeTitleBar = true;
         opts.resizable = true;
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openStageInspectorDialog()
@@ -196,7 +203,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = true;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::openControlServerDialog()
@@ -215,7 +222,7 @@ namespace dsd
         opts.useNativeTitleBar = true;
         opts.resizable = false;
 
-        opts.launchAsync();
+        WindowBounds::launchClampedDialog(opts, this);
     }
 
     void TopBar::onSaveSessionClicked()

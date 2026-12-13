@@ -30,6 +30,10 @@ namespace dsd
         void updateMeterFromAudio();
         void refreshDeviceList();
         void updateUIFromChannel();
+        void selectInputSourceById(int itemId);
+        FaderComponent& getFader() noexcept { return fader; }
+        DSDKnob& getGainKnob() noexcept { return gainKnob; }
+        DSDKnob& getPanKnob() noexcept { return panKnob; }
         void resized() override;
         void paint(juce::Graphics& g) override;
 

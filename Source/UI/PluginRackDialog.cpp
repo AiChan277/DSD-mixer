@@ -1,6 +1,7 @@
 #include "UI/PluginRackDialog.h"
 #include "Plugin/BuiltInPlugins.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/WindowBounds.h"
 #include "Plugin/PluginManager.h"
 #include <map>
 
@@ -583,15 +584,16 @@ namespace dsd
     // =========================================================================
     // PluginRackWindow Implementation
     // =========================================================================
-    PluginRackWindow::PluginRackWindow(const juce::String& title, AudioChannel& channel)
+    PluginRackWindow::PluginRackWindow(const juce::String& title, AudioChannel& channel, juce::Component* anchor)
         : DocumentWindow(title, juce::Colour(0xff121418), DocumentWindow::closeButton, true)
     {
         setUsingNativeTitleBar(true);
         setContentOwned(new PluginRackDialog(channel), true);
         setResizable(true, false);
-        centreWithSize(580, 480);
+        setSize(580, 480);
         toFront(true);
         setVisible(true);
+        WindowBounds::clampWindowToAnchorMonitor(*this, anchor, 580, 480);
     }
 
     void PluginRackWindow::closeButtonPressed()

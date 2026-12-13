@@ -20,6 +20,7 @@ namespace dsd
         std::function<void()> onSessionLoaded;
 
         void updateStats();
+        juce::PopupMenu buildToolsMenu() const;
 
         void resized() override;
         void paint(juce::Graphics& g) override;

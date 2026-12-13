@@ -189,6 +189,7 @@ bar and sent to remote clients (SPEC_CONTROL_PROTOCOLS section 4.6).
 | Session `.dsd` | JSON, `"schema": 2`, graph + parameter values + presets | v1.2 sessions load through `SessionMigrator` (COMPATIBILITY section 5) |
 | `%APPDATA%\DSDMixer\scenes.json` | becomes presets inside the session plus a global preset library | migrated on first start; the original kept as `scenes.v1.json` |
 | `%APPDATA%\DSDMixer\RoutingPresets\*.dsdroute` | imported as routing-only presets | kept read-only |
+| `%APPDATA%\DSDMixer\DSDMixer.settings` | JUCE XML properties (`startRemoteServerAuto`, `remoteServerPort`, `minimizeToTray`, `captureLatencyMode`, explicit `audioDeviceSetup` XML) | read as-is (COMPATIBILITY section 5); explicit `audioDeviceSetup` is persisted when changed in Audio Device Setup or on clean exit; when `audioDeviceSetup` is absent (fresh install or v1.2 settings without it), device setup is not locked in settings and defaults to 128 samples if supported else the smallest supported size >= 128 (section 9.3) |
 | Autosave | `%APPDATA%\DSDMixer\autosave\` every 30 s and on exit | restore offered after a crash |
 
 ## 11. Test strategy

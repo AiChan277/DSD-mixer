@@ -240,6 +240,11 @@ namespace dsd
         padBtn.setToggled(channelRef.getPadEnabled(), false);
     }
 
+    void ChannelStrip::selectInputSourceById(int itemId)
+    {
+        inputDeviceSelector.setSelectedId(itemId, juce::sendNotificationSync);
+    }
+
     // =========================================================================
     // Device selection
     // =========================================================================
@@ -278,7 +283,9 @@ namespace dsd
         {
             channelRef.setInputChannelIndex(0);
             channelRef.setInputDeviceName("Sine Wave (1 kHz)");
-            channelRef.setInputSource(std::make_unique<SineInputSource>(1000.0f));
+            auto sine = std::make_unique<SineInputSource>(1000.0f);
+            sine->setEnabled(true);
+            channelRef.setInputSource(std::move(sine));
         }
         else if (id == 51)
         {
@@ -431,7 +438,8 @@ namespace dsd
         }
         activeRackWindow = new PluginRackWindow(
             "DSD Mixer - " + channelNameLabel.getText() + " VST3 Rack",
-            channelRef);
+            channelRef,
+            getTopLevelComponent());
     }
 
     // =========================================================================

@@ -240,8 +240,17 @@ void DSDKnob::mouseDoubleClick(const juce::MouseEvent& /*e*/)
     setValue(defaultValue, true);
 }
 
-void DSDKnob::mouseWheelMove(const juce::MouseEvent& /*e*/, const juce::MouseWheelDetails& w)
+void DSDKnob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    if (!e.mods.isCtrlDown())
+    {
+        juce::Component::mouseWheelMove(e, w);
+        return;
+    }
+
+    if (juce::approximatelyEqual(w.deltaY, 0.0f))
+        return;
+
     double norm = getNormalisedValue();
     norm += 0.02 * static_cast<double>(w.deltaY > 0.0f ? 1.0 : -1.0);
     setNormalisedValue(norm, true);

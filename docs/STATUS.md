@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document ID | DSDM-STATUS |
-| Updated | 2026-12-12 |
+| Updated | 2026-12-13 |
 | Owner | Rachel (AiChan277) |
 | Status | Single source of progress (AGENTS R-15) |
 
@@ -11,7 +11,7 @@
 
 | Milestone | State | Report |
 |---|---|---|
-| M0 Housekeeping and quick fixes | not started | |
+| M0 Housekeeping and quick fixes | waiting for baseline approval (M0-03 unticked pending PR review) | [M0-report.md](phases/M0-report.md) |
 | M1 Defect fixes | not started | |
 | M2 Engine graph and parameter store | not started | |
 | M3 Preset Switcher and network control | not started | |
@@ -40,7 +40,7 @@ The agent continues with the default until the owner answers, except where the i
 | D-4 | Default sizes 32 channels, 4 groups, 8 aux, 4 VCA, 8 matrix/outputs? | yes | nothing |
 | D-5 | Which of M8 (VBAN, automix, NDI, AES67/NMOS, IS-12/AES70/Ember+)? | VBAN and automix first, the rest deferred | M8 |
 | D-6 | VM or test machine and WDK for driver work; EV certificate and Partner Center account for release | none | M9 |
-| D-7 | Approve the cleanup list of M0-01 | none | M0-01 only |
+| D-7 | Approve M0-01 cleanup list in `docs/phases/M0-cleanup-list.md` | Approved 2026-12-13 (Option A modified: move 3 reference PNGs to `tools/snapshots/legacy/`, delete 106 files + `docs.zip` + `.github/modernize/`, remove `.claude` worktree and `claude/mixer-console-analysis-541c9b` branch, keep `.claude/` + `.opencode/` + `opencode.jsonc` in `.gitignore`) | resolved |
 | D-8 | Small markers on the channel strip (recall-safe, modified) via a new ADR? | no; shown in panels | nothing |
 | D-9 | Documentation language | English for normative docs; Indonesian summaries for the owner | nothing |
 | D-10 | UI framework after the M5-02 spike: vizia or the egui fallback | vizia (owner: "vizia boleh dicoba", 2026-12-12) unless the spike misses its criteria | M5-03 onward |
