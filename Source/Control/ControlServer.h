@@ -17,6 +17,7 @@
 #include "Control/StateObserver.h"
 #include "Control/ClientManager.h"
 #include "Control/WebSocketServer.h"
+#include "Control/OscServer.h"
 #include <memory>
 
 namespace dsd
@@ -59,6 +60,8 @@ namespace dsd::control
         StateObserver& getStateObserver() noexcept { return stateObserver_; }
         CommandDispatcher& getCommandDispatcher() noexcept { return commandDispatcher_; }
         WebSocketServer& getWebSocketServer() noexcept { return webSocketServer_; }
+        OscServer& getOscServer() noexcept { return oscServer_; }
+        const OscServer& getOscServer() const noexcept { return oscServer_; }
 
         // StateObserver::Listener implementation
         void onStateEvents(const std::vector<juce::String>& events) override;
@@ -99,6 +102,7 @@ namespace dsd::control
         StateObserver stateObserver_;
         ClientManager clientManager_;
         WebSocketServer webSocketServer_;
+        OscServer oscServer_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ControlServer)
     };

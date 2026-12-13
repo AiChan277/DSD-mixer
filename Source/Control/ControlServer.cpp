@@ -8,6 +8,7 @@ namespace dsd::control
         , port_(port)
         , commandDispatcher_(engine)
         , stateObserver_(engine, 60)
+        , oscServer_(engine)
     {
         stateObserver_.setSystemTelemetryProvider([this]()
         {
@@ -20,8 +21,14 @@ namespace dsd::control
             dsdcpObj->setProperty("host", juce::String(webSocketServer_.getHost()));
             dsdcpObj->setProperty("port", webSocketServer_.getPort());
 
+            auto oscObj = std::make_unique<juce::DynamicObject>();
+            oscObj->setProperty("running", oscServer_.isRunning());
+            oscObj->setProperty("udpPort", oscServer_.getUdpPort());
+            oscObj->setProperty("tcpPort", oscServer_.getTcpPort());
+
             auto serversObj = std::make_unique<juce::DynamicObject>();
             serversObj->setProperty("dsdcp", juce::var(dsdcpObj.release()));
+            serversObj->setProperty("osc", juce::var(oscObj.release()));
             sysExtra->setProperty("serverStates", juce::var(serversObj.release()));
             return juce::var(sysExtra.release());
         });
@@ -111,6 +118,7 @@ namespace dsd::control
 
     void ControlServer::stop()
     {
+        oscServer_.stop();
         stateObserver_.stop();
         webSocketServer_.stop();
         clientManager_.clear();

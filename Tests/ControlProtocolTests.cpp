@@ -40,11 +40,16 @@
 #include "Control/StateObserver.h"
 #include "Control/ClientManager.h"
 #include "Control/WebSocketServer.h"
+#include "Control/OscCodec.h"
+#include "Control/OscServer.h"
 #include "Control/ControlServer.h"
 #include <ixwebsocket/IXWebSocket.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
+#include <limits>
 
 using namespace dsd;
 using namespace dsd::control;
@@ -2767,6 +2772,207 @@ void testDscpV2EventsAndTelemetryM304()
     std::cout << "[PASS] M3-04 DSDCP v2 topics (param/preset/loudness/meter/system) passed." << std::endl;
 }
 
+void testOscCodecAndServerRoundTripM305()
+{
+    std::cout << "[TEST] M3-05 OSC server (UDP + TCP/SLIP + types i/f/s/T/F/N/d + -inf + bundles + feedback + malformed)..." << std::endl;
+
+    auto engine = makeTestEngine();
+    ControlServer server(*engine, 9197);
+    // CP-4: OSC is off by default on ControlServer startup
+    CHECK(!server.getOscServer().isRunning());
+
+    OscServer& osc = server.getOscServer();
+    CHECK(osc.start(0, 0, "127.0.0.1"));
+    CHECK(osc.isRunning());
+    const int udpPort = osc.getUdpPort();
+    const int tcpPort = osc.getTcpPort();
+    CHECK(udpPort > 0 && tcpPort > 0);
+
+    // Allowlist check (CTRL 5): localhost allowed; arbitrary LAN denied unless allowlisted
+    CHECK(osc.isClientIpAllowed("127.0.0.1"));
+    CHECK(!osc.isClientIpAllowed("192.168.1.50"));
+    osc.setClientAllowlist({"192.168.1.50"});
+    CHECK(osc.isClientIpAllowed("192.168.1.50"));
+    CHECK(!osc.isClientIpAllowed("192.168.1.51"));
+
+    // Setup UDP feedback receiver socket on ephemeral port
+    SOCKET fbRecvSock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(fbRecvSock != INVALID_SOCKET);
+    sockaddr_in fbAddr{};
+    fbAddr.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &fbAddr.sin_addr);
+    fbAddr.sin_port = 0;
+    CHECK(::bind(fbRecvSock, reinterpret_cast<const sockaddr*>(&fbAddr), sizeof(fbAddr)) == 0);
+    int fbLen = sizeof(fbAddr);
+    CHECK(::getsockname(fbRecvSock, reinterpret_cast<sockaddr*>(&fbAddr), &fbLen) == 0);
+    const int fbPort = static_cast<int>(ntohs(fbAddr.sin_port));
+    u_long nonBlocking = 1;
+    ioctlsocket(fbRecvSock, FIONBIO, &nonBlocking);
+
+    osc.setFeedbackEnabled(true);
+    osc.setFeedbackTarget("127.0.0.1", fbPort);
+    osc.setMeterFeedbackEnabled(true);
+
+    // UDP sender socket
+    SOCKET udpClient = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(udpClient != INVALID_SOCKET);
+    sockaddr_in oscUdpDst{};
+    oscUdpDst.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &oscUdpDst.sin_addr);
+    oscUdpDst.sin_port = htons(static_cast<uint16_t>(udpPort));
+
+    auto sendUdpMsg = [&](const OscMessage& m)
+    {
+        std::vector<uint8_t> pkt;
+        CHECK(encodeOscMessage(m, pkt));
+        const int sent = ::sendto(udpClient, reinterpret_cast<const char*>(pkt.data()),
+                                  static_cast<int>(pkt.size()), 0,
+                                  reinterpret_cast<const sockaddr*>(&oscUdpDst), sizeof(oscUdpDst));
+        CHECK(sent == static_cast<int>(pkt.size()));
+    };
+
+    // 1. UDP messages: fader float, fader -inf float, bool T/F, double d, string s
+    {
+        OscMessage m1; m1.address = "/dsd/ch/3/fader"; m1.args.push_back(OscArg::makeFloat(-6.0f));
+        sendUdpMsg(m1);
+
+        OscMessage m2; m2.address = "/dsd/ch/4/fader"; m2.args.push_back(OscArg::makeFloat(-std::numeric_limits<float>::infinity()));
+        sendUdpMsg(m2);
+
+        OscMessage m3; m3.address = "/dsd/ch/1/mute"; m3.args.push_back(OscArg::makeBool(true));
+        sendUdpMsg(m3);
+
+        OscMessage m4; m4.address = "/dsd/ch/2/pan"; m4.args.push_back(OscArg::makeDouble(-0.75));
+        sendUdpMsg(m4);
+
+        OscMessage m5; m5.address = "/dsd/ch/1/name"; m5.args.push_back(OscArg::makeString("HostMic"));
+        sendUdpMsg(m5);
+
+        OscMessage m6; m6.address = "/dsd/preset/recall"; m6.args.push_back(OscArg::makeInt(2));
+        sendUdpMsg(m6);
+
+        OscMessage m7; m7.address = "/dsd/rec/start"; m7.args.push_back(OscArg::makeNil());
+        sendUdpMsg(m7);
+    }
+
+    // 2. TCP + SLIP client (port 9001 behavior): send OSC message + #bundle over SLIP stream
+    SOCKET tcpClient = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(tcpClient != INVALID_SOCKET);
+    sockaddr_in oscTcpDst{};
+    oscTcpDst.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &oscTcpDst.sin_addr);
+    oscTcpDst.sin_port = htons(static_cast<uint16_t>(tcpPort));
+    CHECK(::connect(tcpClient, reinterpret_cast<const sockaddr*>(&oscTcpDst), sizeof(oscTcpDst)) == 0);
+
+    // Send TCP/SLIP /dsd/preset/recall/name s "Radio"
+    {
+        OscMessage mr;
+        mr.address = "/dsd/preset/recall/name";
+        mr.args.push_back(OscArg::makeString("Radio"));
+        std::vector<uint8_t> pkt;
+        CHECK(encodeOscMessage(mr, pkt));
+        const auto slipPkt = slipEncode(pkt.data(), pkt.size());
+        CHECK(::send(tcpClient, reinterpret_cast<const char*>(slipPkt.data()), static_cast<int>(slipPkt.size()), 0)
+              == static_cast<int>(slipPkt.size()));
+    }
+
+    // Send #bundle containing /dsd/ch/5/fader -9.0 and /dsd/out/1/fader -3.0 over TCP/SLIP
+    {
+        OscMessage b1; b1.address = "/dsd/ch/5/fader"; b1.args.push_back(OscArg::makeFloat(-9.0f));
+        OscMessage b2; b2.address = "/dsd/out/1/fader"; b2.args.push_back(OscArg::makeFloat(-3.0f));
+        std::vector<uint8_t> p1, p2;
+        CHECK(encodeOscMessage(b1, p1));
+        CHECK(encodeOscMessage(b2, p2));
+
+        std::vector<uint8_t> bundle;
+        const char hdr[8] = { '#', 'b', 'u', 'n', 'd', 'l', 'e', '\0' };
+        bundle.insert(bundle.end(), hdr, hdr + 8);
+        for (int k = 0; k < 8; ++k) bundle.push_back(0); // timetag = 0
+        auto pushU32 = [&](uint32_t v)
+        {
+            bundle.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+            bundle.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+            bundle.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            bundle.push_back(static_cast<uint8_t>(v & 0xFF));
+        };
+        pushU32(static_cast<uint32_t>(p1.size()));
+        bundle.insert(bundle.end(), p1.begin(), p1.end());
+        pushU32(static_cast<uint32_t>(p2.size()));
+        bundle.insert(bundle.end(), p2.begin(), p2.end());
+
+        const auto slipBnd = slipEncode(bundle.data(), bundle.size());
+        CHECK(::send(tcpClient, reinterpret_cast<const char*>(slipBnd.data()), static_cast<int>(slipBnd.size()), 0)
+              == static_cast<int>(slipBnd.size()));
+    }
+
+    // Wait briefly for UDP + TCP/SLIP I/O thread to process everything
+    for (int i = 0; i < 200; ++i)
+    {
+        if (engine->getOutputManager().getOutput(0)->getFaderDb() < -2.5f
+            && engine->getPresetManager().getActivePresetId() == dsd::PresetManager::kModeRadioId)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    CHECK(std::abs(engine->getChannelManager().getChannel(4)->getFaderDb() - (-9.0f)) < 0.05f);
+    CHECK(std::abs(engine->getOutputManager().getOutput(0)->getFaderDb() - (-3.0f)) < 0.05f);
+    CHECK(engine->getPresetManager().getActivePresetId() == dsd::PresetManager::kModeRadioId);
+    CHECK(engine->getChannelManager().getChannel(0)->getName() == "HostMic");
+    CHECK(std::abs(engine->getChannelManager().getChannel(1)->getPan() - (-0.75f)) < 0.05f);
+    CHECK(std::abs(engine->getChannelManager().getChannel(3)->getFaderDb() - dsd::MIN_FADER_DB) < 0.05f);
+    CHECK(engine->getParamStore().getLastSource(*engine->getParamStore().findIndex("ch.5.fader")) == dsd::ParamWriteSource::Network);
+    CHECK(juce::String(osc.getLastError()).contains("M6-07"));
+
+    // 3. Verify optional feedback + 10 Hz /dsd/meter/<bus> packets arrived on fbRecvSock
+    bool gotParamFb = false, gotMeterFb = false;
+    std::vector<uint8_t> fbRx(4096);
+    for (int i = 0; i < 60 && !(gotParamFb && gotMeterFb); ++i)
+    {
+        for (;;)
+        {
+            sockaddr_in from{};
+            int fromLen = sizeof(from);
+            const int n = ::recvfrom(fbRecvSock, reinterpret_cast<char*>(fbRx.data()),
+                                     static_cast<int>(fbRx.size()), 0,
+                                     reinterpret_cast<sockaddr*>(&from), &fromLen);
+            if (n <= 0)
+                break;
+            std::vector<OscMessage> rxMsgs;
+            std::string parseErr;
+            if (parseOscPacket(fbRx.data(), static_cast<size_t>(n), rxMsgs, parseErr))
+            {
+                for (const auto& rm : rxMsgs)
+                {
+                    if (rm.address == "/dsd/ch/5/fader" || rm.address == "/dsd/out/1/fader")
+                        gotParamFb = true;
+                    if (rm.address == "/dsd/meter/master" || rm.address == "/dsd/meter/out/1")
+                        gotMeterFb = true;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(gotParamFb);
+    CHECK(gotMeterFb);
+
+    // 4. Reject malformed packets and > 8 KiB oversize packet cleanly
+    const uint64_t badBefore = osc.getMalformedRejected();
+    const uint8_t garbage[] = { 'n', 'o', 't', '_', 'o', 's', 'c', 0xFF, 0x01 };
+    CHECK(!osc.processRawPacket(garbage, sizeof(garbage)));
+    std::vector<uint8_t> oversize(OSC_MAX_PACKET_BYTES + 4, 0u);
+    oversize[0] = '/';
+    oversize[1] = 'a';
+    CHECK(!osc.processRawPacket(oversize.data(), oversize.size()));
+    CHECK(osc.getMalformedRejected() == badBefore + 2);
+
+    closesocket(fbRecvSock);
+    closesocket(udpClient);
+    closesocket(tcpClient);
+    osc.stop();
+    server.stop();
+    std::cout << "[PASS] M3-05 OSC server (UDP + TCP/SLIP + i/f/s/T/F/N/d + -inf + bundles + feedback) passed." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -2841,6 +3047,7 @@ int main()
     testDscpV2CoexistenceAndEnvelopeM304();
     testDscpV2EveryMethodM304();
     testDscpV2EventsAndTelemetryM304();
+    testOscCodecAndServerRoundTripM305();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

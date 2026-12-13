@@ -123,7 +123,7 @@ report.
   while a modal dialog blocks the message thread.
 - [x] **M3-04 DSDCP v2 methods and events** (CTRL 4.1, 4.3 to 4.6). Accept: protocol tests per method;
   all v1 tests unchanged.
-- [ ] **M3-05 OSC server** (CTRL 5). Accept: CTRL 10 "OSC".
+- [x] **M3-05 OSC server** (CTRL 5). Accept: CTRL 10 "OSC".
 - [ ] **M3-06 wss:// with Mbed TLS** (CTRL SEC-2). Accept: TLS handshake test with pinned fingerprint;
   certificate generated at first start outside the repository.
 - [ ] **M3-07 Pairing, device tokens, roles** (CTRL SEC-3, SEC-6). Accept: tests per role; QR content

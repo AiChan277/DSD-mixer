@@ -162,6 +162,10 @@ set(DSD_APP_CORE_AND_UI_SOURCES
     Source/Control/ClientManager.cpp
     Source/Control/WebSocketServer.h
     Source/Control/WebSocketServer.cpp
+    Source/Control/OscCodec.h
+    Source/Control/OscCodec.cpp
+    Source/Control/OscServer.h
+    Source/Control/OscServer.cpp
     Source/Control/ControlServer.h
     Source/Control/ControlServer.cpp
 )
@@ -287,6 +291,8 @@ add_executable(ControlProtocolTests
     Source/Control/StateObserver.cpp
     Source/Control/ClientManager.cpp
     Source/Control/WebSocketServer.cpp
+    Source/Control/OscCodec.cpp
+    Source/Control/OscServer.cpp
     Source/Control/ControlServer.cpp
     # Engine subsystems needed by CommandDispatcher
     Source/Audio/AudioEngine.cpp
