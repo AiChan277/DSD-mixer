@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document ID | DSDM-STATUS |
-| Updated | 2026-12-12 |
+| Updated | 2026-12-13 |
 | Owner | Rachel (AiChan277) |
 | Status | Single source of progress (AGENTS R-15) |
 
@@ -11,7 +11,7 @@
 
 | Milestone | State | Report |
 |---|---|---|
-| M0 Housekeeping and quick fixes | in progress | |
+| M0 Housekeeping and quick fixes | ready for review (gallery baselines awaiting owner approval) | [M0-report.md](phases/M0-report.md) |
 | M1 Defect fixes | not started | |
 | M2 Engine graph and parameter store | not started | |
 | M3 Preset Switcher and network control | not started | |
