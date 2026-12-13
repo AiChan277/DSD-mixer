@@ -6,20 +6,48 @@
 
 namespace dsd
 {
-    DSDSystemTray::DSDSystemTray(MainWindow& window, control::ControlServer* server)
-        : mainWindowRef(window), controlServerRef(server)
+    DSDSystemTray::DSDSystemTray(control::ControlServer* server,
+                                 std::function<MainWindow*()> getWindowFn,
+                                 std::function<MainWindow*()> openOrCreateWindowFn,
+                                 bool remoteOnly)
+        : controlServerRef(server),
+          getWindowFn_(std::move(getWindowFn)),
+          openOrCreateWindowFn_(std::move(openOrCreateWindowFn)),
+          remoteOnlyMode(remoteOnly)
     {
         auto icon = juce::ImageCache::getFromMemory(BinaryData::LOGO_png, BinaryData::LOGO_pngSize);
         if (icon.isValid())
             setIconImage(icon, icon);
 
-        setIconTooltip("DSD Mixer - Digital Audio Mixing Engine");
+        setIconTooltip(remoteOnlyMode
+            ? "DSD Mixer - Remote-Only Engine"
+            : "DSD Mixer - Digital Audio Mixing Engine");
+    }
+
+    DSDSystemTray::DSDSystemTray(MainWindow& window, control::ControlServer* server)
+        : DSDSystemTray(
+              server,
+              [&window]() -> MainWindow* { return &window; },
+              [&window]() -> MainWindow*
+              {
+                  window.setVisible(true);
+                  window.toFront(true);
+                  return &window;
+              },
+              false)
+    {
     }
 
     void DSDSystemTray::mouseDoubleClick(const juce::MouseEvent& /*e*/)
     {
-        mainWindowRef.setVisible(true);
-        mainWindowRef.toFront(true);
+        if (openOrCreateWindowFn_)
+        {
+            if (auto* w = openOrCreateWindowFn_())
+            {
+                w->setVisible(true);
+                w->toFront(true);
+            }
+        }
     }
 
     void DSDSystemTray::mouseDown(const juce::MouseEvent& e)
@@ -34,8 +62,12 @@ namespace dsd
     {
         juce::PopupMenu menu;
 
-        const bool isWindowVisible = mainWindowRef.isVisible();
-        menu.addItem(1, isWindowVisible ? "Hide DSD Mixer" : "Open DSD Mixer");
+        auto* win = getWindowFn_ ? getWindowFn_() : nullptr;
+        const bool isWindowVisible = (win != nullptr && win->isVisible());
+        menu.addItem(1, isWindowVisible ? "Hide DSD Mixer" : "Open UI");
+
+        if (remoteOnlyMode && win == nullptr)
+            menu.addItem(101, "Mode: Remote-Only Engine", false, false);
 
         menu.addSeparator();
 
@@ -80,10 +112,25 @@ namespace dsd
             {
                 if (result == 1)
                 {
-                    bool vis = mainWindowRef.isVisible();
-                    mainWindowRef.setVisible(!vis);
-                    if (!vis)
-                        mainWindowRef.toFront(true);
+                    auto* win = getWindowFn_ ? getWindowFn_() : nullptr;
+                    if (win == nullptr)
+                    {
+                        if (openOrCreateWindowFn_)
+                        {
+                            if (auto* created = openOrCreateWindowFn_())
+                            {
+                                created->setVisible(true);
+                                created->toFront(true);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        bool vis = win->isVisible();
+                        win->setVisible(!vis);
+                        if (!vis)
+                            win->toFront(true);
+                    }
                 }
                 else if (result == 2)
                 {

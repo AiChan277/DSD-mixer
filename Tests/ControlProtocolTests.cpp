@@ -4181,6 +4181,157 @@ static void testRecallAndCommandTimingM309()
     std::cout << "[PASS] M3-09 Recall & command timing passed (< 10 ms @ 256, < 7 ms @ 128)." << std::endl;
 }
 
+static void testRemoteOnlyEngineProcessM311()
+{
+    std::cout << "[TEST] M3-11 Remote-only headless engine process (DSDCP v2 + OSC recall/fader + --quit-after)..." << std::endl;
+
+    const auto exeSelf = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    const auto appExe = exeSelf.getParentDirectory()
+        .getChildFile("DSDMixer_artefacts")
+        .getChildFile("Release")
+        .getChildFile("DSD Mixer.exe");
+    CHECK(appExe.existsAsFile());
+    if (!appExe.existsAsFile())
+        return;
+
+    juce::ChildProcess proc;
+    const juce::StringArray cmdArgs {
+        appExe.getFullPathName(),
+        "--remote-only",
+        "--isolated",
+        "--bind=127.0.0.1",
+        "--port=9195",
+        "--osc-port=9095",
+        "--pin=842719",
+        "--quit-after=7"
+    };
+    CHECK(proc.start(cmdArgs));
+
+    // Wait for ControlServer on ws://127.0.0.1:9195 to become ready
+    ix::WebSocket ws;
+    ws.setUrl("ws://127.0.0.1:9195");
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::vector<juce::var> msgs;
+    std::atomic<bool> wsOpen { false };
+    ws.setOnMessageCallback([&](const ix::WebSocketMessagePtr& m)
+    {
+        if (m->type == ix::WebSocketMessageType::Open)
+        {
+            wsOpen = true;
+            cv.notify_all();
+        }
+        else if (m->type == ix::WebSocketMessageType::Message)
+        {
+            auto parsed = juce::JSON::parse(juce::String(m->str));
+            std::lock_guard<std::mutex> lk(mtx);
+            msgs.push_back(std::move(parsed));
+            cv.notify_all();
+        }
+    });
+
+    for (int attempt = 0; attempt < 40 && !wsOpen; ++attempt)
+    {
+        if (attempt == 0)
+            ws.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK(wsOpen);
+    if (!wsOpen)
+    {
+        proc.kill();
+        return;
+    }
+
+    ws.sendText("{\"type\":\"hello\",\"protocol\":\"DSDCP\",\"version\":2,\"client\":{\"name\":\"RemoteOnlyClient\",\"type\":\"control_surface\"},\"auth\":{\"pin\":\"842719\"}}");
+    {
+        std::unique_lock<std::mutex> lk(mtx);
+        CHECK(cv.wait_for(lk, std::chrono::seconds(3), [&]() { return msgs.size() >= 2; }));
+        msgs.clear();
+    }
+
+    auto sendWaitSeq = [&](juce::int64 seq, const std::string& json) -> juce::var
+    {
+        ws.sendText(json);
+        juce::var out;
+        std::unique_lock<std::mutex> lk(mtx);
+        const bool ok = cv.wait_for(lk, std::chrono::seconds(3), [&]()
+        {
+            for (const auto& v : msgs)
+            {
+                if (v["type"].toString() == "response" && static_cast<juce::int64>(v["seq"]) == seq)
+                {
+                    out = v;
+                    return true;
+                }
+            }
+            return false;
+        });
+        msgs.clear();
+        CHECK(ok);
+        return out;
+    };
+
+    // 1. Preset recall & fader move via DSDCP v2
+    const auto rRec = sendWaitSeq(1, "{\"type\":\"command\",\"seq\":1,\"method\":\"preset.recall\",\"params\":{\"name\":\"Radio\"}}");
+    CHECK(static_cast<bool>(rRec["ok"]));
+    const auto rFad = sendWaitSeq(2, "{\"type\":\"command\",\"seq\":2,\"method\":\"param.set\",\"params\":{\"id\":\"ch.1.fader\",\"value\":-9.5}}");
+    CHECK(static_cast<bool>(rFad["ok"]));
+    const auto rGet1 = sendWaitSeq(3, "{\"type\":\"command\",\"seq\":3,\"method\":\"param.get\",\"params\":{\"id\":\"ch.1.fader\"}}");
+    CHECK(static_cast<bool>(rGet1["ok"]) && std::abs(static_cast<double>(rGet1["result"]["values"]["ch.1.fader"]) - (-9.5)) < 0.05);
+
+    // 2. Preset recall & fader move via OSC UDP
+    SOCKET oscSock = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(oscSock != INVALID_SOCKET);
+    sockaddr_in oscAddr{};
+    oscAddr.sin_family = AF_INET;
+    oscAddr.sin_port = htons(9095);
+    inet_pton(AF_INET, "127.0.0.1", &oscAddr.sin_addr);
+
+    auto sendOsc = [&](const OscMessage& m)
+    {
+        std::vector<uint8_t> pkt;
+        CHECK(encodeOscMessage(m, pkt));
+        const int sent = ::sendto(oscSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()),
+                                  0, reinterpret_cast<const sockaddr*>(&oscAddr), sizeof(oscAddr));
+        CHECK(sent == static_cast<int>(pkt.size()));
+    };
+
+    OscMessage oscRecall;
+    oscRecall.address = "/dsd/preset/recall/name";
+    oscRecall.args.push_back(OscArg::makeString("Chat"));
+    sendOsc(oscRecall);
+
+    OscMessage oscFader;
+    oscFader.address = "/dsd/ch/2/fader";
+    oscFader.args.push_back(OscArg::makeFloat(-6.25f));
+    sendOsc(oscFader);
+
+    ::closesocket(oscSock);
+
+    bool oscApplied = false;
+    for (int i = 0; i < 30 && !oscApplied; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        const auto pList = sendWaitSeq(10 + i * 2, "{\"type\":\"command\",\"seq\":" + std::to_string(10 + i * 2) + ",\"method\":\"preset.list\",\"params\":{}}");
+        const auto pFad2 = sendWaitSeq(11 + i * 2, "{\"type\":\"command\",\"seq\":" + std::to_string(11 + i * 2) + ",\"method\":\"param.get\",\"params\":{\"id\":\"ch.2.fader\"}}");
+        if (pList["result"]["activeName"].toString() == "Chat"
+            && std::abs(static_cast<double>(pFad2["result"]["values"]["ch.2.fader"]) - (-6.25)) < 0.05)
+        {
+            oscApplied = true;
+        }
+    }
+    CHECK(oscApplied);
+
+    ws.stop();
+
+    // 3. Verify --quit-after cleanly exits --remote-only process with exit code 0
+    CHECK(proc.waitForProcessToFinish(12000));
+    CHECK(proc.getExitCode() == 0);
+
+    std::cout << "[PASS] M3-11 Remote-only process ran DSDCP v2 + OSC recall/fader & exited cleanly via --quit-after." << std::endl;
+}
+
 // ===========================================================================
 // Entry point
 // ===========================================================================
@@ -4261,6 +4412,7 @@ int main()
     testClientRolesControlOperatorViewM307();
     testParserFuzzing1MillionM308();
     testRecallAndCommandTimingM309();
+    testRemoteOnlyEngineProcessM311();
 
     std::cout << "=========================================================" << std::endl;
     std::cout << " All Control Protocol & USB Transport Tests Passed!     " << std::endl;

@@ -15,6 +15,10 @@ namespace dsd
     class DSDSystemTray : public juce::SystemTrayIconComponent
     {
     public:
+        DSDSystemTray(control::ControlServer* server,
+                      std::function<MainWindow*()> getWindowFn,
+                      std::function<MainWindow*()> openOrCreateWindowFn,
+                      bool remoteOnly = false);
         DSDSystemTray(MainWindow& window, control::ControlServer* server);
         ~DSDSystemTray() override = default;
 
@@ -25,8 +29,10 @@ namespace dsd
     private:
         void showContextMenu();
 
-        MainWindow& mainWindowRef;
         control::ControlServer* controlServerRef{nullptr};
+        std::function<MainWindow*()> getWindowFn_;
+        std::function<MainWindow*()> openOrCreateWindowFn_;
+        bool remoteOnlyMode{false};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DSDSystemTray)
     };

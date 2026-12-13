@@ -135,7 +135,7 @@ report.
 - [x] **M3-10 Preset bar (first version)** (UI 4.1). Four modes plus user presets in today's top bar
   using tokens, active and modified states, `Ctrl+1..9`. Accept: gallery snapshots at all sizes, no
   overlap (G-UI-6 check written here if not yet present).
-- [ ] **M3-11 Remote-only engine mode** (ARCH 12.4, ADR-0010). `DSD Mixer.exe --remote-only` runs the
+- [x] **M3-11 Remote-only engine mode** (ARCH 12.4, ADR-0010). `DSD Mixer.exe --remote-only` runs the
   engine, servers and tray without opening the JUCE main window; tray "Open UI" opens it. This is the
   first fallback before the Rust UI exists. Accept: started with `--remote-only`, a preset recall and
   fader moves over DSDCP v2 and OSC work; `--quit-after` smoke passes in this mode.

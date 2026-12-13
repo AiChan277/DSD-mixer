@@ -8,6 +8,7 @@
 #include "UI/ChannelStrip.h"
 #include "UI/DSDKnob.h"
 #include "UI/DSDLookAndFeel.h"
+#include "UI/DSDSystemTray.h"
 #include "UI/FaderComponent.h"
 #include "UI/MainView.h"
 #include "UI/MainWindow.h"
@@ -688,6 +689,67 @@ static void testTopBarPresetBarAndNoOverlapM310()
     std::cout << "[PASS] M3-10 TopBar preset bar, Ctrl+1..9, active/modified dot, and G-UI-6 zero-overlap verified." << std::endl;
 }
 
+static void testRemoteOnlySystemTrayOpenUiM311()
+{
+    std::cout << "[TEST] M3-11 Remote-only tray ('Open UI' without MainWindow) & lazy window open..." << std::endl;
+
+    dsd::AudioDeviceManager devMgr;
+    CHECK(devMgr.initializeForSnapshot());
+    dsd::AudioEngine engine;
+    engine.prepare(48000.0, 128);
+
+    std::unique_ptr<dsd::MainWindow> win;
+    int openCalls = 0;
+    dsd::DSDSystemTray tray(
+        nullptr,
+        [&]() -> dsd::MainWindow* { return win.get(); },
+        [&]() -> dsd::MainWindow*
+        {
+            ++openCalls;
+            if (win == nullptr)
+                win = std::make_unique<dsd::MainWindow>("DSD Mixer", devMgr, engine, nullptr);
+            win->setVisible(true);
+            win->toFront(true);
+            return win.get();
+        },
+        true);
+
+    auto menuBefore = tray.buildContextMenu();
+    bool sawOpenUi = false;
+    bool sawRemoteOnlyStatus = false;
+    {
+        juce::PopupMenu::MenuItemIterator it(menuBefore);
+        while (it.next())
+        {
+            const auto& item = it.getItem();
+            if (item.text == "Open UI")
+                sawOpenUi = true;
+            if (item.text.contains("Remote-Only Engine"))
+                sawRemoteOnlyStatus = true;
+        }
+    }
+    CHECK(sawOpenUi && sawRemoteOnlyStatus);
+    CHECK(win == nullptr);
+
+    // Double-clicking the tray icon opens MainWindow lazily
+    tray.mouseDoubleClick(makeDragMouseEvent(tray, { 4.0f, 4.0f }));
+    CHECK(openCalls == 1 && win != nullptr && win->isVisible());
+
+    auto menuAfter = tray.buildContextMenu();
+    bool sawHide = false;
+    {
+        juce::PopupMenu::MenuItemIterator it(menuAfter);
+        while (it.next())
+        {
+            if (it.getItem().text == "Hide DSD Mixer")
+                sawHide = true;
+        }
+    }
+    CHECK(sawHide);
+
+    std::cout << "[PASS] M3-11 Remote-only tray ('Open UI') and lazy MainWindow open verified." << std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceGui;
@@ -706,6 +768,7 @@ int main()
     testGainKnobRangeSensitivityAndStageADClipVisibility();
     testUIWritesRouteThroughParamStore();
     testTopBarPresetBarAndNoOverlapM310();
+    testRemoteOnlySystemTrayOpenUiM311();
 
     dsd::AppSettings::getInstance().shutdown();
 

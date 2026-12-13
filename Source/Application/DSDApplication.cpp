@@ -34,11 +34,16 @@ namespace dsd
         const bool isSnapshotMode = SnapshotGallery::parseOutputDirectory(args, snapshotOutDir);
         snapshotModeActive = isSnapshotMode;
         isolatedModeActive = args.contains("--isolated");
+        remoteOnlyModeActive = args.contains("--remote-only") && !isSnapshotMode;
 
         const juce::String autosaveDirArg = extractArgValue(args, "--autosave-dir=");
         const juce::String intervalArg    = extractArgValue(args, "--autosave-interval-ms=");
         const juce::String loadSessionArg = extractArgValue(args, "--load-session=");
         const juce::String recoveryArg    = extractArgValue(args, "--recovery-action=").toLowerCase();
+        const juce::String portArg        = extractArgValue(args, "--port=");
+        const juce::String oscPortArg     = extractArgValue(args, "--osc-port=");
+        const juce::String bindArg        = extractArgValue(args, "--bind=");
+        const juce::String pinArg         = extractArgValue(args, "--pin=");
 
         if (intervalArg.isNotEmpty())
             autosaveIntervalMs = juce::jmax(100, intervalArg.getIntValue());
@@ -94,9 +99,14 @@ namespace dsd
                 SessionManager::loadSessionFromFile(sessionFile, *audioEngine, *deviceManager);
         }
 
-        // 7. Create and start DSD Control Server for remote control surfaces (skipped in isolated mode)
-        const int serverPort = settings.getRemoteServerPort();
+        // 7. Create and start DSD Control Server (and OSC in --remote-only)
+        const int serverPort = portArg.isNotEmpty()
+            ? juce::jlimit(1, 65535, portArg.getIntValue())
+            : settings.getRemoteServerPort();
         controlServer = std::make_unique<control::ControlServer>(*audioEngine, serverPort);
+
+        if (pinArg.isNotEmpty())
+            controlServer->setPin(pinArg);
 
         if (!isSnapshotMode && !isolatedModeActive)
         {
@@ -108,13 +118,21 @@ namespace dsd
                 tlsDir.getParentDirectory().getChildFile("paired_devices.json"));
         }
 
-        if (!isolatedModeActive && (isSnapshotMode || settings.getStartRemoteServerAuto()))
+        const bool shouldStartControlServer =
+            (!isolatedModeActive && (isSnapshotMode || settings.getStartRemoteServerAuto() || remoteOnlyModeActive))
+            || (remoteOnlyModeActive && (portArg.isNotEmpty() || oscPortArg.isNotEmpty()));
+
+        if (shouldStartControlServer)
         {
             std::string bindHost = isSnapshotMode
                 ? std::string("127.0.0.1")
-                : control::ControlServer::sanitizeBindInterface(
-                      settings.getRemoteServerBindInterface().trim().toStdString());
-            const bool useWss = !isSnapshotMode && settings.getRemoteServerUseTls();
+                : (bindArg.isNotEmpty()
+                       ? control::ControlServer::sanitizeBindInterface(bindArg.trim().toStdString())
+                       : (isolatedModeActive
+                              ? std::string("127.0.0.1")
+                              : control::ControlServer::sanitizeBindInterface(
+                                    settings.getRemoteServerBindInterface().trim().toStdString())));
+            const bool useWss = !isSnapshotMode && !isolatedModeActive && settings.getRemoteServerUseTls();
             if (isSnapshotMode)
                 controlServer->getClientManager().setActivePairingCodeForSnapshot("SNAPSHOT-QR-00");
             bool started = controlServer->start(serverPort, bindHost, useWss);
@@ -124,16 +142,33 @@ namespace dsd
             {
                 DBG("[DSDApplication] Warning: Remote Control Server failed to bind to port " << serverPort);
             }
+
+            if (remoteOnlyModeActive)
+            {
+                const int oscUdpPort = oscPortArg.isNotEmpty()
+                    ? juce::jlimit(1, 65535, oscPortArg.getIntValue())
+                    : control::OSC_DEFAULT_UDP_PORT;
+                const int oscTcpPort = oscPortArg.isNotEmpty() ? -1 : control::OSC_DEFAULT_TCP_PORT;
+                if (!controlServer->getOscServer().start(oscUdpPort, oscTcpPort, "127.0.0.1"))
+                {
+                    DBG("[DSDApplication] Warning: OSC Server failed to bind to port " << oscUdpPort);
+                }
+            }
         }
 
-        // 8. Create Main GUI Window
-        mainWindow = std::make_unique<MainWindow>(getApplicationName(), *deviceManager, *audioEngine, controlServer.get());
+        // 8. Create Main GUI Window (deferred in --remote-only until tray "Open UI")
+        if (!remoteOnlyModeActive)
+            ensureMainWindowCreated();
 
-        // 9. Initialize System Tray Integration
-        systemTray = std::make_unique<DSDSystemTray>(*mainWindow, controlServer.get());
+        // 9. Initialize System Tray Integration (belongs to engine process; offers "Open UI" in --remote-only)
+        systemTray = std::make_unique<DSDSystemTray>(
+            controlServer.get(),
+            [this]() -> MainWindow* { return mainWindow.get(); },
+            [this]() -> MainWindow* { return ensureMainWindowCreated(); },
+            remoteOnlyModeActive);
 
-        // 9b. Autosave + crash recovery setup (ARCHIVE section 10, skipped in --snapshot)
-        if (!isSnapshotMode)
+        // 9b. Autosave + crash recovery setup (ARCHIVE section 10, skipped in --snapshot and pure --isolated)
+        if (!isSnapshotMode && (!isolatedModeActive || autosaveDirArg.isNotEmpty()))
         {
             const juce::File autosaveDir = autosaveDirArg.isNotEmpty()
                 ? juce::File(autosaveDirArg)
@@ -227,6 +262,16 @@ namespace dsd
             juce::JUCEApplication::getInstance()->systemRequestedQuit();
             return;
         }
+    }
+
+    MainWindow* DSDApplication::ensureMainWindowCreated()
+    {
+        if (mainWindow == nullptr && deviceManager != nullptr && audioEngine != nullptr)
+        {
+            mainWindow = std::make_unique<MainWindow>(
+                getApplicationName(), *deviceManager, *audioEngine, controlServer.get());
+        }
+        return mainWindow.get();
     }
 
     void DSDApplication::applyRecoveredSession()

@@ -34,9 +34,11 @@ namespace dsd
         void changeListenerCallback(juce::ChangeBroadcaster* source) override;
         void timerCallback() override;
         void applyRecoveredSession();
+        MainWindow* ensureMainWindowCreated();
 
         bool snapshotModeActive{false};
         bool isolatedModeActive{false};
+        bool remoteOnlyModeActive{false};
         int autosaveIntervalMs{AutosaveManager::kDefaultIntervalMs};
         std::shared_ptr<std::atomic<bool>> appAlive{std::make_shared<std::atomic<bool>>(false)};
         std::unique_ptr<AutosaveManager> autosaveManager;

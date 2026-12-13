@@ -248,8 +248,11 @@ The engine is fully usable without the UI: the web client and every remote proto
   remote-only mode.
 - Remote-only mode: tray icon shows the state, tray menu offers "Open UI" and the web client address;
   the event log records why. Audio, presets and all remote protocols continue unchanged.
-- `DSD Mixer.exe --remote-only` starts directly in that mode; `--ui=juce` keeps the legacy JUCE window
-  until M5 removes it.
+- `DSD Mixer.exe --remote-only` starts directly in that mode: starts the engine, DSDCP server, OSC
+  server (loopback by default per CTRL CP-4), and system tray without creating the main window; the
+  tray "Open UI" action opens the window lazily on demand. Automation / test launches may combine
+  `--remote-only` with `--port=<N>`, `--osc-port=<N>`, `--bind=<ip>`, and `--pin=<pin>`.
+  `--ui=juce` keeps the legacy JUCE window until M5 removes it.
 - A UI of a different protocol major version is refused; the tray says "UI version mismatch".
 - Hot UI restart: replacing `dsd-mixer-ui.exe` and choosing "Restart UI" in the tray reloads it without
   touching audio.
