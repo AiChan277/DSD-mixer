@@ -15,7 +15,7 @@
 | M1 Defect fixes | complete | [M1-report.md](phases/M1-report.md) |
 | M2 Engine graph and parameter store | complete | [M2-report.md](phases/M2-report.md) |
 | M3 Preset Switcher and network control | complete | [M3-report.md](phases/M3-report.md) |
-| M4 Audio backends and latency | not started | |
+| M4 Audio backends and latency | in progress (M4-02 blocked on D-2 ASIO SDK) | |
 | M5 Rust UI process (ADR-0010) | not started | |
 | M6 Broadcast features | not started | |
 | M7 Creator features | not started | |
@@ -35,7 +35,7 @@ The agent continues with the default until the owner answers, except where the i
 | Id | Question | Default | Blocks |
 |---|---|---|---|
 | D-1 | Licence: keep MIT? JUCE 8.0.6 is AGPLv3 or commercial; which JUCE 8 licence tier covers MIT releases? | keep MIT; no release builds published by the agent until confirmed | publishing releases |
-| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? | ASIO deferred | M4-02 |
+| D-2 | Sign the Steinberg ASIO SDK licence agreement and provide the SDK path? Options: (A) provide SDK path for `JUCE_ASIO=1` and test with owner interface; (B) keep ASIO deferred (`JUCE_ASIO=0`) and use WASAPI Exclusive/`IAudioClient3`. Recommend (A) if pro ASIO interfaces are targeted now, else (B) | ASIO deferred | M4-02 |
 | D-3 | Third-party plugins in presets: best effort by default, dual-instance crossfade opt-in per plugin? | yes as stated | nothing |
 | D-4 | Default sizes 32 channels, 4 groups, 8 aux, 4 VCA, 8 matrix/outputs? | yes | nothing |
 | D-5 | Which of M8 (VBAN, automix, NDI, AES67/NMOS, IS-12/AES70/Ember+)? | VBAN and automix first, the rest deferred | M8 |
@@ -62,6 +62,7 @@ Every not-yet-implemented path returns `5010 NotImplemented` naming its owning t
 
 | Id | Question | Raised by | Spec |
 |---|---|---|---|
+| D-2 / M4-02 | Steinberg ASIO SDK is absent from this host (`CMakeLists.txt` sets `JUCE_ASIO=0`). Should owner accept Option A (sign Steinberg ASIO SDK licence, provide local SDK path and ASIO device for live test) or Option B (keep ASIO disabled under ADR-0004 and rely on WASAPI Exclusive, `IAudioClient3`, and M9 DSD Virtual Audio Device)? Recommendation: Option A when owner hardware/SDK is ready, otherwise keep M4-02 deferred per ADR-0004. | M4-02 | [ADR-0004](adr/0004-audio-backends.md) |
 
 ## 5. Measurements
 
